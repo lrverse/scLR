@@ -1,0 +1,209 @@
+"""Tests for ``tl.dsplice``, ``tl.intron_retention``, ``tl.switch``,
+``tl.markers``, ``tl.joint_embedding``."""
+
+from __future__ import annotations
+
+import gzip
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import scipy.sparse as sp
+from anndata import AnnData
+
+import sclr.pp as pp
+import sclr.tl as tl
+from sclr import LongData, TranscriptCatalog
+from sclr._exceptions import ModalityMissingError, ValidationError
+
+
+_SE_GTF = """\
+chr1\tt\ttranscript\t100\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_A";
+chr1\tt\texon\t100\t200\t.\t+\t.\tgene_id "G1"; transcript_id "TX_A"; exon_number "1";
+chr1\tt\texon\t400\t500\t.\t+\t.\tgene_id "G1"; transcript_id "TX_A"; exon_number "2";
+chr1\tt\texon\t800\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_A"; exon_number "3";
+chr1\tt\ttranscript\t100\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_B";
+chr1\tt\texon\t100\t200\t.\t+\t.\tgene_id "G1"; transcript_id "TX_B"; exon_number "1";
+chr1\tt\texon\t800\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_B"; exon_number "2";
+"""
+
+
+@pytest.fixture
+def ldata_event(tmp_path):
+    """LongData with junction (tx-derived) + event modalities + 2 clusters."""
+    gtf = tmp_path / "se.gtf"
+    gtf.write_text(_SE_GTF)
+    cat = TranscriptCatalog.from_gtf(gtf)
+    cat.detect_events()
+
+    rng = np.random.default_rng(7)
+    n_cells = 30
+    cells = [f"c_{i}" for i in range(n_cells)]
+    tx_ids = list(cat.transcripts.index)
+    cluster = ["A"] * 15 + ["B"] * 15
+
+    # tx counts — A leans on TX_A, B leans on TX_B
+    X = np.zeros((n_cells, 2), dtype=np.float32)
+    for i in range(15):
+        X[i, 0] = rng.poisson(40)
+        X[i, 1] = rng.poisson(4)
+    for i in range(15, 30):
+        X[i, 0] = rng.poisson(4)
+        X[i, 1] = rng.poisson(40)
+
+    gene_X = sp.csr_matrix(np.zeros((n_cells, 1), dtype=np.float32))
+    gene_ad = AnnData(
+        X=gene_X,
+        obs=pd.DataFrame({"cluster": cluster}, index=cells),
+        var=pd.DataFrame(index=["G1"]),
+    )
+    tx_ad = AnnData(
+        X=sp.csr_matrix(X),
+        obs=pd.DataFrame({"cluster": cluster}, index=cells),
+        var=pd.DataFrame({"gene_id": ["G1", "G1"]}, index=tx_ids),
+    )
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat)
+    with pytest.warns(UserWarning):
+        pp.derive_junctions_from_transcripts(ld)
+    with pytest.warns(RuntimeWarning):
+        pp.compute_psi(ld, min_total=0)
+    return ld
+
+
+# ===========================================================================
+# dsplice
+# ===========================================================================
+
+
+class TestDsplice:
+    def test_refuses_tx_derived_by_default(self, ldata_event):
+        with pytest.raises(ValidationError, match="tx_derived"):
+            tl.dsplice(ldata_event, groupby="cluster")
+
+    def test_runs_with_override(self, ldata_event):
+        tl.dsplice(
+            ldata_event, groupby="cluster", method="t_test",
+            min_coverage=0, min_cells_per_group=3,
+            assume_tx_derived_ok=True,
+        )
+        res = ldata_event.event.uns["dsplice"]["results"]
+        assert ldata_event.event.uns["dsplice"]["params"]["tx_derived_warning"] is True
+        assert len(res) >= 1
+
+    def test_wilcoxon_method(self, ldata_event):
+        tl.dsplice(
+            ldata_event, groupby="cluster", method="wilcoxon",
+            min_coverage=0, min_cells_per_group=3,
+            assume_tx_derived_ok=True,
+        )
+        res = ldata_event.event.uns["dsplice"]["results"]
+        assert "statistic" in res.columns
+
+    def test_beta_binomial_method(self, ldata_event):
+        tl.dsplice(
+            ldata_event, groupby="cluster", method="beta_binomial",
+            min_coverage=0, min_cells_per_group=3,
+            assume_tx_derived_ok=True,
+        )
+        res = ldata_event.event.uns["dsplice"]["results"]
+        assert len(res) >= 1
+
+    def test_no_event_modality_raises(self, gene_adata):
+        ld = LongData({"gene": gene_adata})
+        with pytest.raises(ModalityMissingError):
+            tl.dsplice(ld, groupby="cluster")
+
+
+# ===========================================================================
+# intron_retention (RI-filtered dsplice; the SE-only fixture yields 0)
+# ===========================================================================
+
+
+class TestIntronRetention:
+    def test_runs_with_no_ri_events(self, ldata_event):
+        # SE fixture has no RI events — function should still produce a
+        # result table (empty).
+        tl.intron_retention(
+            ldata_event, groupby="cluster",
+            min_coverage=0, min_cells_per_group=3,
+            assume_tx_derived_ok=True,
+        )
+        res = ldata_event.event.uns["intron_retention"]["results"]
+        # 0 events passed the RI filter
+        assert len(res) == 0
+
+
+# ===========================================================================
+# switch
+# ===========================================================================
+
+
+class TestSwitch:
+    def test_categorical(self, ldata_event):
+        pp.normalize_proportion(ldata_event)
+        tl.switch(
+            ldata_event, along="cluster",
+            ref_state="A", alt_state="B", min_delta_pi=0.1,
+        )
+        res = ldata_event.tx.uns["switch"]["results"]
+        # G1 should appear (strong switch between A and B)
+        assert "G1" in res.index
+
+    def test_continuous_binned(self, ldata_event):
+        pp.normalize_proportion(ldata_event)
+        # add a pseudotime
+        ldata_event.gene.obs["pt"] = np.linspace(0, 1, ldata_event.n_obs)
+        tl.switch(ldata_event, along="pt", min_delta_pi=0.1, n_bins=5)
+        res = ldata_event.tx.uns["switch"]["results"]
+        # G1 should still show the switch from low- to high-pt cells
+        assert "G1" in res.index
+
+    def test_missing_along_raises(self, ldata_event):
+        pp.normalize_proportion(ldata_event)
+        with pytest.raises(ValidationError, match="along"):
+            tl.switch(ldata_event, along="not_a_col")
+
+
+# ===========================================================================
+# markers
+# ===========================================================================
+
+
+class TestMarkers:
+    def test_transcript_markers(self, ldata_event):
+        tl.markers(ldata_event, groupby="cluster", modality="transcript")
+        assert "markers" in ldata_event.tx.uns
+
+    def test_missing_groupby_raises(self, ldata_event):
+        with pytest.raises(ValidationError, match="groupby"):
+            tl.markers(ldata_event, groupby="not_a_col", modality="transcript")
+
+
+# ===========================================================================
+# joint_embedding
+# ===========================================================================
+
+
+class TestJointEmbedding:
+    def test_concat_pca(self, ldata_event):
+        tl.joint_embedding(
+            ldata_event, modalities=("gene", "transcript"),
+            method="concat_pca", n_components=5,
+        )
+        assert "X_joint" in ldata_event.obsm
+        assert ldata_event.obsm["X_joint"].shape[1] <= 5
+
+    def test_missing_modality_raises(self, ldata_event):
+        with pytest.raises(ModalityMissingError):
+            tl.joint_embedding(
+                ldata_event, modalities=("gene", "transcript_imputed"),
+                method="concat_pca",
+            )
+
+    def test_mofa_raises_not_implemented(self, ldata_event):
+        with pytest.raises(NotImplementedError):
+            tl.joint_embedding(
+                ldata_event, modalities=("gene", "transcript"),
+                method="mofa",
+            )

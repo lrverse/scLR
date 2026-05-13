@@ -12,13 +12,14 @@ from sclr.core.io import (
 from sclr.core.longdata import LongData
 
 # Import subpackages so `import sclr as lr; lr.pp.compute_qc(...)` works.
-from sclr import pl, pp  # noqa: E402  (must come after LongData import)
+from sclr import pl, pp, tl  # noqa: E402  (must come after LongData import)
 
 __all__ = [
     "LongData",
     "TranscriptCatalog",
     "pl",
     "pp",
+    "tl",
     "read_flames",
     "read_isoquant",
     "read_scywalker",

@@ -53,12 +53,21 @@ def _gather_per_group(
     ``(n_groups, n_transcripts)`` and entries are per-group means of the
     chosen layer.
 
-    Cells in groups with zero membership are skipped (group still appears
-    in the output, row all-NaN).
+    The catalog often knows about more transcripts than the post-filter
+    modality contains; we intersect with ``mod['transcript'].var_names``
+    so the heatmap columns line up with what actually has data.
     """
     require_transcript_modality(ldata, "composed_*")
     tx_ad = ldata.tx
-    tx_ids = resolve_transcripts_for_gene(ldata, gene, transcripts)
+    catalog_tx = resolve_transcripts_for_gene(ldata, gene, transcripts)
+    tx_ids = [t for t in catalog_tx if t in tx_ad.var_names]
+    if not tx_ids:
+        raise ValidationError(
+            f"composed_*: gene {gene!r} has transcripts in the catalog but "
+            f"none of them are present in the transcript modality (likely "
+            f"filtered out by pp.filter_transcripts). Loosen the filter or "
+            f"pass an explicit `transcripts=` list."
+        )
 
     if layer not in tx_ad.layers:
         raise ValidationError(
@@ -96,7 +105,13 @@ def _gather_long(
     """
     require_transcript_modality(ldata, "composed_*")
     tx_ad = ldata.tx
-    tx_ids = resolve_transcripts_for_gene(ldata, gene, transcripts)
+    catalog_tx = resolve_transcripts_for_gene(ldata, gene, transcripts)
+    tx_ids = [t for t in catalog_tx if t in tx_ad.var_names]
+    if not tx_ids:
+        raise ValidationError(
+            f"composed_*: gene {gene!r} has transcripts in the catalog but "
+            f"none of them are in the transcript modality."
+        )
     if layer not in tx_ad.layers:
         raise ValidationError(
             f"composed_*: layer {layer!r} not found on transcript modality."

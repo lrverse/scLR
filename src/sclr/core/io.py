@@ -154,7 +154,15 @@ def _build_long_data(
     gtf: Path | None,
     build_catalog: bool,
 ) -> LongData:
-    """Assemble aligned modalities into a LongData, optionally with catalog."""
+    """Assemble aligned modalities into a LongData, optionally with catalog.
+
+    When ``build_catalog=True`` and a transcript modality is present, the
+    catalog-derived ``gene_id`` mapping is also pushed onto
+    ``mod["transcript"].var`` so downstream `pp`/`tl` functions that
+    expect ``var['gene_id']`` (DTU, normalize_proportion, hvi, switch,
+    aggregate_tx_to_gene) work without an extra manual step. Transcripts
+    that the catalog doesn't know about get an empty string.
+    """
     mods_aligned = _align_modalities_by_barcode(mods)
     ld = LongData(mods_aligned)
     if build_catalog:
@@ -163,6 +171,11 @@ def _build_long_data(
                 "build_catalog=True requires `gtf` to point to a GTF/GFF file."
             )
         ld.catalog = TranscriptCatalog.from_gtf(gtf)
+        if "transcript" in ld.mod and "gene_id" not in ld.tx.var.columns:
+            cat_tx = ld.catalog.transcripts
+            ld.tx.var["gene_id"] = (
+                cat_tx["gene_id"].reindex(ld.tx.var_names).fillna("").astype(str).to_numpy()
+            )
     return ld
 
 
