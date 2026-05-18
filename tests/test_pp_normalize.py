@@ -90,8 +90,9 @@ class TestNormalizeTotal:
         orig_sums = before.sum(axis=1)
         np.testing.assert_allclose(sums[orig_sums > 0], 1e4, rtol=1e-4)
 
-    def test_missing_modality_raises(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_missing_modality_raises(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
+        del ld.mod["transcript"]
         with pytest.raises(ModalityMissingError):
             pp.normalize_total(ld, modality="transcript")
 
@@ -177,8 +178,9 @@ class TestLog1p:
             gene_adata.X.toarray(), np.log1p(before), rtol=1e-5
         )
 
-    def test_missing_modality_raises(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_missing_modality_raises(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
+        del ld.mod["transcript"]
         with pytest.raises(ModalityMissingError):
             pp.log1p(ld, modality="transcript")
 

@@ -1,0 +1,190 @@
+"""One-way export to ScIsoX (R / Seurat) for transcriptomic-complexity analyses.
+
+DESIGN §10 / gap-4. ScIsoX is the only published framework for
+multidimensional transcriptomic-complexity metrics (transcript
+diversity per cell, isoform entropy, etc.), and it lives in R/Seurat.
+This bridge writes the per-cell × per-transcript matrix plus the
+cell-metadata table in formats ScIsoX accepts, alongside a minimal
+R loader script.
+
+Output layout (under ``out_dir``)::
+
+    <prefix>_counts.tsv.gz    transcript counts (cells × transcripts)
+    <prefix>_metadata.tsv.gz  per-cell obs columns (cluster, etc.)
+    <prefix>_transcripts.tsv.gz transcript var (gene_id, etc.)
+    <prefix>_load.R           R loader; sources Seurat + ScIsoX
+
+The R script the user runs:
+
+    Rscript <prefix>_load.R
+    # → produces a Seurat object with isoform assay, ready for
+    #   ScIsoX::calculate_complexity(...)
+
+We deliberately don't shell out to R from Python: scLR's scope is
+the Python side, and forcing R/Seurat as a Python dep is not warranted.
+The user runs the R script in their own ScIsoX environment.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+import pandas as pd
+import scipy.sparse as sp
+
+from sclr._constants import TRANSCRIPT
+from sclr._exceptions import ValidationError
+from sclr.core.longdata import LongData
+
+
+def scisox_bridge(
+    ldata: LongData,
+    out_dir: str | Path,
+    *,
+    prefix: str = "sclr_export",
+    modality: str = TRANSCRIPT,
+    obs_cols: Optional[list[str]] = None,
+    var_cols: Optional[list[str]] = None,
+    write_r_loader: bool = True,
+) -> dict[str, Path]:
+    """Write a ScIsoX-loadable TSV bundle.
+
+    Parameters
+    ----------
+    ldata
+        :class:`LongData` with ``mod[modality]`` populated.
+    out_dir
+        Output directory (created if absent).
+    prefix
+        Filename prefix. Default ``"sclr_export"``.
+    modality
+        Which modality's matrix to export. Default ``"transcript"`` —
+        ScIsoX expects per-isoform counts.
+    obs_cols
+        Which ``ldata.gene.obs`` columns to include in the metadata
+        TSV. Default ``None`` = all columns.
+    var_cols
+        Which ``ldata.mod[modality].var`` columns to include. Default
+        ``None`` = all columns.
+    write_r_loader
+        Whether to write a small ``.R`` script that loads the TSVs as
+        a Seurat object. Default True.
+
+    Returns
+    -------
+    dict[str, Path]
+        ``{"counts": ..., "metadata": ..., "transcripts": ...,
+        "loader": ...?}``.
+
+    Raises
+    ------
+    ValidationError
+        Modality not present.
+    """
+    if modality not in ldata.mod:
+        raise ValidationError(
+            f"scisox_bridge: modality {modality!r} not in ldata.mod."
+        )
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    ad = ldata.mod[modality]
+    counts_path = out_dir / f"{prefix}_counts.tsv.gz"
+    meta_path = out_dir / f"{prefix}_metadata.tsv.gz"
+    var_path = out_dir / f"{prefix}_transcripts.tsv.gz"
+
+    # ---- counts: transcripts × cells (Seurat convention is genes × cells) ----
+    X = ad.X
+    X_dense = X.toarray() if sp.issparse(X) else np.asarray(X)
+    df_counts = pd.DataFrame(
+        X_dense.T, index=ad.var_names, columns=ad.obs_names,
+    )
+    df_counts.to_csv(counts_path, sep="\t", compression="gzip")
+
+    # ---- metadata: per-cell obs ----
+    obs = ldata.gene.obs.copy()
+    if obs_cols is not None:
+        missing = [c for c in obs_cols if c not in obs.columns]
+        if missing:
+            raise ValidationError(
+                f"scisox_bridge: obs_cols missing from gene.obs: {missing!r}."
+            )
+        obs = obs[obs_cols]
+    obs.to_csv(meta_path, sep="\t", compression="gzip")
+
+    # ---- transcripts: per-tx var ----
+    var = ad.var.copy()
+    if var_cols is not None:
+        missing = [c for c in var_cols if c not in var.columns]
+        if missing:
+            raise ValidationError(
+                f"scisox_bridge: var_cols missing from {modality}.var: {missing!r}."
+            )
+        var = var[var_cols]
+    var.to_csv(var_path, sep="\t", compression="gzip")
+
+    paths: dict[str, Path] = {
+        "counts": counts_path,
+        "metadata": meta_path,
+        "transcripts": var_path,
+    }
+
+    if write_r_loader:
+        loader = out_dir / f"{prefix}_load.R"
+        _write_r_loader(
+            loader,
+            counts_path=counts_path.name,
+            meta_path=meta_path.name,
+            var_path=var_path.name,
+            prefix=prefix,
+        )
+        paths["loader"] = loader
+
+    return paths
+
+
+def _write_r_loader(
+    loader_path: Path,
+    *,
+    counts_path: str,
+    meta_path: str,
+    var_path: str,
+    prefix: str,
+) -> None:
+    """Write a minimal R script that loads the bundle into Seurat + ScIsoX."""
+    script = f"""# Auto-generated by sclr.ext.scisox_bridge
+# Run with: Rscript {prefix}_load.R
+library(Seurat)
+# library(ScIsoX)   # uncomment when running
+
+counts <- read.delim(
+    gzfile({counts_path!r}),
+    row.names = 1, check.names = FALSE,
+)
+meta <- read.delim(
+    gzfile({meta_path!r}),
+    row.names = 1, check.names = FALSE,
+)
+tx_var <- read.delim(
+    gzfile({var_path!r}),
+    row.names = 1, check.names = FALSE,
+)
+
+# Build a Seurat object with the isoform counts as the default assay.
+obj <- CreateSeuratObject(
+    counts = as.matrix(counts),
+    meta.data = meta,
+    assay = "isoform",
+    min.cells = 0, min.features = 0,
+)
+# Attach per-transcript metadata.
+obj[["isoform"]][[]] <- tx_var
+
+# Hand off to ScIsoX. Uncomment when ScIsoX is installed.
+# complexity <- ScIsoX::calculate_complexity(obj, assay = "isoform")
+# saveRDS(complexity, file = "{prefix}_scisox_complexity.rds")
+message("Loaded {prefix} — Seurat object ready. Pass it to ScIsoX next.")
+"""
+    loader_path.write_text(script)

@@ -124,8 +124,9 @@ class TestDeriveJunctions:
         with pytest.raises(CatalogError):
             pp.derive_junctions_from_transcripts(ldata_for_psi)
 
-    def test_no_transcript_modality_raises(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_no_transcript_modality_raises(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
+        del ld.mod["transcript"]
         with pytest.raises(ModalityMissingError):
             pp.derive_junctions_from_transcripts(ld)
 
@@ -193,6 +194,26 @@ class TestComputePsi:
             pp.compute_psi(ldata_for_psi, min_total=0)
         assert "inclusion" in ldata_for_psi.event.layers
         assert "exclusion" in ldata_for_psi.event.layers
+
+    def test_auto_detects_exonic_boundary_junction_ids(self, ldata_for_psi):
+        def to_exonic_boundary(jid: str) -> str:
+            chrom, rest = jid.split(":", 1)
+            span, strand = rest.rsplit(":", 1)
+            start, end = (int(v) for v in span.split("-", 1))
+            return f"{chrom}:{start - 1}-{end + 1}:{strand}"
+
+        with pytest.warns(UserWarning):
+            pp.derive_junctions_from_transcripts(ldata_for_psi)
+        ldata_for_psi.jc.var_names = [
+            to_exonic_boundary(j) for j in ldata_for_psi.jc.var_names
+        ]
+        with pytest.warns(RuntimeWarning):
+            pp.compute_psi(ldata_for_psi, min_total=0)
+        assert (
+            ldata_for_psi.event.uns["psi_params"]["junction_id_convention"]
+            == "exonic_boundary"
+        )
+        assert np.isfinite(ldata_for_psi.event.X).any()
 
     def test_min_total_yields_nan_under_coverage(self, ldata_for_psi):
         with pytest.warns(UserWarning):

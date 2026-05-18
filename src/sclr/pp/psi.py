@@ -22,7 +22,7 @@ The output is written as a fresh ``mod['event']`` modality with::
 from __future__ import annotations
 
 import warnings
-from typing import Iterable, Optional
+from typing import Iterable, Literal, Optional
 
 import mudata
 import numpy as np
@@ -40,6 +40,7 @@ def compute_psi(
     *,
     event_types: Iterable[str] = EVENT_TYPES,
     min_total: int = 10,
+    junction_id_convention: Literal["auto", "intronic", "exonic_boundary"] = "auto",
     detect_events_kwargs: Optional[dict] = None,
     copy: bool = False,
 ) -> Optional[LongData]:
@@ -53,6 +54,14 @@ def compute_psi(
     min_total
         Minimum inclusion+exclusion read total per (cell, event) to
         assign a non-NaN ψ. Below this, ψ is NaN. Default 10.
+    junction_id_convention
+        Coordinate convention used by ``mod['junction'].var_names``.
+        ``"intronic"`` matches catalog junction IDs exactly
+        (``chrom:intron_start-intron_end:strand``); ``"exonic_boundary"``
+        matches external matrices that store the adjacent exon boundary
+        coordinates (``start-1``, ``end+1``). ``"auto"`` detects the
+        convention from overlap with the event junction IDs and raises if
+        both conventions match.
     detect_events_kwargs
         If the catalog's ``events`` table isn't populated yet, we
         invoke :meth:`TranscriptCatalog.detect_events` with these
@@ -124,8 +133,8 @@ def compute_psi(
         _attach_empty_event_modality(ldata, requested_types)
         return ldata if copy else None
 
-    inclusion_counts, exclusion_counts = _gather_inc_excl(
-        jc_ad, events_sub,
+    inclusion_counts, exclusion_counts, resolved_convention = _gather_inc_excl(
+        jc_ad, events_sub, junction_id_convention=junction_id_convention,
     )
 
     total = inclusion_counts + exclusion_counts
@@ -165,6 +174,11 @@ def compute_psi(
             "exclusion": sp.csr_matrix(exclusion_counts).astype(np.float32),
         },
     )
+    ev_ad.uns["psi_params"] = {
+        "event_types": sorted(requested_types),
+        "min_total": int(min_total),
+        "junction_id_convention": resolved_convention,
+    }
 
     if EVENT in ldata.mod:
         warnings.warn(
@@ -188,18 +202,24 @@ def compute_psi(
 def _gather_inc_excl(
     jc_ad: AnnData,
     events_sub: pd.DataFrame,
-) -> tuple[sp.csr_matrix, sp.csr_matrix]:
+    *,
+    junction_id_convention: Literal["auto", "intronic", "exonic_boundary"],
+) -> tuple[sp.csr_matrix, sp.csr_matrix, str]:
     """Compute inclusion & exclusion read counts per (cell, event).
 
     Uses sparse projection matrices ``M_incl``, ``M_excl`` of shape
     ``(n_junctions, n_events)``: each column is the indicator vector
     of which junctions are in that event's inclusion/exclusion set.
-    Junction-IDs in the event lists that are *not* in the current
-    junction modality are dropped (allowed — they're typically from
-    junction filtering or catalog-vs-data drift).
+    Junction IDs are first aligned to the coordinate convention used by
+    the current junction modality. Missing individual junctions are then
+    dropped; a complete convention mismatch raises before projection.
     """
     n_junctions = jc_ad.n_vars
-    jc_to_idx = {j: i for i, j in enumerate(jc_ad.var_names)}
+    jc_to_idx, resolved_convention = _resolve_event_junction_lookup(
+        jc_ad.var_names,
+        events_sub,
+        convention=junction_id_convention,
+    )
     n_events = len(events_sub)
 
     def _build_projector(col_name: str) -> sp.csr_matrix:
@@ -221,7 +241,111 @@ def _gather_inc_excl(
     X = jc_ad.X if sp.issparse(jc_ad.X) else sp.csr_matrix(jc_ad.X)
     inclusion = sp.csr_matrix(X @ M_incl)
     exclusion = sp.csr_matrix(X @ M_excl)
-    return inclusion, exclusion
+    return inclusion, exclusion, resolved_convention
+
+
+def _resolve_event_junction_lookup(
+    junction_var_names,
+    events_sub: pd.DataFrame,
+    *,
+    convention: Literal["auto", "intronic", "exonic_boundary"],
+) -> tuple[dict[str, int], str]:
+    if convention not in {"auto", "intronic", "exonic_boundary"}:
+        raise ValidationError(
+            "pp.compute_psi: junction_id_convention must be 'auto', "
+            "'intronic', or 'exonic_boundary'."
+        )
+
+    raw_lookup = {str(j): i for i, j in enumerate(junction_var_names)}
+    event_jids = _event_junction_ids(events_sub)
+    if not event_jids:
+        raise ValidationError(
+            "pp.compute_psi: selected events do not reference any junction IDs."
+        )
+
+    exact_hits = sum(j in raw_lookup for j in event_jids)
+    shifted_lookup: dict[str, int] = {}
+    parse_failures: list[str] = []
+    for jid in event_jids:
+        shifted = _intronic_to_exonic_boundary_id(jid)
+        if shifted is None:
+            parse_failures.append(jid)
+            continue
+        if shifted in raw_lookup:
+            shifted_lookup[jid] = raw_lookup[shifted]
+    shifted_hits = len(shifted_lookup)
+
+    if convention == "intronic":
+        if exact_hits == 0:
+            raise ValidationError(
+                "pp.compute_psi: no event junction IDs match "
+                "mod['junction'].var_names using intronic coordinates."
+            )
+        return raw_lookup, "intronic"
+
+    if convention == "exonic_boundary":
+        if shifted_hits == 0:
+            raise ValidationError(
+                "pp.compute_psi: no event junction IDs match "
+                "mod['junction'].var_names after converting intronic IDs to "
+                "exonic-boundary coordinates."
+            )
+        return shifted_lookup, "exonic_boundary"
+
+    # auto: choose one convention only. If both match, forcing the caller
+    # to specify avoids mixing coordinate systems silently.
+    if exact_hits > 0 and shifted_hits == 0:
+        return raw_lookup, "intronic"
+    if shifted_hits > 0 and exact_hits == 0:
+        return shifted_lookup, "exonic_boundary"
+    if exact_hits > 0 and shifted_hits > 0:
+        raise ValidationError(
+            "pp.compute_psi: both intronic and exonic-boundary junction ID "
+            f"conventions match the junction modality (exact={exact_hits}, "
+            f"shifted={shifted_hits}). Pass junction_id_convention= explicitly."
+        )
+
+    detail = ""
+    if parse_failures:
+        detail = f" Example unparsable event junction ID: {parse_failures[0]!r}."
+    raise ValidationError(
+        "pp.compute_psi: none of the selected event junction IDs match "
+        "mod['junction'].var_names under either supported coordinate "
+        f"convention.{detail}"
+    )
+
+
+def _event_junction_ids(events_sub: pd.DataFrame) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for col in ("inclusion_junctions", "exclusion_junctions"):
+        if col not in events_sub.columns:
+            raise ValidationError(
+                f"pp.compute_psi: events table lacks required column {col!r}."
+            )
+        for values in events_sub[col]:
+            for jid in values:
+                text = str(jid)
+                if text not in seen:
+                    seen.add(text)
+                    out.append(text)
+    return out
+
+
+def _intronic_to_exonic_boundary_id(junction_id: str) -> str | None:
+    parts = junction_id.rsplit(":", 2)
+    if len(parts) != 3:
+        return None
+    chrom, span, strand = parts
+    bounds = span.split("-", 1)
+    if len(bounds) != 2:
+        return None
+    try:
+        start = int(bounds[0])
+        end = int(bounds[1])
+    except ValueError:
+        return None
+    return f"{chrom}:{start - 1}-{end + 1}:{strand}"
 
 
 def _attach_empty_event_modality(

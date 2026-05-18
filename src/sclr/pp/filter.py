@@ -13,6 +13,7 @@ from typing import Optional, Union
 
 import mudata
 import numpy as np
+import pandas as pd
 from anndata import AnnData
 
 from sclr._constants import GENE, JUNCTION, TRANSCRIPT
@@ -137,6 +138,8 @@ def filter_transcripts(
     min_counts: int = 5,
     min_prevalence: Optional[float] = None,
     drop_novel: bool = False,
+    drop_sqanti: Optional[tuple[str, ...]] = None,
+    sqanti_col: str = "sqanti_category",
     copy: bool = False,
 ) -> Optional[LongData]:
     """Drop transcripts failing **any** active threshold (transcript modality only).
@@ -154,6 +157,14 @@ def filter_transcripts(
     drop_novel
         If ``True``, additionally drop transcripts whose
         ``var['novel']`` is truthy (e.g. ``BambuTx*`` IDs from FLAMES).
+    drop_sqanti
+        Optional tuple of SQANTI3 categories to drop, e.g.
+        ``("Antisense", "Intergenic")``. Requires the
+        ``sqanti_category`` column on transcript ``var`` (populated
+        by :meth:`TranscriptCatalog.classify_sqanti`). Off by default.
+    sqanti_col
+        Column name carrying the SQANTI category. Default
+        ``"sqanti_category"``.
     copy
         See :func:`filter_cells`.
 
@@ -168,6 +179,8 @@ def filter_transcripts(
     ------
     ModalityMissingError
         ``transcript`` modality not present.
+    ValidationError
+        ``drop_sqanti`` requested but ``sqanti_col`` absent.
     """
     ldata.require(TRANSCRIPT, _caller="pp.filter_transcripts")
     return _filter_features(
@@ -178,9 +191,92 @@ def filter_transcripts(
         min_prevalence=min_prevalence,
         drop_novel=drop_novel,
         novel_col="novel",
+        drop_sqanti=drop_sqanti,
+        sqanti_col=sqanti_col,
         copy=copy,
         caller="filter_transcripts",
     )
+
+
+def filter_genes(
+    ldata: LongData,
+    *,
+    min_cells: int = 3,
+    min_counts: int = 5,
+    min_prevalence: Optional[float] = None,
+    whitelist_ir: bool = False,
+    ir_biotype_keywords: tuple[str, ...] = (
+        "retained_intron", "intron_retention",
+    ),
+    copy: bool = False,
+) -> Optional[LongData]:
+    """Drop genes failing the count thresholds (gene modality only).
+
+    Parameters
+    ----------
+    min_cells, min_counts, min_prevalence
+        Same semantics as :func:`filter_transcripts`.
+    whitelist_ir
+        VASA-seq / total-RNA workflows (DESIGN §6.2 + [14]) want to
+        PRESERVE intron-retained transcripts even when the host gene's
+        count falls below threshold. When True, any gene that has at
+        least one transcript with an IR-suggestive biotype (in
+        ``ir_biotype_keywords``) is whitelisted — kept regardless of
+        the min_cells / min_counts thresholds. Requires
+        ``ldata.tx.var["biotype"]`` and ``ldata.tx.var["gene_id"]``.
+    ir_biotype_keywords
+        Substrings (case-insensitive) that identify IR biotypes in
+        ``tx.var["biotype"]``. Default covers GENCODE's
+        ``retained_intron`` and informal ``intron_retention``.
+    copy
+        See :func:`filter_cells`.
+
+    Raises
+    ------
+    ModalityMissingError
+        ``gene`` modality not present (impossible under the LongData
+        contract — but kept for symmetry).
+    """
+    if copy:
+        ldata = ldata.copy()
+    ad = ldata.gene
+    keep_var = np.ones(ad.n_vars, dtype=bool)
+    keep_var &= n_nonzero_per_col(ad.X) >= min_cells
+    keep_var &= sum_per_col(ad.X) >= min_counts
+    if min_prevalence is not None:
+        if not 0.0 <= min_prevalence <= 1.0:
+            raise ValidationError(
+                f"filter_genes: min_prevalence must be in [0, 1], got "
+                f"{min_prevalence!r}."
+            )
+        prevalence = n_nonzero_per_col(ad.X).astype(float) / max(ad.n_obs, 1)
+        keep_var &= prevalence >= min_prevalence
+    if whitelist_ir:
+        if TRANSCRIPT not in ldata.mod:
+            raise ValidationError(
+                "filter_genes(whitelist_ir=True) needs the transcript "
+                "modality (to look up biotypes of host gene's transcripts)."
+            )
+        tx_var = ldata.tx.var
+        if "biotype" not in tx_var.columns or "gene_id" not in tx_var.columns:
+            raise ValidationError(
+                "filter_genes(whitelist_ir=True) needs both "
+                "tx.var['biotype'] and tx.var['gene_id']."
+            )
+        biotype_lower = tx_var["biotype"].astype(str).str.lower()
+        ir_mask = pd.Series(False, index=tx_var.index)
+        for kw in ir_biotype_keywords:
+            ir_mask = ir_mask | biotype_lower.str.contains(kw, na=False, regex=False)
+        ir_gene_ids = set(
+            tx_var.loc[ir_mask.to_numpy(), "gene_id"].astype(str).tolist()
+        )
+        if ir_gene_ids:
+            whitelist = np.asarray(
+                pd.Index(ad.var_names).astype(str).isin(ir_gene_ids)
+            )
+            keep_var = keep_var | whitelist
+    _apply_var_mask(ad, keep_var)
+    return ldata if copy else None
 
 
 def filter_junctions(
@@ -251,6 +347,8 @@ def _filter_features(
     novel_col: str,
     copy: bool,
     caller: str,
+    drop_sqanti: Optional[tuple[str, ...]] = None,
+    sqanti_col: str = "sqanti_category",
 ) -> Optional[LongData]:
     if copy:
         ldata = ldata.copy()
@@ -272,6 +370,15 @@ def _filter_features(
                 f"column on {modality!r}.var."
             )
         keep_var &= ~ad.var[novel_col].astype(bool).to_numpy()
+    if drop_sqanti:
+        if sqanti_col not in ad.var.columns:
+            raise ValidationError(
+                f"{caller}(drop_sqanti=...) requires the {sqanti_col!r} "
+                f"column on {modality!r}.var. Run "
+                f"catalog.classify_sqanti(reference_catalog) first."
+            )
+        drop_set = set(drop_sqanti)
+        keep_var &= ~ad.var[sqanti_col].astype(str).isin(drop_set).to_numpy()
     _apply_var_mask(ad, keep_var)
     return ldata if copy else None
 

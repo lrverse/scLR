@@ -20,26 +20,27 @@ from sclr._exceptions import (
 
 
 class TestConstruction:
-    def test_gene_only(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_gene_only_rejected(self, gene_adata):
+        # transcript was promoted to required in v0.1.0; gene-only is now
+        # an error rather than a degenerate-but-allowed case.
+        with pytest.raises(ModalityMissingError, match="transcript"):
+            LongData({"gene": gene_adata})
+
+    def test_minimum_gene_and_transcript(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         assert isinstance(ld, LongData)
         assert ld.has_catalog is False
-        assert ld.has_transcripts is False
         assert ld.has_junctions is False
         assert ld.has_events is False
         assert ld.n_obs == gene_adata.n_obs
         assert ld.gene is gene_adata
+        assert ld.tx is tx_adata
 
-    def test_with_transcript(self, gene_adata, tx_adata):
-        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        assert ld.has_transcripts is True
-        assert ld.has_junctions is False
-        assert ld.tx.n_vars == tx_adata.n_vars
-
-    def test_with_junction(self, gene_adata, jc_adata):
-        ld = LongData({"gene": gene_adata, "junction": jc_adata})
+    def test_with_junction(self, gene_adata, tx_adata, jc_adata):
+        ld = LongData(
+            {"gene": gene_adata, "transcript": tx_adata, "junction": jc_adata}
+        )
         assert ld.has_junctions is True
-        assert ld.has_transcripts is False
         assert ld.jc.n_vars == jc_adata.n_vars
 
     def test_full(self, gene_adata, tx_adata, jc_adata, event_adata):
@@ -51,12 +52,14 @@ class TestConstruction:
                 "event": event_adata,
             }
         )
-        assert ld.has_transcripts
         assert ld.has_junctions
         assert ld.has_events
 
-    def test_with_catalog(self, gene_adata, minimal_catalog):
-        ld = LongData({"gene": gene_adata}, catalog=minimal_catalog)
+    def test_with_catalog(self, gene_adata, tx_adata, minimal_catalog):
+        ld = LongData(
+            {"gene": gene_adata, "transcript": tx_adata},
+            catalog=minimal_catalog,
+        )
         assert ld.has_catalog
         assert ld.catalog is minimal_catalog
 
@@ -71,20 +74,30 @@ class TestValidation:
         with pytest.raises(ModalityMissingError, match="gene"):
             LongData({"transcript": tx_adata})
 
-    def test_empty_dict_raises(self):
-        with pytest.raises(ModalityMissingError, match="gene"):
-            LongData({})
+    def test_missing_transcript_raises(self, gene_adata):
+        with pytest.raises(ModalityMissingError, match="transcript"):
+            LongData({"gene": gene_adata})
 
-    def test_unknown_modality_key_raises(self, gene_adata):
+    def test_empty_dict_raises(self):
+        # both gene and transcript are missing — error must list both
+        with pytest.raises(ModalityMissingError) as exc_info:
+            LongData({})
+        msg = str(exc_info.value)
+        assert "gene" in msg
+        assert "transcript" in msg
+
+    def test_unknown_modality_key_raises(self, gene_adata, tx_adata):
         with pytest.raises(ValidationError, match="Unknown modality"):
-            LongData({"gene": gene_adata, "weird": gene_adata})
+            LongData(
+                {"gene": gene_adata, "transcript": tx_adata, "weird": gene_adata}
+            )
 
     def test_non_anndata_raises(self, gene_adata):
         with pytest.raises(ValidationError, match="AnnData"):
             LongData({"gene": gene_adata, "transcript": np.zeros((10, 10))})
 
-    def test_catalog_setter_typechecks(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_catalog_setter_typechecks(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         with pytest.raises(ValidationError, match="TranscriptCatalog"):
             ld.catalog = {"not": "a catalog"}
 
@@ -133,36 +146,41 @@ class TestRequire:
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         ld.require("gene", "transcript")  # no raise
 
-    def test_missing_raises_with_hint(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_missing_raises_with_hint(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         with pytest.raises(ModalityMissingError) as exc_info:
             ld.require("junction", _caller="pl.sashimi")
         msg = str(exc_info.value)
         assert "junction" in msg
         assert "pl.sashimi" in msg
-        # hint must name a real way to obtain junctions — the only built-in
-        # reader that loads them natively
+        # hint must name a real way to obtain junctions
         assert "read_sicelore" in msg
         # hint must NOT advertise a kwarg that doesn't exist on read_flames
         assert "load_junctions=True" not in msg
+        # hint should point at the derive helper as the typical escape
+        assert "derive_junctions_from_transcripts" in msg
 
-    def test_transcript_hint_lists_real_readers(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_transcript_hint_does_not_advertise_dead_kwarg(
+        self, gene_adata, tx_adata
+    ):
+        # Simulate a user who removed mod['transcript'] post-construction.
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
+        del ld.mod["transcript"]
         with pytest.raises(ModalityMissingError) as exc_info:
             ld.require("transcript", _caller="tl.dtu")
         msg = str(exc_info.value)
-        # transcript hint should mention `load_transcripts=True` (a real kwarg
-        # on multiple readers) and point at concrete reader names
-        assert "load_transcripts=True" in msg
+        # transcript hint should point at concrete reader names but NOT
+        # mention `load_transcripts=True` (that kwarg was removed in v0.1.0)
         assert "read_flames" in msg
+        assert "load_transcripts" not in msg
 
-    def test_multiple_missing_lists_all(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_multiple_missing_lists_all(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         with pytest.raises(ModalityMissingError) as exc_info:
-            ld.require("transcript", "junction")
+            ld.require("junction", "event")
         msg = str(exc_info.value)
-        assert "transcript" in msg
         assert "junction" in msg
+        assert "event" in msg
 
 
 # ---------------------------------------------------------------------------
@@ -171,26 +189,30 @@ class TestRequire:
 
 
 class TestAliases:
-    def test_gene_alias(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_gene_alias(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         assert ld.gene is gene_adata
 
     def test_tx_alias_when_present(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         assert ld.tx is tx_adata
 
-    def test_tx_alias_when_absent_raises(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_tx_alias_after_post_init_delete_raises(self, gene_adata, tx_adata):
+        # transcript is required at construction; users can still delete
+        # post-init, in which case the tx alias must surface a clean
+        # ModalityMissingError (not a plain KeyError).
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
+        del ld.mod["transcript"]
         with pytest.raises(ModalityMissingError):
             _ = ld.tx
 
-    def test_jc_alias_when_absent_raises(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_jc_alias_when_absent_raises(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         with pytest.raises(ModalityMissingError):
             _ = ld.jc
 
-    def test_event_alias_when_absent_raises(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_event_alias_when_absent_raises(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         with pytest.raises(ModalityMissingError):
             _ = ld.event
 
@@ -201,20 +223,23 @@ class TestAliases:
 
 
 class TestCatalog:
-    def test_absent_catalog_raises(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_absent_catalog_raises(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         with pytest.raises(CatalogError):
             _ = ld.catalog
 
-    def test_assigning_catalog(self, gene_adata, minimal_catalog):
-        ld = LongData({"gene": gene_adata})
+    def test_assigning_catalog(self, gene_adata, tx_adata, minimal_catalog):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         assert not ld.has_catalog
         ld.catalog = minimal_catalog
         assert ld.has_catalog
         assert ld.catalog is minimal_catalog
 
-    def test_catalog_in_constructor(self, gene_adata, minimal_catalog):
-        ld = LongData({"gene": gene_adata}, catalog=minimal_catalog)
+    def test_catalog_in_constructor(self, gene_adata, tx_adata, minimal_catalog):
+        ld = LongData(
+            {"gene": gene_adata, "transcript": tx_adata},
+            catalog=minimal_catalog,
+        )
         assert ld.catalog is minimal_catalog
 
 
@@ -261,14 +286,17 @@ class TestIO:
 
         ld2 = LongData.read_h5mu(str(path))
         assert isinstance(ld2, LongData)
-        assert ld2.has_transcripts
+        assert "transcript" in ld2.mod
         assert list(ld2.gene.obs_names) == list(ld.gene.obs_names)
         assert list(ld2.tx.var_names) == list(ld.tx.var_names)
 
     def test_h5mu_with_catalog_serializes_by_default(
-        self, gene_adata, minimal_catalog, tmp_path
+        self, gene_adata, tx_adata, minimal_catalog, tmp_path
     ):
-        ld = LongData({"gene": gene_adata}, catalog=minimal_catalog)
+        ld = LongData(
+            {"gene": gene_adata, "transcript": tx_adata},
+            catalog=minimal_catalog,
+        )
         path = tmp_path / "with_cat.h5mu"
         # default on_catalog="serialize" — round-trips losslessly
         ld.write_h5mu(str(path))
@@ -288,9 +316,12 @@ class TestIO:
         assert reloaded.catalog.tx2junctions.shape == minimal_catalog.tx2junctions.shape
 
     def test_h5mu_with_catalog_raise_is_opt_in(
-        self, gene_adata, minimal_catalog, tmp_path
+        self, gene_adata, tx_adata, minimal_catalog, tmp_path
     ):
-        ld = LongData({"gene": gene_adata}, catalog=minimal_catalog)
+        ld = LongData(
+            {"gene": gene_adata, "transcript": tx_adata},
+            catalog=minimal_catalog,
+        )
         path = tmp_path / "with_cat.h5mu"
         with pytest.raises(CatalogError, match="on_catalog='raise'"):
             ld.write_h5mu(str(path), on_catalog="raise")
@@ -300,9 +331,12 @@ class TestIO:
         assert ld.has_catalog
 
     def test_h5mu_with_catalog_drop_warns_and_writes(
-        self, gene_adata, minimal_catalog, tmp_path
+        self, gene_adata, tx_adata, minimal_catalog, tmp_path
     ):
-        ld = LongData({"gene": gene_adata}, catalog=minimal_catalog)
+        ld = LongData(
+            {"gene": gene_adata, "transcript": tx_adata},
+            catalog=minimal_catalog,
+        )
         path = tmp_path / "with_cat_drop.h5mu"
         with pytest.warns(UserWarning, match="Catalog dropped"):
             ld.write_h5mu(str(path), on_catalog="drop")
@@ -316,20 +350,26 @@ class TestIO:
         assert not reloaded.has_catalog
 
     def test_h5mu_serialize_does_not_mutate_uns(
-        self, gene_adata, minimal_catalog, tmp_path
+        self, gene_adata, tx_adata, minimal_catalog, tmp_path
     ):
         # write_h5mu must not pop/restore uns['catalog'] — even during the
         # write window it should remain readable.
-        ld = LongData({"gene": gene_adata}, catalog=minimal_catalog)
+        ld = LongData(
+            {"gene": gene_adata, "transcript": tx_adata},
+            catalog=minimal_catalog,
+        )
         path = tmp_path / "noclobber.h5mu"
         ld.write_h5mu(str(path))
         # catalog object is the same Python instance after write
         assert ld.uns["catalog"] is minimal_catalog
 
     def test_h5mu_invalid_on_catalog_raises(
-        self, gene_adata, minimal_catalog, tmp_path
+        self, gene_adata, tx_adata, minimal_catalog, tmp_path
     ):
-        ld = LongData({"gene": gene_adata}, catalog=minimal_catalog)
+        ld = LongData(
+            {"gene": gene_adata, "transcript": tx_adata},
+            catalog=minimal_catalog,
+        )
         with pytest.raises(ValueError, match="on_catalog="):
             ld.write_h5mu(str(tmp_path / "x.h5mu"), on_catalog="ignore")
 
@@ -340,7 +380,7 @@ class TestIO:
             m = mudata.MuData({"gene": gene_adata, "transcript": tx_adata})
         ld = LongData.from_mudata(m)
         assert isinstance(ld, LongData)
-        assert ld.has_transcripts
+        assert "transcript" in ld.mod
 
 
 # ---------------------------------------------------------------------------
@@ -349,15 +389,18 @@ class TestIO:
 
 
 class TestRepr:
-    def test_repr_marks_longdata(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_repr_marks_longdata(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         s = repr(ld)
         assert "LongData object" in s
         assert "catalog: <none>" in s
 
     def test_repr_shows_catalog_when_present(
-        self, gene_adata, minimal_catalog
+        self, gene_adata, tx_adata, minimal_catalog
     ):
-        ld = LongData({"gene": gene_adata}, catalog=minimal_catalog)
+        ld = LongData(
+            {"gene": gene_adata, "transcript": tx_adata},
+            catalog=minimal_catalog,
+        )
         s = repr(ld)
         assert "catalog: present" in s

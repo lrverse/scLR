@@ -108,20 +108,20 @@ def compute_qc(
         pct[total == 0] = 0.0
         gene.obs["pct_mito"] = pct.astype(np.float64)
 
-    if ldata.has_transcripts:
-        tx = ldata.tx
-        gene.obs["n_transcripts"] = n_nonzero_per_row(tx.X).astype(np.int64)
-        gene.obs["total_counts_transcript"] = sum_per_row(tx.X).astype(np.float64)
-        if full_length_layer and full_length_layer in tx.layers:
-            layer = tx.layers[full_length_layer]
-            if sp.issparse(layer):
-                layer_arr = np.asarray(layer.todense())
-            else:
-                layer_arr = np.asarray(layer)
-            with warnings.catch_warnings():
-                # all-NaN rows would emit "Mean of empty slice"; we accept NaN
-                warnings.filterwarnings("ignore", category=RuntimeWarning)
-                gene.obs["full_length_ratio"] = np.nanmean(layer_arr, axis=1)
+    # transcript is a required modality
+    tx = ldata.tx
+    gene.obs["n_transcripts"] = n_nonzero_per_row(tx.X).astype(np.int64)
+    gene.obs["total_counts_transcript"] = sum_per_row(tx.X).astype(np.float64)
+    if full_length_layer and full_length_layer in tx.layers:
+        layer = tx.layers[full_length_layer]
+        if sp.issparse(layer):
+            layer_arr = np.asarray(layer.todense())
+        else:
+            layer_arr = np.asarray(layer)
+        with warnings.catch_warnings():
+            # all-NaN rows would emit "Mean of empty slice"; we accept NaN
+            warnings.filterwarnings("ignore", category=RuntimeWarning)
+            gene.obs["full_length_ratio"] = np.nanmean(layer_arr, axis=1)
 
     if ldata.has_junctions:
         jc = ldata.jc

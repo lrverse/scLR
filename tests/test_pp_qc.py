@@ -65,13 +65,6 @@ class TestBasicCounts:
         assert "n_junctions" in ldata_full.gene.obs.columns
         assert "total_counts_junction" in ldata_full.gene.obs.columns
 
-    def test_no_transcript_when_absent(self, gene_adata):
-        _stamp_mito(gene_adata)
-        ld = LongData({"gene": gene_adata})
-        pp.compute_qc(ld)
-        assert "n_transcripts" not in ld.gene.obs.columns
-        assert "total_counts_transcript" not in ld.gene.obs.columns
-
     def test_no_junction_when_absent(self, gene_adata, tx_adata):
         _stamp_mito(gene_adata)
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
@@ -134,14 +127,14 @@ class TestMito:
         pp.compute_qc(ldata_full, mito_prefix="Mito-")
         assert "pct_mito" in ldata_full.gene.obs.columns
 
-    def test_var_names_fallback_when_no_gene_name(self, gene_adata):
+    def test_var_names_fallback_when_no_gene_name(self, gene_adata, tx_adata):
         # No gene_name column: function falls back to var_names
         gene_adata.var = gene_adata.var.drop(columns=["gene_name"])
         new = list(gene_adata.var_names)
         for i in range(5):
             new[i] = f"MT-{new[i]}"
         gene_adata.var_names = pd.Index(new)
-        ld = LongData({"gene": gene_adata})
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         pp.compute_qc(ld)
         assert "pct_mito" in ld.gene.obs.columns
 
@@ -259,9 +252,9 @@ class TestPassthroughs:
 
 
 class TestMatrixBackends:
-    def test_dense_gene_X(self, gene_adata):
+    def test_dense_gene_X(self, gene_adata, tx_adata):
         _stamp_mito(gene_adata)
         gene_adata.X = np.asarray(gene_adata.X.todense())
-        ld = LongData({"gene": gene_adata})
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         pp.compute_qc(ld)
         assert (ld.gene.obs["n_genes"] >= 0).all()

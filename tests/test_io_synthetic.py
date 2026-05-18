@@ -180,11 +180,6 @@ class TestWfSingleCell:
         ld = sclr.read_wf_single_cell(root, matrix_type="raw")
         assert ld.n_obs == 15
 
-    def test_gene_only_load(self, tmp_path):
-        root = _make_wf_dir(tmp_path)
-        ld = sclr.read_wf_single_cell(root, load_transcripts=False)
-        assert not ld.has_transcripts
-
     def test_missing_mex_raises(self, tmp_path):
         root = _make_wf_dir(tmp_path)
         # remove a file from the MEX dir
@@ -201,33 +196,47 @@ class TestWfSingleCell:
 
 
 def _make_scywalker_dir(tmp_path: Path, sample: str = "S1", filtered: bool = True) -> Path:
+    """Synthesize a scywalker output directory matching the documented
+    long-form schema (see scywalker README.md): one row per (cell, feature)
+    pair, with cell barcode in the ``cell`` column, the feature id in
+    ``gene_id`` / ``transcript_id``, and per-count-flavor count columns.
+    """
     d = tmp_path / "scywalker"
     d.mkdir()
     state = "filtered" if filtered else "raw"
     n_cells = 12
     cells = [f"CB_{i:03d}" for i in range(n_cells)]
+    gene_ids = [f"ENSG{i:08d}" for i in range(20)]
+    tx_ids = [f"ENST{i:08d}" for i in range(40)]
 
-    # gene matrix
-    gene_df = pd.DataFrame(
-        np.random.default_rng(30).poisson(1.5, size=(20, n_cells)).astype(float),
-        index=[f"ENSG{i:08d}" for i in range(20)],
-        columns=cells,
-    )
-    gene_tsv = "\t".join(["feature"] + cells) + "\n"
-    for ix, row in gene_df.iterrows():
-        gene_tsv += "\t".join([ix] + [f"{x:.1f}" for x in row.values]) + "\n"
+    # Gene long-form TSV: columns documented in scywalker/README.md
+    #   gene_id, cell, count, nicount, maxcount, uniquecount
+    gene_rng = np.random.default_rng(30)
+    gene_rows = []
+    for gid in gene_ids:
+        for c in cells:
+            v = int(gene_rng.poisson(1.5))
+            if v == 0:
+                continue
+            gene_rows.append(f"{gid}\t{c}\t{v}\t{v}\t{v}\t{v}")
+    gene_header = "gene_id\tcell\tcount\tnicount\tmaxcount\tuniquecount\n"
+    gene_tsv = gene_header + "\n".join(gene_rows) + "\n"
     (d / f"sc_gene_counts_{state}-isoquant_sc-sminimap2_splice-{sample}.tsv.zst").write_bytes(
         _zstd_compress(gene_tsv.encode())
     )
 
-    iso_df = pd.DataFrame(
-        np.random.default_rng(31).poisson(1.0, size=(40, n_cells)).astype(float),
-        index=[f"ENST{i:08d}" for i in range(40)],
-        columns=cells,
-    )
-    iso_tsv = "\t".join(["feature"] + cells) + "\n"
-    for ix, row in iso_df.iterrows():
-        iso_tsv += "\t".join([ix] + [f"{x:.1f}" for x in row.values]) + "\n"
+    # Isoform long-form TSV: documented columns are
+    #   transcript_id, cell, counts_weighed, counts_unique, counts_strict, ...
+    iso_rng = np.random.default_rng(31)
+    iso_rows = []
+    for tid in tx_ids:
+        for c in cells:
+            v = float(iso_rng.poisson(1.0))
+            if v == 0:
+                continue
+            iso_rows.append(f"{tid}\t{c}\t{v:.1f}\t{v:.1f}\t{v:.1f}")
+    iso_header = "transcript_id\tcell\tcounts_weighed\tcounts_unique\tcounts_strict\n"
+    iso_tsv = iso_header + "\n".join(iso_rows) + "\n"
     (d / f"sc_isoform_counts_{state}-isoquant_sc-sminimap2_splice-{sample}.tsv.zst").write_bytes(
         _zstd_compress(iso_tsv.encode())
     )

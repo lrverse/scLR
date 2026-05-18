@@ -78,6 +78,22 @@ class TestSashimi:
         assert len(axes["arcs"]) == 2
         plt.close(fig)
 
+    def test_arcs_share_track_display_coordinates(self, ldata_with_junction):
+        fig, axes = pl.sashimi(
+            ldata_with_junction, gene="G1", groupby="cluster",
+            min_junction_reads=0, show=False,
+        )
+        x0, x1 = axes["tracks"].get_xlim()
+        arc_vertices = []
+        for ax in axes["arcs"]:
+            for patch in ax.patches:
+                arc_vertices.append(patch.get_path().vertices[:, 0])
+        assert arc_vertices
+        all_x = np.concatenate(arc_vertices)
+        assert all_x.min() >= x0
+        assert all_x.max() <= x1
+        plt.close(fig)
+
     def test_no_junctions_for_gene_raises(self, ldata_with_junction):
         # filter at unreachable threshold so nothing passes
         with pytest.raises(ValidationError, match="read support"):
@@ -98,6 +114,13 @@ class TestSashimi:
             pl.sashimi(
                 ldata_with_junction, gene="G1", groupby="cluster",
                 min_junction_reads=0, normalize="bogus", show=False,
+            )
+
+    def test_reserved_track_kwargs_raise(self, ldata_with_junction):
+        with pytest.raises(ValidationError, match="track_kwargs"):
+            pl.sashimi(
+                ldata_with_junction, gene="G1", groupby="cluster",
+                min_junction_reads=0, track_kwargs={"show": False}, show=False,
             )
 
 
@@ -151,6 +174,19 @@ class TestPsiMatrix:
         # n_groups = 2 → 2 rows in heatmap
         assert ax is not None
         plt.close(ax.figure)
+
+    def test_grouped_events_by_groups_orientation(self, ldata_with_junction):
+        ax = pl.psi_matrix(
+            ldata_with_junction, event_type=None, group_by="cluster",
+            orientation="events_by_groups", n_top=10, show=False,
+        )
+        assert [t.get_text() for t in ax.get_xticklabels()] == ["A", "B"]
+        assert len(ax.get_yticklabels()) >= 1
+        plt.close(ax.figure)
+
+    def test_invalid_n_top_raises(self, ldata_with_junction):
+        with pytest.raises(ValidationError, match="n_top"):
+            pl.psi_matrix(ldata_with_junction, n_top=0, show=False)
 
     def test_no_event_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})

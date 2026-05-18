@@ -43,8 +43,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=7", "pytest-cov>=4"]
-genomic = ["pyranges>=0.1", "pysam>=0.22"]  # for future BAM-based junction quant
+test = ["pytest>=7", "pytest-cov>=4", "pysam>=0.22"]
+# BAM-driven recovery / pileup (sclr.bam.*). Optional per DESIGN
+# Principle 12 — `import sclr` does not require pysam; every public
+# sclr.bam.* function raises ImportError at call time when missing.
+bam = ["pysam>=0.22"]
+genomic = ["pyranges>=0.1", "pysam>=0.22"]  # legacy alias for [bam]
 
 [project.urls]
 Repository = "https://github.com/example/sclr"

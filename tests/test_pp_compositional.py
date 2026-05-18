@@ -128,8 +128,9 @@ class TestNormalizeProportion:
         with pytest.raises(ValidationError, match="gene_id"):
             pp.normalize_proportion(tx_adata)
 
-    def test_missing_modality_raises(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_missing_modality_raises(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
+        del ld.mod["transcript"]
         with pytest.raises(ModalityMissingError):
             pp.normalize_proportion(ld)
 

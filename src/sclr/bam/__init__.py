@@ -1,0 +1,53 @@
+"""BAM-driven derivations into :class:`~sclr.LongData` modalities.
+
+DESIGN §7. ``pysam`` is the only hard requirement; the rest of scLR
+does not depend on it. Per Principle 12, importing this subpackage
+does NOT eager-load ``pysam`` — the import succeeds even on systems
+where ``pysam`` is missing — but every public function call here
+goes through :func:`sclr.bam._pysam.require_pysam` and raises
+``ImportError`` with the ``pip install sclr[bam]`` hint if needed.
+
+Public surface
+--------------
+- :func:`open_bam`, :class:`BamHandle`, :func:`iter_reads`
+- :func:`build_bam_bc_to_cell`, :func:`build_chrom_map`
+- :func:`umi_majority_vote`, :func:`collect_umi_evidence`,
+  :class:`UmiVoteResult`
+- :func:`pileup`, :class:`SitePileup`
+- :func:`recover_editing_from_bam`
+- :func:`recover_apa_from_bam`
+- :func:`derive_junction_matrix`
+
+All four ``recover_*`` / ``derive_*`` entry points share the same
+options: ``bam_paths`` (single, iterable, or dict — summed), ``cb_tag``
+/ ``ub_tag``, ``bc_strip_regex``, ``min_mapq``, ``min_reads_per_umi``,
+and ``write=True`` (in-place attach). They return the produced AnnData
+either way.
+"""
+
+from __future__ import annotations
+
+from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._chrom import build_chrom_map
+from sclr.bam._io import BamHandle, iter_reads, open_bam
+from sclr.bam._umi import UmiVoteResult, collect_umi_evidence, umi_majority_vote
+from sclr.bam.apa import recover_apa_from_bam
+from sclr.bam.editing import recover_editing_from_bam
+from sclr.bam.junction import derive_junction_matrix
+from sclr.bam.pileup import SitePileup, pileup
+
+__all__ = [
+    "BamHandle",
+    "SitePileup",
+    "UmiVoteResult",
+    "build_bam_bc_to_cell",
+    "build_chrom_map",
+    "collect_umi_evidence",
+    "derive_junction_matrix",
+    "iter_reads",
+    "open_bam",
+    "pileup",
+    "recover_apa_from_bam",
+    "recover_editing_from_bam",
+    "umi_majority_vote",
+]

@@ -48,7 +48,8 @@ class TestRealModalities:
         assert isinstance(real_ld, LongData)
 
     def test_has_expected_modalities(self, real_ld):
-        assert real_ld.has_transcripts is True
+        # transcript is required, so it's always present; verify the rest
+        assert "transcript" in real_ld.mod
         assert real_ld.has_junctions is False
         assert real_ld.has_events is False
         assert real_ld.has_catalog is False
@@ -109,7 +110,8 @@ class TestRealRoundTrip:
         assert reloaded.n_obs == real_ld.n_obs
         assert reloaded.gene.n_vars == real_ld.gene.n_vars
         assert reloaded.tx.n_vars == real_ld.tx.n_vars
-        assert reloaded.has_transcripts and not reloaded.has_junctions
+        assert "transcript" in reloaded.mod
+        assert not reloaded.has_junctions
 
     def test_write_then_read_preserves_data(self, real_ld, tmp_path):
         out = tmp_path / "roundtrip.h5mu"

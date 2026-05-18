@@ -18,9 +18,13 @@ from mudata import MuData
 
 from sclr._constants import (
     ALL_MODALITIES,
+    APA,
+    EDITING,
     EVENT,
     GENE,
+    GENE_SR,
     JUNCTION,
+    REQUIRED_MODALITIES,
     TRANSCRIPT,
 )
 from sclr._exceptions import (
@@ -41,8 +45,10 @@ class LongData(MuData):
     ----------
     modalities
         Mapping from modality name to :class:`anndata.AnnData`. Must contain
-        the key ``"gene"``. May additionally contain ``"transcript"``,
-        ``"junction"``, ``"event"``. Other keys raise
+        BOTH ``"gene"`` and ``"transcript"`` (scLR's raison d'être is
+        isoform-level long-read transcriptomics; gene-only data should be
+        analyzed with scanpy + AnnData directly). May additionally contain
+        ``"junction"`` and ``"event"``. Other keys raise
         :class:`~sclr._exceptions.ValidationError`.
     catalog
         Optional structural :class:`TranscriptCatalog`. Can be assigned
@@ -56,7 +62,7 @@ class LongData(MuData):
     Raises
     ------
     ModalityMissingError
-        ``"gene"`` modality not in ``modalities``.
+        ``"gene"`` or ``"transcript"`` not in ``modalities``.
     ValidationError
         Unknown modality key, or a value is not an :class:`AnnData`.
     CellAlignmentError
@@ -128,7 +134,12 @@ class LongData(MuData):
 
     @property
     def tx(self) -> AnnData:
-        """The transcript-level AnnData. Raises if absent."""
+        """The transcript-level AnnData (required at construction).
+
+        Calls :meth:`require` to surface a clean
+        :class:`~sclr._exceptions.ModalityMissingError` if a caller
+        deleted ``mod["transcript"]`` post-construction.
+        """
         self.require(TRANSCRIPT, _caller="LongData.tx")
         return self.mod[TRANSCRIPT]
 
@@ -144,13 +155,39 @@ class LongData(MuData):
         self.require(EVENT, _caller="LongData.event")
         return self.mod[EVENT]
 
+    @property
+    def gene_sr(self) -> AnnData:
+        """Short-read paired gene-level AnnData (e.g. Illumina Visium). Raises if absent."""
+        self.require(GENE_SR, _caller="LongData.gene_sr")
+        return self.mod[GENE_SR]
+
+    @property
+    def editing(self) -> AnnData:
+        """Per-site RNA-editing AnnData (X = editing ratio in [0,1]). Raises if absent.
+
+        Note: RNA editing is a chemical modification of the RNA molecule
+        (ADAR / APOBEC) — distinct from DNA SNVs, which are out of scope.
+        """
+        self.require(EDITING, _caller="LongData.editing")
+        return self.mod[EDITING]
+
+    @property
+    def apa(self) -> AnnData:
+        """Per-site APA (alternative polyadenylation) AnnData. Raises if absent.
+
+        X is cells × polyA-sites sparse int counts; var carries
+        per-site genomic coordinates, host gene_id, resulting UTR
+        length, and an internal-priming flag.
+        """
+        self.require(APA, _caller="LongData.apa")
+        return self.mod[APA]
+
     # ------------------------------------------------------------------
     # Presence queries
     # ------------------------------------------------------------------
-
-    @property
-    def has_transcripts(self) -> bool:
-        return TRANSCRIPT in self.mod
+    # `has_transcripts` was removed in v0.1.0: transcript is required, so
+    # the property would always return True. Use `TRANSCRIPT in ldata.mod`
+    # only if defensively probing a generic MuData.
 
     @property
     def has_junctions(self) -> bool:
@@ -159,6 +196,18 @@ class LongData(MuData):
     @property
     def has_events(self) -> bool:
         return EVENT in self.mod
+
+    @property
+    def has_gene_sr(self) -> bool:
+        return GENE_SR in self.mod
+
+    @property
+    def has_editing(self) -> bool:
+        return EDITING in self.mod
+
+    @property
+    def has_apa(self) -> bool:
+        return APA in self.mod
 
     @property
     def has_catalog(self) -> bool:
@@ -197,24 +246,57 @@ class LongData(MuData):
 
         hints: dict[str, str] = {
             TRANSCRIPT: (
-                "load the transcript matrix via "
-                "`read_flames(..., load_transcripts=True)`, "
-                "`read_isoquant(...)`, `read_wf_single_cell(...)`, "
-                "`read_scywalker(...)`, or `read_sicelore(...)`; or assign "
-                "directly via `ldata.mod['transcript'] = adata`"
+                "transcript is a required modality at construction time. "
+                "Re-build LongData with a 'transcript' AnnData, or use one of "
+                "the readers — `read_flames(...)`, `read_isoquant(...)`, "
+                "`read_wf_single_cell(...)`, `read_scywalker(...)`, "
+                "`read_sicelore(...)` — which always load it"
             ),
             JUNCTION: (
                 "only `read_sicelore(...)` currently loads junctions natively; "
                 "FLAMES, IsoQuant, wf-single-cell, and Scywalker do not emit a "
-                "cells × junctions matrix. Provide one by re-running upstream "
-                "with a junction-quantifying pipeline, or assign a junction "
-                "AnnData via `ldata.mod['junction'] = adata`"
+                "cells × junctions matrix. Derive an approximate one via "
+                "`pp.derive_junctions_from_transcripts(ldata)`, or assign a "
+                "junction AnnData directly via `ldata.mod['junction'] = adata`"
             ),
             EVENT: (
                 "call `lr.pp.compute_psi(ldata)` first "
                 "(requires the junction modality and a catalog)"
             ),
             GENE: "the gene modality is required at construction time",
+            GENE_SR: (
+                "gene_sr is the paired short-read companion modality "
+                "(e.g. Illumina Visium gene matrix accompanying ONT/PacBio "
+                "long reads). Build it via "
+                "`lr.io.attach_gene_sr(ldata, sr_adata)` (or "
+                "`ldata.mod['gene_sr'] = sr_adata` if barcodes already "
+                "match). For 10x Visium output, "
+                "`lr.io.read_visium_sr(<spaceranger_outs>)` produces the "
+                "AnnData to pass to attach_gene_sr"
+            ),
+            EDITING: (
+                "editing is the per-site RNA-editing modality (X = editing "
+                "ratio in [0,1], NaN where coverage < threshold). Build it "
+                "by walking the upstream BAM: "
+                "`lr.bam.recover_editing_from_bam(ldata, bam_paths, sites)`. "
+                "If you already have an editing AnnData, attach directly: "
+                "`ldata.mod['editing'] = editing_adata` "
+                "(see DESIGN §4.6 for the var-column contract). Note: "
+                "RNA editing is post-transcriptional RNA chemistry; DNA "
+                "SNV calling is out of scope"
+            ),
+            APA: (
+                "apa is the per-site alternative-polyadenylation modality "
+                "(X = cells × polyA-sites, sparse int counts). Build it "
+                "either with `lr.read_scalpel(<scalpel_dir>, ldata=ldata)` "
+                "(SCALPEL output) or "
+                "`lr.bam.recover_apa_from_bam(ldata, bam_paths, sites)` "
+                "(walks the upstream BAM and assigns reads' 3' ends to "
+                "polyA sites with per-UMI majority vote). "
+                "If you already have an AnnData, attach directly: "
+                "`ldata.mod['apa'] = apa_adata` "
+                "(see DESIGN §4.7 for the var-column contract)"
+            ),
         }
         parts = ", ".join(repr(m) for m in missing)
         hint = "; ".join(hints.get(m, "") for m in missing if hints.get(m))
@@ -222,6 +304,141 @@ class LongData(MuData):
         raise ModalityMissingError(
             f"Modality {parts} required{caller}." + (f" To provide: {hint}." if hint else "")
         )
+
+    # ------------------------------------------------------------------
+    # Extended validation (opt-in; not auto-invoked at __init__)
+    # ------------------------------------------------------------------
+
+    def validate(
+        self,
+        *,
+        check_var_schema: bool = True,
+        check_dtype: bool = True,
+        strict: bool = False,
+    ) -> list[str]:
+        """Run extended schema and dtype validation; return any issues.
+
+        Construction-time validation (``_validate_modalities``,
+        ``_align_cells``) only enforces *structural* invariants: the
+        right modalities are present, ``obs_names`` align across
+        modalities, every value is an :class:`AnnData`.
+
+        This method runs *additional* checks that are too aspirational
+        to enforce at ``__init__`` (most readers don't yet populate
+        every reserved column):
+
+        - ``check_var_schema`` — each modality's ``var`` includes the
+          reserved columns from ``VAR_*_COLS`` in ``sclr._constants``.
+          Extended columns (``VAR_TRANSCRIPT_COLS_EXTENDED``) are
+          opt-in and NOT checked here.
+        - ``check_dtype`` — ``.X`` matches the per-modality dtype
+          contract (sparse numeric for count-like modalities;
+          dense float for NaN-tolerant ratio modalities — and float32
+          specifically for ``event`` / ``editing`` to match scanpy's
+          float32-default for working matrices).
+
+        Returns a list of human-readable issue strings (empty list =
+        pass). Pass ``strict=True`` to raise
+        :class:`~sclr._exceptions.ValidationError` instead.
+        """
+        issues: list[str] = []
+        if check_var_schema:
+            issues.extend(self._check_var_schema())
+        if check_dtype:
+            issues.extend(self._check_dtype())
+        if strict and issues:
+            raise ValidationError(
+                "LongData.validate() found issues:\n  - "
+                + "\n  - ".join(issues)
+            )
+        return issues
+
+    def _check_var_schema(self) -> list[str]:
+        """Verify each present modality has the reserved core var columns."""
+        from sclr._constants import (
+            VAR_APA_COLS,
+            VAR_EDITING_COLS,
+            VAR_EVENT_COLS,
+            VAR_GENE_COLS,
+            VAR_GENE_SR_COLS,
+            VAR_JUNCTION_COLS,
+            VAR_TRANSCRIPT_COLS,
+        )
+
+        schema: dict[str, tuple[str, ...]] = {
+            GENE: VAR_GENE_COLS,
+            TRANSCRIPT: VAR_TRANSCRIPT_COLS,
+            JUNCTION: VAR_JUNCTION_COLS,
+            EVENT: VAR_EVENT_COLS,
+            GENE_SR: VAR_GENE_SR_COLS,
+            EDITING: VAR_EDITING_COLS,
+            APA: VAR_APA_COLS,
+        }
+        issues: list[str] = []
+        for name, cols in schema.items():
+            if name not in self.mod:
+                continue
+            ad = self.mod[name]
+            missing = [c for c in cols if c not in ad.var.columns]
+            if missing:
+                issues.append(
+                    f"Modality {name!r} var is missing reserved columns: {missing!r}"
+                )
+        return issues
+
+    def _check_dtype(self) -> list[str]:
+        """Verify ``.X`` dtype matches each modality's contract.
+
+        - Count-like modalities (gene / transcript / junction / gene_sr /
+          apa): ``.X`` must be a scipy.sparse matrix with a numeric dtype.
+          Both integer and float (after scanpy normalization) are
+          accepted.
+        - Ratio modalities (event / editing): ``.X`` must be a dense
+          float32 array (NaN-tolerant; scipy.sparse stores NaN entries
+          explicitly, defeating sparsity).
+        """
+        import numpy as np
+        import scipy.sparse as sp
+
+        sparse_count_like = {GENE, TRANSCRIPT, JUNCTION, GENE_SR, APA}
+        dense_ratio_nan = {EVENT, EDITING}
+        issues: list[str] = []
+
+        for name, ad in self.mod.items():
+            X = ad.X
+            if X is None:
+                continue
+            if name in sparse_count_like:
+                if not sp.issparse(X):
+                    issues.append(
+                        f"Modality {name!r} .X should be a scipy.sparse "
+                        f"matrix (got {type(X).__name__})."
+                    )
+                    continue
+                if not np.issubdtype(X.dtype, np.number):
+                    issues.append(
+                        f"Modality {name!r} .X has non-numeric dtype "
+                        f"{X.dtype} (expected integer or float)."
+                    )
+            elif name in dense_ratio_nan:
+                if sp.issparse(X):
+                    issues.append(
+                        f"Modality {name!r} .X should be a dense float32 "
+                        f"array (got scipy.sparse — NaN entries cannot "
+                        f"sit in a sparse matrix without defeating sparsity)."
+                    )
+                    continue
+                if not np.issubdtype(X.dtype, np.floating):
+                    issues.append(
+                        f"Modality {name!r} .X should be float dtype "
+                        f"(got {X.dtype})."
+                    )
+                elif X.dtype != np.float32:
+                    issues.append(
+                        f"Modality {name!r} .X should be float32 "
+                        f"(got {X.dtype})."
+                    )
+        return issues
 
     # ------------------------------------------------------------------
     # Convenience: mirror obsm across modalities
@@ -438,10 +655,11 @@ class LongData(MuData):
 
     @staticmethod
     def _validate_modalities(modalities: Mapping[str, AnnData]) -> None:
-        if GENE not in modalities:
+        missing = sorted(REQUIRED_MODALITIES - set(modalities))
+        if missing:
             raise ModalityMissingError(
-                f"LongData requires a {GENE!r} modality. "
-                f"Got {sorted(modalities)!r}."
+                f"LongData requires modalities {sorted(REQUIRED_MODALITIES)!r}; "
+                f"missing: {missing!r}. Got {sorted(modalities)!r}."
             )
         unknown = set(modalities) - ALL_MODALITIES
         if unknown:

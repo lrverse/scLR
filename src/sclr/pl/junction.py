@@ -12,24 +12,27 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Optional, Union
+from typing import Literal, Optional, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import scipy.sparse as sp
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+import matplotlib.patheffects as pe
 from matplotlib.patches import PathPatch
 from matplotlib.path import Path as MplPath
 
 from sclr._constants import JUNCTION
 from sclr._exceptions import ValidationError
+from sclr.core.coords import GenomicMapper
 from sclr.core.longdata import LongData
+from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
     _finalize_fig,
     get_groupby_values,
+    ordered_categories,
     require_catalog,
 )
 from sclr.pl.tracks import tracks
@@ -42,13 +45,16 @@ from sclr.pl.tracks import tracks
 
 def _draw_arc(
     ax: Axes,
-    x_start: int,
-    x_end: int,
+    x_start: float,
+    x_end: float,
     height: float,
     *,
     color: str,
     linewidth: float,
-) -> None:
+    alpha: float = 0.9,
+    outline: bool = True,
+    zorder: float = 3,
+) -> PathPatch:
     """Quadratic Bezier from (x_start, 0) to (x_end, 0) with apex height."""
     verts = [
         (x_start, 0.0),
@@ -56,12 +62,75 @@ def _draw_arc(
         (x_end, 0.0),
     ]
     codes = [MplPath.MOVETO, MplPath.CURVE3, MplPath.CURVE3]
-    ax.add_patch(
-        PathPatch(
-            MplPath(verts, codes),
-            edgecolor=color, facecolor="none", linewidth=linewidth, capstyle="round",
-        )
+    patch = PathPatch(
+        MplPath(verts, codes),
+        edgecolor=color,
+        facecolor="none",
+        linewidth=linewidth,
+        capstyle="round",
+        joinstyle="round",
+        alpha=alpha,
+        zorder=zorder,
     )
+    if outline:
+        patch.set_path_effects(
+            [
+                pe.Stroke(
+                    linewidth=linewidth + 1.25,
+                    foreground="white",
+                    alpha=min(0.9, alpha + 0.1),
+                ),
+                pe.Normal(),
+            ]
+        )
+    ax.add_patch(patch)
+    return patch
+
+
+def _scaled_arc_height(
+    x_start: float,
+    x_end: float,
+    *,
+    max_span: float,
+    support: float,
+) -> float:
+    span = abs(float(x_end) - float(x_start))
+    if max_span <= 0:
+        span_component = 0.5
+    else:
+        span_component = np.sqrt(np.clip(span / max_span, 0.0, 1.0))
+    support_component = np.sqrt(np.clip(float(support), 0.0, 1.0))
+    return 0.16 + 0.66 * span_component + 0.16 * support_component
+
+
+def _format_count(value: float) -> str:
+    if np.isclose(value, round(value)):
+        return str(int(round(value)))
+    return f"{value:.2g}"
+
+
+def _annotate_arc_count(
+    ax: Axes,
+    x_start: float,
+    x_end: float,
+    height: float,
+    count: float,
+    *,
+    color: str,
+    fontsize: float,
+) -> None:
+    text = ax.text(
+        (x_start + x_end) / 2.0,
+        min(1.04, height + 0.035),
+        _format_count(count),
+        ha="center",
+        va="bottom",
+        fontsize=fontsize,
+        color=color,
+        zorder=6,
+        clip_on=False,
+    )
+    text.set_path_effects([pe.withStroke(linewidth=2.2, foreground="white")])
 
 
 def _junctions_for_gene(ldata: LongData, gene: str) -> pd.DataFrame:
@@ -92,7 +161,17 @@ def sashimi(
     *,
     min_junction_reads: int = 5,
     normalize: str = "per_group",
-    arc_color_cmap: str = "tab10",
+    arc_color_cmap: PaletteSpec = "omicverse28",
+    mapper: Optional[GenomicMapper] = None,
+    intron_scale: float = 0.15,
+    collapse_introns: bool = True,
+    annotate_counts: Union[bool, Literal["auto"]] = "auto",
+    max_count_labels: int = 18,
+    count_label_min_fraction: float = 0.08,
+    count_label_min_gap_fraction: float = 0.035,
+    count_label_fontsize: float = 7,
+    arc_alpha: float = 0.9,
+    track_kwargs: Optional[dict] = None,
     figsize: Optional[tuple[float, float]] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
@@ -117,7 +196,30 @@ def sashimi(
         ``"global"`` — thickness uses a single scale across all groups
         (useful when group counts vary).
     arc_color_cmap
-        Colormap for per-group arc colors.
+        Palette / colormap for per-group arc colors.
+    mapper
+        Shared genomic→display mapper. When ``None`` (default), scLR builds
+        one from the gene's exon union and passes it to both the arc panels
+        and the transcript tracks. This keeps sashimi arcs aligned with
+        intron-compressed tracks.
+    intron_scale, collapse_introns
+        Forwarded to ``catalog.coords.from_gene`` when ``mapper`` is not
+        supplied.
+    annotate_counts
+        ``"auto"`` annotates read counts when the panel has at most
+        ``max_count_labels`` junctions. Pass ``True`` / ``False`` for an
+        explicit choice.
+    count_label_min_fraction
+        When count labels are enabled, label only junctions whose count is
+        at least this fraction of the panel maximum. This keeps tiny
+        low-support arcs from cluttering the figure.
+    count_label_min_gap_fraction
+        Minimum horizontal gap between count labels as a fraction of the
+        displayed gene width.
+    track_kwargs
+        Extra keyword arguments forwarded to :func:`pl.tracks`. ``mapper``,
+        ``ax``, ``show``, and ``save`` are controlled by ``pl.sashimi`` and
+        are not accepted here.
     figsize
         Defaults to ``(8, n_groups + 1.5 + 0.3 * n_transcripts)``.
 
@@ -133,6 +235,41 @@ def sashimi(
     ldata.require(JUNCTION, _caller="pl.sashimi")
     require_catalog(ldata, "sashimi")
     cat = ldata.catalog
+    if gene not in cat.genes.index:
+        raise ValidationError(f"pl.sashimi: gene={gene!r} not in catalog.genes.")
+    if max_count_labels < 0:
+        raise ValidationError(
+            f"pl.sashimi: max_count_labels must be >= 0, got {max_count_labels}."
+        )
+    if not 0 <= count_label_min_fraction <= 1:
+        raise ValidationError(
+            "pl.sashimi: count_label_min_fraction must be between 0 and 1."
+        )
+    if count_label_min_gap_fraction < 0:
+        raise ValidationError(
+            "pl.sashimi: count_label_min_gap_fraction must be >= 0."
+        )
+    if annotate_counts not in {True, False, "auto"}:
+        raise ValidationError(
+            "pl.sashimi: annotate_counts must be True, False, or 'auto'."
+        )
+    if track_kwargs is None:
+        track_kwargs = {}
+    else:
+        track_kwargs = dict(track_kwargs)
+    reserved_track_kwargs = {"mapper", "ax", "show", "save"}
+    overlap = sorted(reserved_track_kwargs.intersection(track_kwargs))
+    if overlap:
+        raise ValidationError(
+            "pl.sashimi: track_kwargs must not include "
+            f"{overlap}; these are managed by pl.sashimi."
+        )
+    if mapper is None:
+        mapper = cat.coords.from_gene(
+            gene,
+            intron_scale=intron_scale,
+            collapse_introns=collapse_introns,
+        )
 
     jc_df = _junctions_for_gene(ldata, gene)
     eligible = [j for j in jc_df.index if j in ldata.jc.var_names]
@@ -143,8 +280,12 @@ def sashimi(
         )
 
     groups = get_groupby_values(ldata, groupby)
-    group_labels = list(pd.unique(groups))
+    group_labels = ordered_categories(groups)
     n_groups = len(group_labels)
+    if n_groups == 0:
+        raise ValidationError(
+            f"pl.sashimi: groupby={groupby!r} has no groups to plot."
+        )
 
     jc_idx = [ldata.jc.var_names.get_loc(j) for j in eligible]
     X = ldata.jc.X
@@ -173,7 +314,12 @@ def sashimi(
     # normalize thickness
     if normalize == "per_group":
         max_per_g = matrix.max(axis=1, keepdims=True)
-        norm = np.where(max_per_g > 0, matrix / max_per_g, 0.0)
+        norm = np.divide(
+            matrix,
+            max_per_g,
+            out=np.zeros_like(matrix, dtype=np.float64),
+            where=max_per_g > 0,
+        )
     elif normalize == "global":
         m = matrix.max()
         norm = matrix / m if m > 0 else matrix * 0.0
@@ -182,12 +328,15 @@ def sashimi(
             f"pl.sashimi: normalize={normalize!r}; expected 'per_group' or 'global'."
         )
 
-    # work out arc geometry — use exonic-boundary coords (donor/acceptor)
+    # Work out arc geometry in the same display space used by tracks.
     starts = np.array([int(cat.junctions.loc[j, "start"]) for j in eligible])
     ends = np.array([int(cat.junctions.loc[j, "end"]) for j in eligible])
+    d_starts = mapper.to_display_array(starts.astype(np.float64))
+    d_ends = mapper.to_display_array(ends.astype(np.float64))
+    max_span = float(np.max(np.abs(d_ends - d_starts)))
 
     # figure layout
-    cmap = plt.get_cmap(arc_color_cmap)
+    color_map = resolve_palette([str(g) for g in group_labels], arc_color_cmap)
     n_tx = len(
         cat.transcripts.index[cat.transcripts["gene_id"] == gene]
     )
@@ -202,25 +351,76 @@ def sashimi(
     axes = list(np.atleast_1d(axes))
 
     arc_axes = []
+    annotate_panel_counts = (
+        len(eligible) <= max_count_labels
+        if annotate_counts == "auto"
+        else bool(annotate_counts)
+    )
     for i, g in enumerate(group_labels):
         ax = axes[i]
-        color = cmap(i % cmap.N)
-        for s, e, t in zip(starts, ends, norm[i]):
+        color = color_map[str(g)]
+        panel_max = float(np.max(matrix[i])) if matrix.shape[1] else 0.0
+        if annotate_panel_counts and max_count_labels > 0:
+            ordered_idx = np.argsort(matrix[i])[::-1]
+            label_indices = set(int(j) for j in ordered_idx[:max_count_labels])
+        else:
+            label_indices = set()
+        label_min_count = panel_max * count_label_min_fraction
+        label_min_gap = (
+            (mapper.display_extent[1] - mapper.display_extent[0])
+            * count_label_min_gap_fraction
+        )
+        placed_label_x: list[float] = []
+        ax.axhline(0, color="#444444", linewidth=0.5, alpha=0.55, zorder=1)
+        for j_idx, (s, e, t, raw_count) in enumerate(
+            zip(d_starts, d_ends, norm[i], matrix[i])
+        ):
             if t <= 0:
                 continue
+            height = _scaled_arc_height(s, e, max_span=max_span, support=t)
+            linewidth = 0.65 + 4.6 * np.sqrt(t)
             _draw_arc(
-                ax, s, e, height=t,
-                color=color, linewidth=0.5 + 4.0 * t,
+                ax,
+                s,
+                e,
+                height=height,
+                color=color,
+                linewidth=linewidth,
+                alpha=arc_alpha,
             )
-        ax.set_ylim(0, 1.1)
+            label_x = (s + e) / 2.0
+            label_has_gap = all(
+                abs(label_x - used_x) >= label_min_gap for used_x in placed_label_x
+            )
+            if (
+                j_idx in label_indices
+                and raw_count >= label_min_count
+                and label_has_gap
+            ):
+                _annotate_arc_count(
+                    ax,
+                    s,
+                    e,
+                    height,
+                    raw_count,
+                    color=color,
+                    fontsize=count_label_fontsize,
+                )
+                placed_label_x.append(label_x)
+        ax.set_ylim(0, 1.12)
         ax.set_ylabel(str(g), rotation=0, ha="right", va="center", labelpad=10)
+        ax.yaxis.label.set_color(color)
         ax.set_yticks([])
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         ax.spines["left"].set_visible(False)
+        ax.spines["bottom"].set_visible(False)
+        ax.tick_params(axis="x", length=0, labelbottom=False)
+        ax.set_xlim(mapper.display_extent)
         arc_axes.append(ax)
 
-    tracks(ldata, gene, ax=axes[-1], show=False)
+    tracks(ldata, gene, mapper=mapper, ax=axes[-1], show=False, **track_kwargs)
+    axes[-1].set_xlim(mapper.display_extent)
 
     fig.suptitle(f"sashimi: {gene} by {groupby}", fontsize=10)
     fig.tight_layout()
@@ -242,7 +442,7 @@ def junction_arc(
     groupby: str,
     *,
     min_junction_reads: int = 5,
-    arc_color_cmap: str = "tab10",
+    arc_color_cmap: PaletteSpec = "omicverse28",
     novel_highlight: bool = True,
     ax: Optional[Axes] = None,
     show: bool = True,
@@ -287,7 +487,7 @@ def junction_arc(
         )
 
     groups = get_groupby_values(ldata, groupby)
-    group_labels = list(pd.unique(groups))
+    group_labels = ordered_categories(groups)
     jc_idx = [ldata.jc.var_names.get_loc(k) for k in eligible]
     sub = ldata.jc.X[:, jc_idx]
     counts = []
@@ -311,14 +511,19 @@ def junction_arc(
     if ax is None:
         _, ax = plt.subplots(figsize=(8, 3))
 
-    cmap = plt.get_cmap(arc_color_cmap)
+    color_map = resolve_palette([str(g) for g in group_labels], arc_color_cmap)
     starts = np.array([int(cat.junctions.loc[j, "start"]) for j in eligible])
     ends = np.array([int(cat.junctions.loc[j, "end"]) for j in eligible])
     # normalize per-row
     rmax = matrix.max(axis=1, keepdims=True)
-    norm = np.where(rmax > 0, matrix / rmax, 0.0)
+    norm = np.divide(
+        matrix,
+        rmax,
+        out=np.zeros_like(matrix, dtype=np.float64),
+        where=rmax > 0,
+    )
     for i, g in enumerate(group_labels):
-        color = cmap(i % cmap.N)
+        color = color_map[str(g)]
         for s, e, t in zip(starts, ends, norm[i]):
             if t <= 0:
                 continue

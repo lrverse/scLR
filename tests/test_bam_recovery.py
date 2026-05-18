@@ -1,0 +1,458 @@
+"""End-to-end BAM-recovery tests using a tiny synthetic indexed BAM.
+
+Approach
+--------
+We build a 1 kb fake reference with two genes:
+
+  - ``GENE+`` on chr1:101..400  (+ strand)
+  - ``GENE-`` on chr1:601..900  (- strand)
+
+We synthesize:
+
+  - 3 cells (``cell_0001/2/3``, 10x suffix ``-1``).
+  - For the **editing** test: per-cell A/G mixes at chr1:300 (+ strand,
+    so A is unedited, G is edited). Some reads carry a deletion to
+    exercise the deletion-or-skip metric.
+  - For the **APA** test: reads whose 3' end aligns to one of two
+    polyA sites at chr1:400 and chr1:401 (within window).
+  - For the **junction** test: spliced reads on the + gene with a
+    100 bp CIGAR-N intron.
+
+The BAM is written with explicit CB+UB tags so the same fixture
+exercises both the strict 10x tag convention and the strip-regex
+plumbing.
+
+Skips entirely if ``pysam`` is absent — we test through the lens of
+the public ``sclr.bam.*`` surface.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+import scipy.sparse as sp
+from anndata import AnnData
+
+pysam = pytest.importorskip("pysam")  # noqa: E402
+
+from sclr import LongData, bam  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Reference + cell fixtures
+# ---------------------------------------------------------------------------
+
+REF_NAME = "chr1"
+REF_LEN = 2000
+CELLS = ["cell_0001-1", "cell_0002-1", "cell_0003-1"]
+RAW_BCS = ["cell_0001", "cell_0002", "cell_0003"]
+
+
+@pytest.fixture
+def cell_names_3():
+    return list(CELLS)
+
+
+@pytest.fixture
+def ldata3(cell_names_3):
+    """Minimal LongData with 3 cells and one each gene/transcript."""
+    obs = pd.DataFrame(index=cell_names_3)
+    gene_ad = AnnData(
+        X=sp.csr_matrix(np.ones((3, 1), dtype=np.float32)),
+        obs=obs,
+        var=pd.DataFrame(index=["GENE_A"]),
+    )
+    tx_ad = AnnData(
+        X=sp.csr_matrix(np.ones((3, 1), dtype=np.float32)),
+        obs=obs,
+        var=pd.DataFrame(index=["ENST_A"]),
+    )
+    return LongData({"gene": gene_ad, "transcript": tx_ad})
+
+
+# ---------------------------------------------------------------------------
+# Helpers to write tiny indexed BAMs
+# ---------------------------------------------------------------------------
+
+
+def _make_header():
+    return {
+        "HD": {"VN": "1.6", "SO": "coordinate"},
+        "SQ": [{"SN": REF_NAME, "LN": REF_LEN}],
+    }
+
+
+def _write_bam(path, reads_data):
+    """Write reads to a coordinate-sorted, indexed BAM.
+
+    Each item in ``reads_data`` is a kwargs dict for
+    ``_make_read``. Reads are sorted by ``reference_start`` before
+    writing.
+    """
+    header = _make_header()
+    reads = [_make_read(**rd) for rd in reads_data]
+    reads.sort(key=lambda r: r.reference_start)
+    with pysam.AlignmentFile(str(path), "wb", header=header) as bf:
+        for r in reads:
+            bf.write(r)
+    pysam.sort("-o", str(path) + ".sorted.bam", str(path))
+    pysam.index(str(path) + ".sorted.bam")
+    # Replace original with sorted version (caller passes ``.sorted.bam`` path).
+    from pathlib import Path
+    sorted_path = Path(str(path) + ".sorted.bam")
+    return sorted_path
+
+
+def _make_read(
+    *,
+    name,
+    seq,
+    ref_start_0based,
+    cigar,
+    cb,
+    ub,
+    is_reverse=False,
+    mapq=40,
+):
+    """Construct a single :class:`pysam.AlignedSegment`."""
+    a = pysam.AlignedSegment()
+    a.query_name = name
+    a.query_sequence = seq
+    a.flag = 16 if is_reverse else 0
+    a.reference_id = 0
+    a.reference_start = ref_start_0based
+    a.mapping_quality = mapq
+    a.cigarstring = cigar
+    a.query_qualities = pysam.qualitystring_to_array("I" * len(seq))
+    a.set_tag("CB", cb)
+    a.set_tag("UB", ub)
+    return a
+
+
+# ---------------------------------------------------------------------------
+# editing recovery
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def editing_bam(tmp_path):
+    """Reads spanning an editing site at chr1:300 (1-based)."""
+    # Site is at 1-based position 300 → ref0 = 299. We place reads with
+    # length 50 starting at 280, so the site is at query index 19.
+    # Per cell / UMI, we set the base at index 19 to A (unedited) or G
+    # (edited) to drive the majority vote.
+    def seq_with_base(base, length=50, pos_in_query=19):
+        s = ["A"] * length
+        s[pos_in_query] = base
+        return "".join(s)
+
+    reads = []
+    # cell_0001 / U1: 2 reads with A, 1 read with G → unedited wins.
+    reads += [
+        dict(name=f"r{i}", seq=seq_with_base("A"), ref_start_0based=280,
+             cigar="50M", cb="cell_0001", ub="U1")
+        for i in range(2)
+    ]
+    reads.append(
+        dict(name="r2", seq=seq_with_base("G"), ref_start_0based=280,
+             cigar="50M", cb="cell_0001", ub="U1")
+    )
+    # cell_0001 / U2: a single read with G → edited.
+    reads.append(
+        dict(name="r3", seq=seq_with_base("G"), ref_start_0based=280,
+             cigar="50M", cb="cell_0001", ub="U2")
+    )
+    # cell_0002 / U3: 3 reads with G → edited wins.
+    reads += [
+        dict(name=f"q{i}", seq=seq_with_base("G"), ref_start_0based=280,
+             cigar="50M", cb="cell_0002", ub="U3")
+        for i in range(3)
+    ]
+    # cell_0003 / U4: tie A/G → ambiguous (no count).
+    reads += [
+        dict(name="t0", seq=seq_with_base("A"), ref_start_0based=280,
+             cigar="50M", cb="cell_0003", ub="U4"),
+        dict(name="t1", seq=seq_with_base("G"), ref_start_0based=280,
+             cigar="50M", cb="cell_0003", ub="U4"),
+    ]
+    # Read with a deletion at the site (CIGAR: 19M 1D 30M). Should be
+    # counted toward RN but contribute no base.
+    reads.append(
+        dict(name="del0", seq="A" * 49, ref_start_0based=280,
+             cigar="19M1D30M", cb="cell_0002", ub="U5")
+    )
+
+    path = tmp_path / "editing.bam"
+    return _write_bam(path, reads)
+
+
+def test_recover_editing_basic_majority_vote(ldata3, editing_bam):
+    sites = pd.DataFrame(
+        {"chrom": ["chr1"], "pos": [300], "strand": ["+"]},
+        index=["chr1:300:+:A>G"],
+    )
+    adata = bam.recover_editing_from_bam(
+        ldata3, str(editing_bam), sites, write=True
+    )
+    # Schema
+    assert "edited" in adata.layers
+    assert "unedited" in adata.layers
+    assert adata.X.dtype == np.float32
+    # cell_0001: U1 → unedited (A), U2 → edited (G)  →  ratio = 1/2 = 0.5
+    # cell_0002: U3 → edited (G); U5 has a deletion (RN=1, no vote) →
+    #            edited count = 1, unedited = 0, ratio = 1.0
+    # cell_0003: U4 ambiguous → no counts → NaN
+    cells = list(adata.obs_names)
+    assert cells == CELLS
+    i1, i2, i3 = (cells.index(c) for c in CELLS)
+    ed = np.asarray(adata.layers["edited"].todense(), dtype=np.int32).ravel()
+    un = np.asarray(adata.layers["unedited"].todense(), dtype=np.int32).ravel()
+    assert un[i1] == 1
+    assert ed[i1] == 1
+    assert un[i2] == 0
+    assert ed[i2] == 1
+    assert un[i3] == 0
+    assert ed[i3] == 0
+    # Ratio matrix
+    ratio = np.asarray(adata.X, dtype=np.float32).ravel()
+    assert ratio[i1] == pytest.approx(0.5)
+    assert ratio[i2] == pytest.approx(1.0)
+    assert np.isnan(ratio[i3])  # ambiguous UMI yields zero coverage → NaN
+
+
+def test_recover_editing_attaches_to_modality(ldata3, editing_bam):
+    sites = pd.DataFrame(
+        {"chrom": ["chr1"], "pos": [300], "strand": ["+"]},
+        index=["chr1:300:+:A>G"],
+    )
+    bam.recover_editing_from_bam(ldata3, str(editing_bam), sites)
+    assert ldata3.has_editing
+    assert ldata3.editing.n_obs == 3
+    assert ldata3.editing.n_vars == 1
+    # var contract
+    for col in ("chrom", "pos", "strand", "ref_base", "alt_base", "gene_id",
+                "transcript_ids", "region", "coverage_min"):
+        assert col in ldata3.editing.var.columns
+
+
+def test_recover_editing_min_coverage_threshold(ldata3, editing_bam):
+    sites = pd.DataFrame(
+        {"chrom": ["chr1"], "pos": [300], "strand": ["+"]},
+        index=["chr1:300:+:A>G"],
+    )
+    # min_coverage=10 forces all three cells to NaN (none has 10 molecules).
+    ad = bam.recover_editing_from_bam(
+        ldata3, str(editing_bam), sites, min_coverage=10, write=False
+    )
+    assert np.isnan(np.asarray(ad.X)).all()
+
+
+def test_recover_editing_strand_minus(ldata3, tmp_path):
+    """- strand: T == unedited (mirrors A on + strand), C == edited."""
+    def seq_with_base(base, length=50, pos_in_query=19):
+        s = ["T"] * length
+        s[pos_in_query] = base
+        return "".join(s)
+
+    reads = []
+    # cell_0001 / U1: 3 reads with T → unedited wins.
+    reads += [
+        dict(name=f"r{i}", seq=seq_with_base("T"), ref_start_0based=280,
+             cigar="50M", cb="cell_0001", ub="U1")
+        for i in range(3)
+    ]
+    path = _write_bam(tmp_path / "ed_minus.bam", reads)
+    sites = pd.DataFrame(
+        {"chrom": ["chr1"], "pos": [300], "strand": ["-"]},
+        index=["chr1:300:-:A>G"],
+    )
+    ad = bam.recover_editing_from_bam(ldata3, str(path), sites, write=False)
+    un = np.asarray(ad.layers["unedited"].todense()).ravel()
+    ed = np.asarray(ad.layers["edited"].todense()).ravel()
+    assert un[0] == 1  # cell_0001 voted unedited
+    assert ed[0] == 0
+    assert un[1] == ed[1] == 0
+    assert un[2] == ed[2] == 0
+
+
+def test_recover_editing_chrom_map_mismatch_yields_nan(ldata3, editing_bam):
+    """A site on an unmapped contig yields no coverage → NaN — does NOT raise."""
+    sites = pd.DataFrame(
+        {"chrom": ["chrUn_foo"], "pos": [300], "strand": ["+"]},
+        index=["chrUn_foo:300:+:A>G"],
+    )
+    ad = bam.recover_editing_from_bam(ldata3, str(editing_bam), sites, write=False)
+    assert np.isnan(np.asarray(ad.X)).all()
+
+
+def test_recover_editing_bad_strand_raises(ldata3, editing_bam):
+    sites = pd.DataFrame(
+        {"chrom": ["chr1"], "pos": [300], "strand": ["?"]},
+        index=["chr1:300:?:A>G"],
+    )
+    from sclr._exceptions import ValidationError
+    with pytest.raises(ValidationError, match="unparseable strand"):
+        bam.recover_editing_from_bam(ldata3, str(editing_bam), sites)
+
+
+def test_recover_editing_multiple_bams_sum(ldata3, tmp_path):
+    """Per-flowcell BAMs are SUMMED."""
+    def seq_with_base(base, length=50, pos_in_query=19):
+        s = ["A"] * length
+        s[pos_in_query] = base
+        return "".join(s)
+
+    # Two BAMs, each with one G-supporting read in cell_0001 under a
+    # DIFFERENT UMI; the per-UMI vote produces 1 edited count each →
+    # summed total = 2.
+    r1 = [dict(name="r0", seq=seq_with_base("G"), ref_start_0based=280,
+               cigar="50M", cb="cell_0001", ub="U_FC1")]
+    r2 = [dict(name="r0", seq=seq_with_base("G"), ref_start_0based=280,
+               cigar="50M", cb="cell_0001", ub="U_FC2")]
+    p1 = _write_bam(tmp_path / "fc1.bam", r1)
+    p2 = _write_bam(tmp_path / "fc2.bam", r2)
+
+    sites = pd.DataFrame(
+        {"chrom": ["chr1"], "pos": [300], "strand": ["+"]},
+        index=["chr1:300:+:A>G"],
+    )
+    ad = bam.recover_editing_from_bam(
+        ldata3, [str(p1), str(p2)], sites, write=False
+    )
+    ed = np.asarray(ad.layers["edited"].todense()).ravel()
+    assert ed[0] == 2  # cell_0001 got 2 molecule votes (one per BAM)
+
+
+# ---------------------------------------------------------------------------
+# APA recovery
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def apa_bam(tmp_path):
+    """Reads on the + strand whose 3' end lies near polyA sites at chr1:400 and 1:500."""
+    # site_A: chr1:400 (+ strand). Reads with reference_end == 400 (i.e.
+    # ref_start=350, CIGAR 50M → reference_end=400, three_prime=399).
+    # site_B: chr1:500 (+ strand). Reads with reference_end == 500.
+    reads = []
+    # cell_0001 / U1: 2 reads → site_A; 1 read site_A different UMI.
+    reads += [
+        dict(name=f"a{i}", seq="A" * 50, ref_start_0based=350,
+             cigar="50M", cb="cell_0001", ub="U1")
+        for i in range(2)
+    ]
+    reads.append(
+        dict(name="a2", seq="A" * 50, ref_start_0based=350,
+             cigar="50M", cb="cell_0001", ub="U2")
+    )
+    # cell_0002: 3 reads → site_B (single UMI).
+    reads += [
+        dict(name=f"b{i}", seq="A" * 50, ref_start_0based=450,
+             cigar="50M", cb="cell_0002", ub="U3")
+        for i in range(3)
+    ]
+    # cell_0003: read whose end falls in BETWEEN sites (well outside window).
+    reads.append(
+        dict(name="c0", seq="A" * 50, ref_start_0based=250,
+             cigar="50M", cb="cell_0003", ub="U4")
+    )
+    return _write_bam(tmp_path / "apa.bam", reads)
+
+
+def test_recover_apa_basic(ldata3, apa_bam):
+    sites = pd.DataFrame(
+        {
+            "chrom": ["chr1", "chr1"],
+            "polya_position": [400, 500],
+            "strand": ["+", "+"],
+            "gene_id": ["GENE_A", "GENE_A"],
+        },
+        index=["chr1:400:+", "chr1:500:+"],
+    )
+    ad = bam.recover_apa_from_bam(ldata3, str(apa_bam), sites, write=True)
+    assert ldata3.has_apa
+    counts = np.asarray(ad.X.todense(), dtype=np.int32)
+    cells = list(ad.obs_names)
+    i1, i2, i3 = (cells.index(c) for c in CELLS)
+    # cell_0001: 2 UMIs vote site_A → counts[0, site_A] = 2; site_B = 0
+    assert counts[i1, 0] == 2
+    assert counts[i1, 1] == 0
+    # cell_0002: 1 UMI votes site_B → counts[1, site_B] = 1
+    assert counts[i2, 0] == 0
+    assert counts[i2, 1] == 1
+    # cell_0003: out-of-window read → no count anywhere
+    assert counts[i3, 0] == 0
+    assert counts[i3, 1] == 0
+    # Proportion layer: per-gene normalization (only one gene here → site_A
+    # alone gets prop=1.0 for cell_0001; site_B gets prop=1.0 for cell_0002).
+    prop = np.asarray(ad.layers["proportion"].todense(), dtype=np.float32)
+    assert prop[i1, 0] == pytest.approx(1.0)
+    assert prop[i2, 1] == pytest.approx(1.0)
+
+
+def test_recover_apa_var_schema(ldata3, apa_bam):
+    sites = pd.DataFrame(
+        {"chrom": ["chr1"], "polya_position": [400], "strand": ["+"]},
+        index=["chr1:400:+"],
+    )
+    ad = bam.recover_apa_from_bam(ldata3, str(apa_bam), sites, write=False)
+    for col in ("gene_id", "chrom", "polya_position", "strand", "utr_length", "ip_motif"):
+        assert col in ad.var.columns
+
+
+# ---------------------------------------------------------------------------
+# junction derivation
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def junction_bam(tmp_path):
+    """Spliced reads on chr1: intron at 250-350 (50M 100N 50M)."""
+    reads = []
+    # cell_0001 / U1: two reads spanning the same junction → 1 molecule vote.
+    reads += [
+        dict(name=f"j{i}", seq="A" * 100, ref_start_0based=200,
+             cigar="50M100N50M", cb="cell_0001", ub="U1")
+        for i in range(2)
+    ]
+    # cell_0002 / U2: one read spanning the same junction.
+    reads.append(
+        dict(name="j2", seq="A" * 100, ref_start_0based=200,
+             cigar="50M100N50M", cb="cell_0002", ub="U2")
+    )
+    return _write_bam(tmp_path / "junc.bam", reads)
+
+
+def test_derive_junction_matrix_discovers(ldata3, junction_bam):
+    ad = bam.derive_junction_matrix(ldata3, str(junction_bam), write=True)
+    assert ldata3.has_junctions
+    assert ad.n_obs == 3
+    assert ad.n_vars == 1
+    counts = np.asarray(ad.X.todense(), dtype=np.int32).ravel()
+    cells = list(ad.obs_names)
+    i1, i2, i3 = (cells.index(c) for c in CELLS)
+    assert counts[i1] == 1  # 1 molecule (2 reads collapsed)
+    assert counts[i2] == 1
+    assert counts[i3] == 0
+    # var schema
+    for col in ("chrom", "start", "end", "strand"):
+        assert col in ad.var.columns
+    assert ad.var["chrom"].iloc[0] == "chr1"
+    assert int(ad.var["start"].iloc[0]) == 250
+    assert int(ad.var["end"].iloc[0]) == 350
+
+
+def test_derive_junction_matrix_with_supplied_set(ldata3, junction_bam):
+    # Only count one of two junctions when caller supplies the set.
+    jc = pd.DataFrame(
+        {"chrom": ["chr1", "chr1"], "start": [250, 9000], "end": [350, 9100], "strand": ["+", "+"]},
+        index=["chr1:250-350:+", "chr1:9000-9100:+"],
+    )
+    ad = bam.derive_junction_matrix(ldata3, str(junction_bam), junctions=jc, write=False)
+    assert ad.n_vars == 2
+    counts = np.asarray(ad.X.todense(), dtype=np.int32)
+    cells = list(ad.obs_names)
+    i1 = cells.index(CELLS[0])
+    assert counts[i1, 0] == 1  # observed
+    assert counts[i1, 1] == 0  # not in BAM

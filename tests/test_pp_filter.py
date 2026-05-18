@@ -213,8 +213,9 @@ class TestFilterTranscripts:
         pp.filter_transcripts(ldata_full)
         assert list(ldata_full.gene.var_names) == pre_gene_vars
 
-    def test_missing_modality_raises(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_missing_modality_raises(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
+        del ld.mod["transcript"]
         with pytest.raises(ModalityMissingError):
             pp.filter_transcripts(ld)
 

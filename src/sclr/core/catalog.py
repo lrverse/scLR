@@ -338,6 +338,173 @@ class TranscriptCatalog:
         return self.events
 
     # ------------------------------------------------------------------
+    # Productivity (FLAIR-style PRO/PTC/NST/NGO)
+    # ------------------------------------------------------------------
+
+    def predict_productivity(
+        self,
+        *,
+        ptc_window_nt: int = 55,
+        fasta: str | Path | None = None,
+        write: bool = True,
+    ) -> pd.Series:
+        """Classify every transcript as PRO/PTC/NST/NGO.
+
+        See :func:`sclr.core.productivity.predict_productivity` for the
+        full contract. When ``write=True`` (default), the result is
+        attached to ``self.transcripts['productivity']`` (Categorical)
+        and ``self.transcripts['nmd']`` (bool shorthand) is overwritten
+        with ``productivity == 'PTC'``.
+        """
+        from sclr.core.productivity import predict_productivity as _impl
+
+        return _impl(
+            self,
+            ptc_window_nt=ptc_window_nt,
+            fasta=fasta,
+            write=write,
+        )
+
+    # ------------------------------------------------------------------
+    # Splice graph + bubble detection (Allos)
+    # ------------------------------------------------------------------
+
+    def build_splice_graph(
+        self,
+        gene_id: str,
+        *,
+        include_termini: bool = True,
+        max_paths_per_bubble: int = 8,
+    ):
+        """Build a per-gene splice graph and detect alternative-splicing
+        bubbles. See :func:`sclr.core.splice_graph.build_splice_graph`.
+        """
+        from sclr.core.splice_graph import build_splice_graph as _impl
+
+        return _impl(
+            self, gene_id,
+            include_termini=include_termini,
+            max_paths_per_bubble=max_paths_per_bubble,
+        )
+
+    # ------------------------------------------------------------------
+    # Per-process transcript-geometry cache (Allos `register_transcripts`)
+    # ------------------------------------------------------------------
+
+    def register(self, tx_id: str, data=None):
+        """Cache or fetch parsed transcript geometry on the catalog.
+
+        DESIGN §5: Allos-style ``register_transcripts``. Plotting loops
+        (``pl.tracks`` / ``pl.read_stack`` / ``pl.coverage``) call this
+        with ``tx_id`` only to fetch a memoized geometry record
+        (exons, CDS, UTR coords + mRNA length). The first call for a
+        given ``tx_id`` builds the record from ``self.exons`` / ``cds``
+        / ``utr`` and stores it; subsequent calls return it without
+        re-walking the catalog tables.
+
+        Parameters
+        ----------
+        tx_id
+            Transcript identifier in ``self.transcripts.index``.
+        data
+            Optional dict to register directly (used by tests / loaders
+            that already have the geometry). When ``None``, computed
+            from the catalog.
+
+        Returns
+        -------
+        dict
+            ``{"exons": DataFrame, "cds": DataFrame, "utr": DataFrame,
+            "strand": str, "chrom": str, "mrna_len": int}``.
+
+        Raises
+        ------
+        KeyError
+            ``tx_id`` not in ``self.transcripts.index``.
+        """
+        if tx_id not in self.transcripts.index:
+            raise KeyError(f"transcript {tx_id!r} not in catalog.")
+        if not hasattr(self, "_register_cache"):
+            self._register_cache: dict[str, dict] = {}
+        if data is not None:
+            self._register_cache[tx_id] = data
+            return data
+        if tx_id in self._register_cache:
+            return self._register_cache[tx_id]
+        ex = self.exons[self.exons["tx_id"] == tx_id].sort_values("start")
+        if ex.empty:
+            raise ValidationError(
+                f"register: transcript {tx_id!r} has no exons in catalog.exons."
+            )
+        cds = (
+            self.cds[self.cds["tx_id"] == tx_id]
+            if self.cds is not None else pd.DataFrame()
+        )
+        utr = (
+            self.utr[self.utr["tx_id"] == tx_id]
+            if self.utr is not None else pd.DataFrame()
+        )
+        record = {
+            "exons": ex,
+            "cds": cds,
+            "utr": utr,
+            "strand": str(ex.iloc[0]["strand"]),
+            "chrom": str(ex.iloc[0]["chrom"]),
+            "mrna_len": int((ex["end"] - ex["start"] + 1).sum()),
+        }
+        self._register_cache[tx_id] = record
+        return record
+
+    def clear_register(self) -> None:
+        """Drop the transcript-geometry cache. Useful when the catalog mutates."""
+        if hasattr(self, "_register_cache"):
+            self._register_cache.clear()
+
+    # ------------------------------------------------------------------
+    # SQANTI3 novelty classification
+    # ------------------------------------------------------------------
+
+    def classify_sqanti(
+        self,
+        reference: "TranscriptCatalog",
+        *,
+        tss_tolerance: int = 50,
+        polya_tolerance: int = 50,
+        fasta: str | Path | None = None,
+        write: bool = True,
+    ) -> pd.DataFrame:
+        """Assign SQANTI3-style novelty category against a reference catalog.
+
+        See :func:`sclr.core.sqanti.classify_sqanti` for the full
+        contract. When ``write=True`` (default), the seven result
+        columns are merged into ``self.transcripts``.
+        """
+        from sclr.core.sqanti import classify_sqanti as _impl
+
+        return _impl(
+            self,
+            reference,
+            tss_tolerance=tss_tolerance,
+            polya_tolerance=polya_tolerance,
+            fasta=fasta,
+            write=write,
+        )
+
+    # ------------------------------------------------------------------
+    # Coordinate mapping (intron-compressed display)
+    # ------------------------------------------------------------------
+
+    @property
+    def coords(self) -> "_CoordsFactory":
+        """Factory for :class:`~sclr.core.coords.GenomicMapper` instances.
+
+        Use as ``catalog.coords.from_gene(gene_id, intron_scale=0.15)``.
+        See :class:`~sclr.core.coords.GenomicMapper` for the full
+        signature.
+        """
+        return _CoordsFactory(self)
+
+    # ------------------------------------------------------------------
     # Query API
     # ------------------------------------------------------------------
 
@@ -470,3 +637,33 @@ class TranscriptCatalog:
             f"{len(self.junctions)} junctions, "
             f"{n_events} events>"
         )
+
+
+class _CoordsFactory:
+    """Thin accessor returned by :attr:`TranscriptCatalog.coords`.
+
+    Holds a reference to the parent catalog so users can write
+    ``catalog.coords.from_gene(gene_id)`` without re-passing the
+    catalog argument. Construction is delegated to
+    :class:`~sclr.core.coords.GenomicMapper`.
+    """
+
+    __slots__ = ("_catalog",)
+
+    def __init__(self, catalog: TranscriptCatalog) -> None:
+        self._catalog = catalog
+
+    def from_gene(self, gene_id: str, **kwargs):
+        """Build a :class:`GenomicMapper` for ``gene_id``.
+
+        Forwards all kwargs to :meth:`GenomicMapper.from_gene`.
+        """
+        from sclr.core.coords import GenomicMapper
+
+        return GenomicMapper.from_gene(self._catalog, gene_id, **kwargs)
+
+    def from_intervals(self, exons, **kwargs):
+        """Build a :class:`GenomicMapper` from an arbitrary exon list."""
+        from sclr.core.coords import GenomicMapper
+
+        return GenomicMapper.from_intervals(exons, **kwargs)

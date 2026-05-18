@@ -76,8 +76,11 @@ class TestAggregateBasic:
         with pytest.raises(ValidationError, match="not found"):
             pp.aggregate_tx_to_gene(ldata, layer_in="not_a_layer")
 
-    def test_missing_modality_raises(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_missing_modality_raises(self, gene_adata, tx_adata):
+        # transcript is required at construction; simulate post-init delete
+        # so the tool's defensive require() still surfaces the right error.
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
+        del ld.mod["transcript"]
         with pytest.raises(ModalityMissingError):
             pp.aggregate_tx_to_gene(ld)
 

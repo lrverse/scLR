@@ -88,8 +88,17 @@ def switch(
         ref_state = int(ref_state)
         alt_state = int(alt_state)
     else:
-        states = col.astype(str).to_numpy()
-        unique_states = sorted(pd.unique(states).tolist())
+        valid = col.notna().to_numpy()
+        states = np.full(len(col), None, dtype=object)
+        states[valid] = col.loc[valid].astype(str).to_numpy()
+        if isinstance(col.dtype, pd.CategoricalDtype):
+            observed = set(states[valid].tolist())
+            unique_states = [
+                str(cat) for cat in col.cat.categories
+                if str(cat) in observed
+            ]
+        else:
+            unique_states = sorted(pd.unique(pd.Series(states[valid])).tolist())
         if ref_state is None or alt_state is None:
             if len(unique_states) < 2:
                 raise ValidationError(

@@ -6,8 +6,17 @@ get a new instance instead.
 """
 
 from sclr.pp.aggregate import aggregate_tx_to_gene
+from sclr.pp.attach import attach_junction_confidence, attach_tcc
+from sclr.pp.backup import backup_counts
+from sclr.pp.coverage_profile import coverage_profile
 from sclr.pp.derive_junctions import derive_junctions_from_transcripts
-from sclr.pp.filter import filter_cells, filter_junctions, filter_transcripts
+from sclr.pp.filter import (
+    filter_cells,
+    filter_genes,
+    filter_junctions,
+    filter_transcripts,
+)
+from sclr.pp.full_length import full_length_ratio
 from sclr.pp.harmonize import harmonize_barcodes
 from sclr.pp.hvi import highly_variable_isoforms
 from sclr.pp.normalize import (
@@ -18,22 +27,34 @@ from sclr.pp.normalize import (
 )
 from sclr.pp.psi import compute_psi
 from sclr.pp.qc import compute_qc
+from sclr.pp.refit import refit_quantification
+from sclr.pp.sections import align_sections, concat_sections, mirror_obsm
 from sclr.pp.sync import sync
 
 __all__ = [
     "aggregate_tx_to_gene",
+    "align_sections",
+    "attach_junction_confidence",
+    "attach_tcc",
+    "backup_counts",
     "compute_psi",
     "compute_qc",
+    "concat_sections",
+    "coverage_profile",
     "derive_junctions_from_transcripts",
     "filter_cells",
+    "filter_genes",
     "filter_junctions",
     "filter_transcripts",
+    "full_length_ratio",
     "harmonize_barcodes",
     "highly_variable_isoforms",
     "log1p",
+    "mirror_obsm",
     "normalize_clr",
     "normalize_proportion",
     "normalize_total",
+    "refit_quantification",
     "sync",
 ]
 

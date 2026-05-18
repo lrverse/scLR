@@ -28,11 +28,13 @@ from matplotlib.figure import Figure
 
 from sclr._exceptions import ValidationError
 from sclr.core.longdata import LongData
+from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import (
     _finalize_fig,
     get_groupby_values,
     require_transcript_modality,
     resolve_transcripts_for_gene,
+    truncate_labels,
 )
 from sclr.pl.tracks import tracks
 
@@ -265,6 +267,7 @@ def composed_violin(
     *,
     layer: str = "proportion",
     transcripts: Optional[Sequence[str]] = None,
+    palette: PaletteSpec = "omicverse28",
     figsize: tuple[float, float] = (10, 5),
     show: bool = True,
     save: Union[str, Path, None] = None,
@@ -275,6 +278,8 @@ def composed_violin(
     """
     tx_ids, df = _gather_long(ldata, gene, groupby, layer, transcripts)
     group_labels = list(pd.unique(df["group"]))
+    group_labels_str = [str(g) for g in group_labels]
+    group_colors = resolve_palette(group_labels_str, palette)
 
     n_tx = len(tx_ids)
     fig = plt.figure(figsize=figsize)
@@ -291,9 +296,20 @@ def composed_violin(
         ]
         # matplotlib's violinplot needs non-empty arrays
         per_group_plot = [v if v.size else np.zeros(1) for v in per_group]
-        ax.violinplot(per_group_plot, showmedians=True)
+        parts = ax.violinplot(per_group_plot, showmedians=True)
+        for body, group in zip(parts["bodies"], group_labels_str):
+            body.set_facecolor(group_colors[group])
+            body.set_edgecolor("none")
+            body.set_alpha(0.75)
+        for key in ("cbars", "cmins", "cmaxes", "cmedians"):
+            if key in parts:
+                parts[key].set_color("#4d4d4d")
+                parts[key].set_linewidth(0.7)
         ax.set_xticks(range(1, len(group_labels) + 1))
-        ax.set_xticklabels(group_labels, rotation=45, ha="right", fontsize=7)
+        ax.set_xticklabels(
+            truncate_labels(group_labels_str, max_len=18),
+            rotation=45, ha="right", fontsize=7,
+        )
         ax.set_title(tx_id, fontsize=8)
         if j > 0:
             ax.set_yticklabels([])
@@ -318,7 +334,8 @@ def composed_stacked_bar(
     *,
     layer: str = "proportion",
     transcripts: Optional[Sequence[str]] = None,
-    cmap: str = "tab20",
+    cmap: Optional[str] = None,
+    palette: PaletteSpec = "omicverse28",
     figsize: tuple[float, float] = (8, 5),
     show: bool = True,
     save: Union[str, Path, None] = None,
@@ -340,13 +357,13 @@ def composed_stacked_bar(
     )
     tracks(ldata, gene, transcripts=tx_ids, ax=ax_track, show=False)
 
-    colormap = plt.get_cmap(cmap)
+    color_map = resolve_palette(tx_ids, cmap if cmap is not None else palette)
     bottoms = np.zeros(len(group_labels))
     for j, tx_id in enumerate(tx_ids):
         heights = np.nan_to_num(M[:, j], nan=0.0)
         ax_bar.bar(
             range(len(group_labels)), heights, bottom=bottoms,
-            color=colormap(j % colormap.N), edgecolor="white", linewidth=0.3,
+            color=color_map[tx_id], edgecolor="white", linewidth=0.3,
             label=tx_id,
         )
         bottoms += heights

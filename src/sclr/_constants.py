@@ -2,6 +2,10 @@
 
 These constants define the contract that tests enforce. Changing any of them
 is a breaking change.
+
+Scope: RNA-level long-read transcriptomics. DNA-level modalities (SNV,
+fusion as a chromosomal event, methylation, chromatin accessibility) are
+deliberately out of scope — see DESIGN.md §intro.
 """
 
 from __future__ import annotations
@@ -9,7 +13,7 @@ from __future__ import annotations
 from typing import Final
 
 # ---------------------------------------------------------------------------
-# Modality keys
+# Modality keys (RNA-level only)
 # ---------------------------------------------------------------------------
 
 GENE:       Final[str] = "gene"
@@ -17,8 +21,34 @@ TRANSCRIPT: Final[str] = "transcript"
 JUNCTION:   Final[str] = "junction"
 EVENT:      Final[str] = "event"
 
-REQUIRED_MODALITIES: Final[frozenset[str]] = frozenset({GENE})
-OPTIONAL_MODALITIES: Final[frozenset[str]] = frozenset({TRANSCRIPT, JUNCTION, EVENT})
+# Paired short-read companion to GENE (e.g., Illumina Visium gene matrix
+# accompanying ONT/PacBio long-read isoforms). Same biological feature
+# (genes) measured on a second platform; the feature set typically
+# overlaps with GENE but is not identical (each platform misses different
+# genes). Enables tl.integrate_short_long to operate on a single LongData
+# instead of two parallel objects.
+GENE_SR:    Final[str] = "gene_sr"
+
+# Per-site RNA editing (A-to-I via ADAR, C-to-U via APOBEC, etc.).
+# RNA editing is a *chemical modification* on the RNA molecule after
+# transcription — distinct from DNA SNVs (which are out of scope).
+# Semantically isomorphic to EVENT: dense float32 ratio matrix in
+# [0, 1] with NaN where coverage is insufficient, plus raw count
+# `layers["edited"]` and `["unedited"]`. Feature space is nucleotide-
+# resolution editing sites — NOT covered by TranscriptCatalog (which is
+# transcript/junction-level), so editing var carries its own
+# chrom/pos/strand/ref/alt columns.
+EDITING:    Final[str] = "editing"
+
+# Per-site alternative polyadenylation (APA) usage. Cells × polyA-sites
+# sparse int counts; var carries per-site genomic coordinates, the host
+# gene, the resulting 3'UTR length, and an internal-priming-motif flag.
+APA:        Final[str] = "apa"
+
+REQUIRED_MODALITIES: Final[frozenset[str]] = frozenset({GENE, TRANSCRIPT})
+OPTIONAL_MODALITIES: Final[frozenset[str]] = frozenset(
+    {JUNCTION, EVENT, GENE_SR, EDITING, APA}
+)
 ALL_MODALITIES:      Final[frozenset[str]] = REQUIRED_MODALITIES | OPTIONAL_MODALITIES
 
 # ---------------------------------------------------------------------------
@@ -26,15 +56,29 @@ ALL_MODALITIES:      Final[frozenset[str]] = REQUIRED_MODALITIES | OPTIONAL_MODA
 # ---------------------------------------------------------------------------
 
 LAYERS_COUNT_LIKE:  Final[tuple[str, ...]] = ("counts", "normalized", "log1p")
+
+# Transcript layers extend count-like trio with isoform-specific transforms:
+#   em_counts : post-EM / oarfish refit ([31] LRGASP)
+#   tcc       : transcript-compatibility-class counts ([34] Isosceles)
 LAYERS_TRANSCRIPT:  Final[tuple[str, ...]] = LAYERS_COUNT_LIKE + (
     "proportion",
     "clr",
     "full_length_ratio",
+    "em_counts",
+    "tcc",
 )
 LAYERS_JUNCTION:    Final[tuple[str, ...]] = LAYERS_COUNT_LIKE + ("clr",)
 # mod["event"].X is the ψ matrix (dense float32 with NaN). Inclusion/exclusion
 # are stored as sparse integer layers.
 LAYERS_EVENT:       Final[tuple[str, ...]] = ("inclusion", "exclusion")
+# mod["gene_sr"] follows the same convention as mod["gene"] — count-like.
+LAYERS_GENE_SR:     Final[tuple[str, ...]] = LAYERS_COUNT_LIKE
+# mod["editing"].X is the per-site editing ratio (dense float32 with NaN
+# where coverage is insufficient). Raw counts live in "edited"/"unedited"
+# layers (analogue of EVENT's "inclusion"/"exclusion").
+LAYERS_EDITING:     Final[tuple[str, ...]] = ("edited", "unedited")
+# mod["apa"] uses the count-like trio plus a per-gene proportion layer.
+LAYERS_APA:         Final[tuple[str, ...]] = LAYERS_COUNT_LIKE + ("proportion",)
 
 # ---------------------------------------------------------------------------
 # Reserved obs columns (filled by pp.compute_qc)
@@ -53,6 +97,15 @@ QC_OBS_COLS: Final[tuple[str, ...]] = (
     "mean_read_length",
 )
 
+# Extended obs columns for FFPE / panel / total-RNA assays. Populated when
+# the matching uns["assay_mode"] or uns["protocol"] triggers them.
+QC_OBS_COLS_EXTENDED: Final[tuple[str, ...]] = (
+    "intron_frac",
+    "nascent_frac",
+    "on_target_frac",
+    "n_panel_genes",
+)
+
 # ---------------------------------------------------------------------------
 # Reserved var columns per modality
 # ---------------------------------------------------------------------------
@@ -66,6 +119,10 @@ VAR_GENE_COLS: Final[tuple[str, ...]] = (
     "strand",
 )
 
+# Core transcript var columns produced by every reader. The "extended"
+# tuple below holds opt-in enrichment columns set by
+# catalog.classify_sqanti / catalog.predict_productivity / quantifier
+# refits — not all readers populate these.
 VAR_TRANSCRIPT_COLS: Final[tuple[str, ...]] = (
     "gene_id",
     "principal",
@@ -75,6 +132,26 @@ VAR_TRANSCRIPT_COLS: Final[tuple[str, ...]] = (
     "novel",
     "nmd",
     "id_base",
+)
+
+VAR_TRANSCRIPT_COLS_EXTENDED: Final[tuple[str, ...]] = (
+    # SQANTI3-derived (catalog.classify_sqanti)
+    "sqanti_category",
+    "sqanti_subcategory",
+    "coding_potential",
+    "RTS_stage",
+    "intra_priming_flag",
+    "all_canonical_junctions",
+    # Productivity (catalog.predict_productivity / FLAIR)
+    "productivity",
+    # Ambiguity bookkeeping (oarfish / Isosceles)
+    "n_unique_reads",
+    "n_ambiguous_reads",
+    "ambig_fraction",
+    # Passthrough fusion flag — NOT a fusion-calling feature; populated
+    # only if FLAMES / catalog naturally identify a chimeric transcript.
+    "is_fusion",
+    "fusion_partner_gene_id",
 )
 
 VAR_JUNCTION_COLS: Final[tuple[str, ...]] = (
@@ -89,6 +166,9 @@ VAR_JUNCTION_COLS: Final[tuple[str, ...]] = (
     "gene_ids_all",
     "donor_site",
     "acceptor_site",
+    # Per-junction confidence (e.g., NanoSplicer best-vs-second probability).
+    # NaN where unavailable.
+    "confidence",
 )
 
 VAR_EVENT_COLS: Final[tuple[str, ...]] = (
@@ -99,12 +179,68 @@ VAR_EVENT_COLS: Final[tuple[str, ...]] = (
     "ri_approximate",
 )
 
+# Short-read paired gene matrix — same conventions as VAR_GENE_COLS.
+VAR_GENE_SR_COLS: Final[tuple[str, ...]] = (
+    "gene_name",
+    "biotype",
+    "chrom",
+    "start",
+    "end",
+    "strand",
+    "platform",   # e.g. "Illumina-Visium" — distinguishes when multiple SR sources
+)
+
+# Editing site var columns. Position is 1-based genomic coordinate of
+# the edited base; ref/alt are single-character base codes. gene_id is
+# the ENSMUSG of the host gene (NaN if intergenic).
+VAR_EDITING_COLS: Final[tuple[str, ...]] = (
+    "chrom",
+    "pos",
+    "strand",
+    "ref_base",
+    "alt_base",
+    "gene_id",
+    "transcript_ids",  # pipe-separated ENSMUST hosts
+    "region",          # "CDS" | "UTR5" | "UTR3" | "intron" | "intergenic"
+    "coverage_min",
+)
+
+# APA-site var columns. polya_position is the 1-based genomic coordinate
+# of the cleavage site; utr_length is the resulting 3'UTR length;
+# ip_motif flags internal-priming artifacts.
+VAR_APA_COLS: Final[tuple[str, ...]] = (
+    "gene_id",
+    "chrom",
+    "polya_position",
+    "strand",
+    "utr_length",
+    "ip_motif",
+)
+
 # ---------------------------------------------------------------------------
 # Reserved uns keys
 # ---------------------------------------------------------------------------
 
-UNS_KEYS: Final[tuple[str, ...]] = (
-    "catalog",
+# Container-level metadata. Per DESIGN Principle 8 / §12.1, every
+# container-level field lives in uns — no .attrs, no custom top-level
+# attribute. These keys are written by readers / users, not by tl.
+UNS_META_KEYS: Final[tuple[str, ...]] = (
+    "catalog",      # TranscriptCatalog (serialized via to_h5 / from_h5)
+    "provenance",   # {modality: {source_tool, tool_version, command_line,
+                    #              input_files, output_files,
+                    #              reader_version, read_at}}
+    "bam_paths",    # str | dict[str, str]; container references upstream
+                    # BAM (Path stringified for h5 portability), bam.*
+                    # opens on demand. BAM data is NOT loaded into memory.
+    "samples",      # {sample_id: {meta}} for multi-sample objects
+    "panel",        # {genes: List[str], bed_path: str} for targeted panels
+    "protocol",     # Literal["polya", "total_rna"]; drives QC optionality
+    "assay_mode",   # Literal["3prime", "5prime", "full_length",
+                    #          "random_primer_ffpe", "targeted_panel"]
+)
+
+# Tool-result keys (written by tl/pp/ext).
+UNS_TOOL_KEYS: Final[tuple[str, ...]] = (
     "qc",
     "dtu",
     "dsplice",
@@ -112,6 +248,25 @@ UNS_KEYS: Final[tuple[str, ...]] = (
     "intron_retention",
     "integration",
     "markers",
+    "coverage_profile",
+    "sqanti_qc",
+)
+
+UNS_KEYS: Final[tuple[str, ...]] = UNS_META_KEYS + UNS_TOOL_KEYS
+
+# ---------------------------------------------------------------------------
+# Reserved obsp keys (cell-cell connectivity graphs)
+# ---------------------------------------------------------------------------
+
+# scverse convention: connectivity graphs (KNN, WKNN, similarity matrices)
+# live in `obsp`, not in `uns`. These keys are attached to a *modality*
+# (e.g., ldata.event.obsp[...]), not the parent MuData.
+OBSP_KEYS: Final[tuple[str, ...]] = (
+    "connectivities",
+    "distances",
+    # SCASL weighted-KNN computed from the splicing landscape, written by
+    # tl.cluster_by_splicing / pp.knn_impute_psi.
+    "splicing_connectivities",
 )
 
 # ---------------------------------------------------------------------------
@@ -127,3 +282,20 @@ EVENT_TYPES: Final[tuple[str, ...]] = (
     "AF",    # alternative first exon
     "AL",    # alternative last exon
 )
+
+# ---------------------------------------------------------------------------
+# Assay-mode and protocol enumerations (stored in uns)
+# ---------------------------------------------------------------------------
+
+# Drives pp.compute_qc default thresholds and which QC columns are emitted.
+ASSAY_MODES: Final[tuple[str, ...]] = (
+    "3prime",
+    "5prime",
+    "full_length",
+    "random_primer_ffpe",
+    "targeted_panel",
+)
+
+# When "total_rna", polyA QC columns become optional and intron-retained
+# transcripts are not filtered as artifacts ([14] VASA-seq).
+PROTOCOLS: Final[tuple[str, ...]] = ("polya", "total_rna")

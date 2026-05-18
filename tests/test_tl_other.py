@@ -109,8 +109,8 @@ class TestDsplice:
         res = ldata_event.event.uns["dsplice"]["results"]
         assert len(res) >= 1
 
-    def test_no_event_modality_raises(self, gene_adata):
-        ld = LongData({"gene": gene_adata})
+    def test_no_event_modality_raises(self, gene_adata, tx_adata):
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         with pytest.raises(ModalityMissingError):
             tl.dsplice(ld, groupby="cluster")
 

@@ -12,6 +12,7 @@ import scanpy as sc
 
 from sclr._constants import GENE
 from sclr.core.longdata import LongData
+from sclr.pl._palettes import OMICVERSE_28
 
 
 def umap(
@@ -43,4 +44,7 @@ def umap(
         ``modality`` not in ``ldata.mod``.
     """
     ldata.require(modality, _caller="pl.umap")
+    kwargs.setdefault("frameon", False)
+    kwargs.setdefault("legend_loc", "right margin")
+    kwargs.setdefault("palette", list(OMICVERSE_28))
     return sc.pl.umap(ldata.mod[modality], color=color, **kwargs)
