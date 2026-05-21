@@ -1,6 +1,6 @@
 """Volcano plot for differential transcript usage results.
 
-Consumes ``ldata.tx.uns[key]['results']`` written by :func:`sclr.tl.dtu`.
+Consumes ``ldata.gene.uns[key]['results']`` written by :func:`sclr.tl.dtu`.
 The result table is multi-indexed by ``(gene_id, group_a, group_b)``;
 this function plots **one pair** at a time. When the table contains
 exactly one pair, ``group_a`` / ``group_b`` are auto-detected.
@@ -96,9 +96,9 @@ def dtu_volcano(
     Parameters
     ----------
     ldata
-        Container; reads ``ldata.tx.uns[key]['results']``.
+        Container; reads ``ldata.gene.uns[key]['results']``.
     key
-        Key under ``ldata.tx.uns`` (default ``"dtu"``; matches the
+        Key under ``ldata.gene.uns`` (default ``"dtu"``; matches the
         ``key_added`` default of :func:`sclr.tl.dtu`).
     group_a, group_b
         The pairwise comparison to plot. If both are ``None`` and the
@@ -259,28 +259,27 @@ def dtu_volcano(
 
 
 def _fetch_results(ldata: LongData, key: str) -> pd.DataFrame:
-    ldata.require(TRANSCRIPT, _caller="pl.dtu_volcano")
-    tx_ad = ldata.tx
-    if key not in tx_ad.uns:
+    gene_ad = ldata.gene
+    if key not in gene_ad.uns:
         raise ValidationError(
-            f"pl.dtu_volcano: ldata.tx.uns has no key {key!r}; available: "
-            f"{sorted(tx_ad.uns)}. Run sclr.tl.dtu(...) first."
+            f"pl.dtu_volcano: ldata.gene.uns has no key {key!r}; available: "
+            f"{sorted(gene_ad.uns)}. Run sclr.tl.dtu(...) first."
         )
-    payload = tx_ad.uns[key]
+    payload = gene_ad.uns[key]
     if not isinstance(payload, Mapping) or "results" not in payload:
         raise ValidationError(
-            f"pl.dtu_volcano: ldata.tx.uns[{key!r}] does not contain a "
+            f"pl.dtu_volcano: ldata.gene.uns[{key!r}] does not contain a "
             f"'results' DataFrame (got {type(payload).__name__})."
         )
     df = payload["results"]
     if not isinstance(df, pd.DataFrame):
         raise ValidationError(
-            f"pl.dtu_volcano: ldata.tx.uns[{key!r}]['results'] must be a "
+            f"pl.dtu_volcano: ldata.gene.uns[{key!r}]['results'] must be a "
             f"DataFrame, got {type(df).__name__}."
         )
     if df.empty:
         raise ValidationError(
-            f"pl.dtu_volcano: ldata.tx.uns[{key!r}]['results'] is empty — "
+            f"pl.dtu_volcano: ldata.gene.uns[{key!r}]['results'] is empty — "
             f"nothing to plot. tl.dtu may have rejected every gene "
             f"(check min_gene_total / min_isoforms_per_gene)."
         )

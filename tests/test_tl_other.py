@@ -146,7 +146,7 @@ class TestSwitch:
             ldata_event, along="cluster",
             ref_state="A", alt_state="B", min_delta_pi=0.1,
         )
-        res = ldata_event.tx.uns["switch"]["results"]
+        res = ldata_event.gene.uns["switch"]["results"]
         # G1 should appear (strong switch between A and B)
         assert "G1" in res.index
 
@@ -155,7 +155,7 @@ class TestSwitch:
         # add a pseudotime
         ldata_event.gene.obs["pt"] = np.linspace(0, 1, ldata_event.n_obs)
         tl.switch(ldata_event, along="pt", min_delta_pi=0.1, n_bins=5)
-        res = ldata_event.tx.uns["switch"]["results"]
+        res = ldata_event.gene.uns["switch"]["results"]
         # G1 should still show the switch from low- to high-pt cells
         assert "G1" in res.index
 
@@ -201,8 +201,23 @@ class TestJointEmbedding:
                 method="concat_pca",
             )
 
-    def test_mofa_raises_not_implemented(self, ldata_event):
-        with pytest.raises(NotImplementedError):
+    def test_mofa_without_mofapy2_raises_pointing_at_extras(
+        self, ldata_event,
+    ):
+        """When mofapy2 is not installed, ``method='mofa'`` must raise
+        a clear ImportError pointing at the ``[mofa]`` extras (not a
+        cryptic ModuleNotFoundError). The happy-path behaviour is
+        covered exhaustively in ``tests/test_joint_embedding_mofa.py``,
+        which auto-skips when mofapy2 is absent."""
+        try:
+            import mofapy2  # noqa: F401
+        except ImportError:
+            pass
+        else:
+            pytest.skip(
+                "mofapy2 is installed; the ImportError path cannot fire."
+            )
+        with pytest.raises(ImportError, match=r"sclr\[mofa\]"):
             tl.joint_embedding(
                 ldata_event, modalities=("gene", "transcript"),
                 method="mofa",

@@ -600,6 +600,10 @@ class LongData(MuData):
         with h5py.File(filename, "r") as f:
             if "uns" in f and "catalog" in f["uns"]:
                 ld.catalog = TranscriptCatalog.from_h5(f["uns/catalog"])
+
+        # Auto-migrate pre-1.0 tl.* result payloads (addon §6.9).
+        from sclr.io._compat import migrate_v0_to_v1
+        migrate_v0_to_v1(ld)
         return ld
 
     @classmethod

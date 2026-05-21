@@ -49,14 +49,14 @@ def switch_grid(
     Parameters
     ----------
     ldata
-        :class:`LongData` whose ``ldata.tx.uns[key]["results"]`` carries
+        :class:`LongData` whose ``ldata.gene.uns[key]["results"]`` carries
         a long-form switch table indexed by ``(gene_id, group_a, group_b)``.
         Required unless ``switch_df`` is supplied.
     switch_df
         Pre-loaded long-form DataFrame; overrides ``ldata`` if both
         given.
     key
-        Look up ``ldata.tx.uns[key]`` for the switch result.
+        Look up ``ldata.gene.uns[key]`` for the switch result.
     value_col
         Per-row magnitude column; default ``"delta_pi"``. Used by
         ``aggregator="mean_abs"`` / ``"max_abs"``.
@@ -195,15 +195,13 @@ def _resolve_switch_df(
             "pl.switch_grid: pass either `ldata` (with tx.uns[key]) or "
             "`switch_df`."
         )
-    if "transcript" not in ldata.mod:
-        raise ValidationError("pl.switch_grid: ldata has no transcript modality.")
-    tx_ad = ldata.tx
-    if key not in tx_ad.uns:
+    gene_ad = ldata.gene
+    if key not in gene_ad.uns:
         raise ValidationError(
-            f"pl.switch_grid: ldata.tx.uns[{key!r}] not found. "
+            f"pl.switch_grid: ldata.gene.uns[{key!r}] not found. "
             f"Run tl.switch first."
         )
-    payload = tx_ad.uns[key]
+    payload = gene_ad.uns[key]
     if isinstance(payload, dict) and "results" in payload:
         df = payload["results"]
     else:

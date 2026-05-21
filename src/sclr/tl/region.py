@@ -286,6 +286,7 @@ def region_isoform_marker(
         ldata = _subset_cells(ldata, keep)
 
     if method == "die":
+        from sclr._constants import GENE
         from sclr.tl.die import die as _die
 
         _die(
@@ -297,10 +298,12 @@ def region_isoform_marker(
             reference=reference,
             key_added=key_added,
         )
-        # Carry the result block back to the caller's LongData when we
-        # ran on a subset side-object.
+        # tl.die writes to the gene modality (addon §2.4 feature-axis
+        # contract). Lift the payload from there to the caller's
+        # gene modality so the side-object's result is preserved on the
+        # original LongData.
         if target is not ldata:
-            target.mod[modality].uns[key_added] = ldata.mod[modality].uns[key_added]
+            target.mod[GENE].uns[key_added] = ldata.mod[GENE].uns[key_added]
     elif method in ("wilcoxon", "binom"):
         import scanpy as sc
 

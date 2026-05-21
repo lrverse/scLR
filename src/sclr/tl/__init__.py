@@ -7,30 +7,47 @@
 - :func:`intron_retention` — RI subset of dsplice + IR-specific flags
 - :func:`switch` — isoform switch along a covariate (pseudotime / categorical)
 - :func:`markers` — per-cluster marker discovery (scanpy delegate)
-- :func:`joint_embedding` — cross-modality embedding (concat_pca / wnn / mofa)
+- :func:`joint_embedding` — cross-modality embedding (concat_pca / mofa)
+- :func:`wnn` — Weighted Nearest Neighbors graph across k ≥ 2 modalities
 """
 
 from sclr.tl.apa import apa_test
+from sclr.tl.cluster_by_splicing import cluster_by_splicing
+from sclr.tl.coordinated_splicing import coordinated_splicing
 from sclr.tl.die import die
+from sclr.tl.differential_coordination import differential_coordination
+from sclr.tl.differential_variability import differential_variability
 from sclr.tl.dsplice import dsplice
 from sclr.tl.dtu import dtu
 from sclr.tl.dtu_vs_dge import classify_dtu_vs_dge
 from sclr.tl.embed import joint_embedding
 from sclr.tl.intron_retention import intron_retention
 from sclr.tl.markers import markers
+from sclr.tl.rbp_association import rbp_association
 from sclr.tl.region import celltype_isoform_matrix, region_isoform_marker
+from sclr.tl.spatial_isoform_test import spatial_isoform_test
+from sclr.tl.splicing_variability import splicing_variability
 from sclr.tl.switch import switch
+from sclr.tl.wnn import wnn
 
 __all__ = [
     "apa_test",
     "celltype_isoform_matrix",
     "classify_dtu_vs_dge",
+    "cluster_by_splicing",
+    "coordinated_splicing",
     "die",
+    "differential_coordination",
+    "differential_variability",
     "dsplice",
     "dtu",
     "intron_retention",
     "joint_embedding",
     "markers",
+    "rbp_association",
     "region_isoform_marker",
+    "spatial_isoform_test",
+    "splicing_variability",
     "switch",
+    "wnn",
 ]

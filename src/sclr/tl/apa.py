@@ -219,8 +219,13 @@ def apa_test(
                      "n_reads_a", "n_reads_b", "test_used"]
         )
 
-    apa_ad.uns[key_added] = {
-        "params": {
+    if df.index.name is None and not isinstance(df.index, pd.MultiIndex):
+        df.index = pd.Index(df.index, name="gene_id")
+    from sclr._resolvers import write_uns_payload
+    write_uns_payload(
+        apa_ad,
+        key_added,
+        params={
             "method": method,
             "groupby": groupby,
             "reference": reference,
@@ -229,8 +234,10 @@ def apa_test(
             "min_sites_per_gene": min_sites_per_gene,
             "top_k_sites": top_k_sites,
         },
-        "results": df,
-    }
+        tables={"results": df},
+        source_modality="apa",
+        feature_axis="gene",
+    )
     return ldata if copy else None
 
 

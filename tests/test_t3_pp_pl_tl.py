@@ -406,7 +406,7 @@ class TestRegionIsoformMarker:
     def test_die_finds_region_marker(self):
         ld = _build_die_ready()
         tl.region_isoform_marker(ld, groupby="region", method="die")
-        res = ld.tx.uns["region_isoform_marker"]["results"]
+        res = ld.gene.uns["region_isoform_marker"]["results"]
         # G0 should be significant between cortex and striatum.
         g0 = res.xs("G0", level="gene_id").iloc[0]
         assert g0["p_adj"] < 1e-3
@@ -425,7 +425,7 @@ class TestRegionIsoformMarker:
         tl.region_isoform_marker(
             ld, groupby="region", restrict_to_celltype="neuron",
         )
-        res = ld.tx.uns["region_isoform_marker"]["results"]
+        res = ld.gene.uns["region_isoform_marker"]["results"]
         assert len(res) >= 1
 
     def test_wilcoxon_path(self):
@@ -433,7 +433,11 @@ class TestRegionIsoformMarker:
         tl.region_isoform_marker(
             ld, groupby="region", method="wilcoxon",
         )
-        # scanpy stashes its result under the modality.uns key.
+        # scanpy's rank_genes_groups stashes its result under the
+        # selected modality (default transcript). region_isoform_marker
+        # only writes to gene.uns for the DIE path (where the test is
+        # gene-axis); the wilcoxon path produces transcript-axis
+        # results and therefore stays on the transcript modality.
         assert "region_isoform_marker" in ld.tx.uns
 
     def test_unknown_method_raises(self):

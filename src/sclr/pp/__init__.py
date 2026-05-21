@@ -19,6 +19,8 @@ from sclr.pp.filter import (
 from sclr.pp.full_length import full_length_ratio
 from sclr.pp.harmonize import harmonize_barcodes
 from sclr.pp.hvi import highly_variable_isoforms
+from sclr.pp.isoform_state import isoform_state
+from sclr.pp.knn_impute_psi import knn_impute_psi
 from sclr.pp.normalize import (
     log1p,
     normalize_clr,
@@ -49,6 +51,8 @@ __all__ = [
     "full_length_ratio",
     "harmonize_barcodes",
     "highly_variable_isoforms",
+    "isoform_state",
+    "knn_impute_psi",
     "log1p",
     "mirror_obsm",
     "normalize_clr",

@@ -26,7 +26,7 @@ Two parallel result tables, both indexed by the same comparison key:
 
   - **DTU** (required): produced by :func:`sclr.tl.dtu` (or
     :func:`sclr.tl.die`). Read from
-    ``ldata.tx.uns[dtu_key]["results"]`` — DataFrame indexed by
+    ``ldata.gene.uns[dtu_key]["results"]`` — DataFrame indexed by
     ``(gene_id, group_a, group_b)`` with columns ``p_adj`` and
     ``effect_size`` (or ``delta_pi`` for DIE). Sign convention:
     positive = winning isoform is enriched in ``group_b``.
@@ -65,7 +65,7 @@ def classify_dtu_vs_dge(
     dtu_key: str = "dtu",
     dge_key: str = "markers",
     dge_modality: str = GENE,
-    dtu_modality: str = TRANSCRIPT,
+    dtu_modality: str = GENE,
     dge_df: Optional[pd.DataFrame] = None,
     alpha: float = 0.05,
     min_abs_logfc: float = 0.0,
@@ -93,8 +93,9 @@ def classify_dtu_vs_dge(
         ``rank_genes_groups`` output. Ignored when ``dge_df`` is
         provided.
     dge_modality, dtu_modality
-        Which modalities to look on. Defaults: gene-level DGE,
-        transcript-level DTU.
+        Which modalities to look on. Defaults: gene-level for both
+        (per addon §2.4: DTU results live on the gene feature axis even
+        though counts come from transcripts).
     dge_df
         Optional long-form DGE table to use INSTEAD of the scanpy
         struct. Must have columns ``gene_id``, ``group_a``,

@@ -181,7 +181,7 @@ class TestAbsent:
     def test_require_hint_for_gene_sr(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         with pytest.raises(ModalityMissingError) as exc:
-            ld.require("gene_sr", _caller="tl.integrate_short_long")
+            ld.require("gene_sr", _caller="tl.wnn")
         msg = str(exc.value)
         # Hint must explain how to provide it
         assert "harmonize_barcodes" in msg or "mod['gene_sr']" in msg

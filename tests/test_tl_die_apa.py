@@ -173,7 +173,7 @@ def ldata_apa():
 class TestDie:
     def test_detects_signal_gene_only(self, ldata_die):
         tl.die(ldata_die, "cluster")
-        res = ldata_die.tx.uns["die"]["results"]
+        res = ldata_die.gene.uns["die"]["results"]
         # G0 (DIE) is significant; G1 and G2 are NOT.
         p_G0 = res.xs("G0", level="gene_id")["p_adj"].iloc[0]
         p_G1 = res.xs("G1", level="gene_id")["p_adj"].iloc[0]
@@ -185,7 +185,7 @@ class TestDie:
     def test_delta_pi_direction(self, ldata_die):
         """Positive delta_pi means top_isoform_id increased in group_b."""
         tl.die(ldata_die, "cluster")
-        res = ldata_die.tx.uns["die"]["results"]
+        res = ldata_die.gene.uns["die"]["results"]
         g0 = res.xs("G0", level="gene_id").iloc[0]
         # In B, T0_2 is dominant — it should be top_isoform with positive delta.
         # (Or T0_0 with NEGATIVE delta — either is valid; argmax picks largest
@@ -199,13 +199,13 @@ class TestDie:
     def test_min_reads_filter(self, ldata_die):
         # Require way more reads than the fixture has → empty results.
         tl.die(ldata_die, "cluster", min_reads=10_000)
-        res = ldata_die.tx.uns["die"]["results"]
+        res = ldata_die.gene.uns["die"]["results"]
         assert len(res) == 0
 
     def test_n_isoforms_tested_includes_other(self, ldata_die):
         # Set top_k_isoforms=2 → 2 top + 1 "other" column = 3 effective.
         tl.die(ldata_die, "cluster", top_k_isoforms=2)
-        res = ldata_die.tx.uns["die"]["results"]
+        res = ldata_die.gene.uns["die"]["results"]
         g0 = res.xs("G0", level="gene_id").iloc[0]
         # G0 has 3 isoforms; cap=2 means top-2 + "other" (the 3rd) = 3.
         # When cap >= n_isoforms, no "other" column → n_isoforms_tested = K.
@@ -213,7 +213,7 @@ class TestDie:
 
     def test_params_recorded(self, ldata_die):
         tl.die(ldata_die, "cluster", top_k_isoforms=5, min_reads=10)
-        params = ldata_die.tx.uns["die"]["params"]
+        params = ldata_die.gene.uns["die"]["params"]
         assert params["top_k_isoforms"] == 5
         assert params["min_reads"] == 10
         assert params["groupby"] == "cluster"
@@ -221,25 +221,25 @@ class TestDie:
     def test_copy_returns_new_object(self, ldata_die):
         new = tl.die(ldata_die, "cluster", copy=True)
         assert new is not ldata_die
-        assert "die" in new.tx.uns
-        assert "die" not in ldata_die.tx.uns
+        assert "die" in new.gene.uns
+        assert "die" not in ldata_die.gene.uns
 
     def test_method_chi2_explicit(self, ldata_die):
         tl.die(ldata_die, "cluster", method="chi2")
-        res = ldata_die.tx.uns["die"]["results"]
+        res = ldata_die.gene.uns["die"]["results"]
         # Every row used chi2.
         assert (res["test_used"] == "chi2").all()
 
     def test_method_fisher_used_when_auto_and_small(self, ldata_die):
         # K_eff after collapsing is 3 (≤5) and totals are well below 50k → Fisher.
         tl.die(ldata_die, "cluster", method="auto")
-        res = ldata_die.tx.uns["die"]["results"]
+        res = ldata_die.gene.uns["die"]["results"]
         # At least the G0 row should be Fisher (it's the canonical case).
         assert "fisher" in set(res["test_used"])
 
     def test_reference_group(self, ldata_die):
         tl.die(ldata_die, "cluster", reference="A")
-        res = ldata_die.tx.uns["die"]["results"]
+        res = ldata_die.gene.uns["die"]["results"]
         # Every comparison has group_a == "A".
         groups_a = res.index.get_level_values("group_a").unique()
         assert list(groups_a) == ["A"]
@@ -253,22 +253,21 @@ class TestDie:
         with pytest.raises(ValidationError, match="≥2 groups"):
             tl.die(ldata_die, "cluster")
 
-    def test_hierarchical_isolates_signal(self, ldata_die_hier):
-        tl.die(ldata_die_hier, "cluster",
-               hierarchical=True, stratify_by="region")
-        res = ldata_die_hier.tx.uns["die"]["results"]
-        # G0 in cortex: significant.
+    def test_stratify_by_isolates_signal(self, ldata_die_hier):
+        # Per-stratum independent BH; passing stratify_by alone triggers it.
+        tl.die(ldata_die_hier, "cluster", stratify_by="region")
+        res = ldata_die_hier.gene.uns["die"]["results"]
         cortex_g0 = res.xs(("G0", "cortex"), level=("gene_id", "stratum"))["p_adj"].iloc[0]
         striatum_g0 = res.xs(("G0", "striatum"), level=("gene_id", "stratum"))["p_adj"].iloc[0]
         assert cortex_g0 < 1e-2
         assert striatum_g0 > 0.05
 
-    def test_hierarchical_missing_stratify_raises(self, ldata_die_hier):
+    def test_stratify_by_unknown_column_raises(self, ldata_die_hier):
         with pytest.raises(ValidationError, match="stratify_by"):
-            tl.die(ldata_die_hier, "cluster", hierarchical=True)
+            tl.die(ldata_die_hier, "cluster", stratify_by="not_a_col")
 
     def test_top_k_less_than_two_raises(self, ldata_die):
-        with pytest.raises(ValidationError, match="≥2"):
+        with pytest.raises(ValidationError, match="must be"):
             tl.die(ldata_die, "cluster", top_k_isoforms=1)
 
 

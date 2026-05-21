@@ -41,6 +41,18 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=7", "pytest-cov>=4", "pysam>=0.22"]
 bam = ["pyranges>=0.1", "pysam>=0.22"]
+# Optional dependency family for sclr.tl.coordinated_splicing /
+# differential_coordination module-detection step. Without these the
+# call-time import raises ImportError pointing to this extra.
+coordination = ["igraph>=0.10", "leidenalg>=0.9"]
+# Optional dependency family for sclr.tl.spatial_isoform_test's HSIC
+# kernels — the published SPLISOSM implementation (Su et al. Nat
+# Biotech 2026). The Moran's-I path works without this extras group.
+spatial = ["splisosm>=0.1"]
+# Optional dependency for sclr.tl.joint_embedding(method='mofa') — the
+# Argelaguet et al. MOFA+ Bayesian group factor analysis. Without this
+# extras the call-time import raises ImportError pointing here.
+mofa = ["mofapy2>=0.7"]
 
 [project.urls]
 Repository = "https://github.com/jefferyUstc/scLR"
@@ -61,6 +73,9 @@ exclude = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sclr"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/sclr/resources/rbp" = "sclr/resources/rbp"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

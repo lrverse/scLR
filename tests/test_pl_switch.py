@@ -157,7 +157,7 @@ class TestAlongResolution:
 
     def test_no_params_no_along_raises(self, ldata_switch_continuous):
         # Wipe the params['along'] so we can verify the error
-        ldata_switch_continuous.tx.uns["switch"]["params"].pop("along")
+        ldata_switch_continuous.gene.uns["switch"]["params"].pop("along")
         with pytest.raises(ValidationError, match="along="):
             pl.switch_plot(ldata_switch_continuous, gene="G0", show=False)
 
@@ -276,7 +276,7 @@ class TestDominantTrace:
 
     def test_significance_star_in_title(self, ldata_switch_continuous):
         # Force a low p_adj so the star appears
-        df = ldata_switch_continuous.tx.uns["switch"]["results"]
+        df = ldata_switch_continuous.gene.uns["switch"]["results"]
         df.loc["G0", "p_adj"] = 0.001
         ax = pl.switch_plot(
             ldata_switch_continuous, gene="G0",
@@ -309,8 +309,8 @@ class TestErrors:
     def test_no_switch_results_still_plots(self, ldata_switch_continuous):
         # Wipe results — switch_plot should still draw (no significance star,
         # no dominant trace, but the stack remains valid)
-        ldata_switch_continuous.tx.uns["switch"]["results"] = (
-            ldata_switch_continuous.tx.uns["switch"]["results"].iloc[0:0]
+        ldata_switch_continuous.gene.uns["switch"]["results"] = (
+            ldata_switch_continuous.gene.uns["switch"]["results"].iloc[0:0]
         )
         ax = pl.switch_plot(
             ldata_switch_continuous, gene="G0",

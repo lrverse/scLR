@@ -38,3 +38,14 @@ class ValidationError(scLRError):
     Examples: unknown modality key, wrong dtype, mismatched shapes between
     catalog tables and sparse mappings.
     """
+
+
+class StatisticalError(scLRError):
+    """Raised when a statistical primitive cannot produce a defined result.
+
+    Examples: a contingency table with a zero row/column sum, an
+    optimizer that fails to converge on a non-degenerate problem, a
+    permutation null where no draws are usable. These conditions are
+    surfaced rather than silently returning NaN so callers can decide
+    whether to skip the feature or escalate.
+    """

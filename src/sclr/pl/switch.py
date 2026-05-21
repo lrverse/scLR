@@ -1,6 +1,6 @@
 """Stacked-proportion plot for isoform switch results.
 
-Consumes ``ldata.tx.uns[key]`` written by :func:`sclr.tl.switch`. For a
+Consumes ``ldata.gene.uns[key]`` written by :func:`sclr.tl.switch`. For a
 focal gene, draws each transcript's mean proportion across bins of the
 ``along`` covariate (a pseudotime or categorical state), stacked so the
 column totals to ~1 when fed ``layer='proportion'``.
@@ -99,16 +99,16 @@ def switch_plot(
     ----------
     ldata
         Container. Reads ``ldata.tx.layers[layer]`` (per-cell proportion
-        matrix) and ``ldata.tx.uns[key]`` (switch results + params).
+        matrix) and ``ldata.gene.uns[key]`` (switch results + params).
     gene
         Focal gene_id. Resolved against the catalog (preferred) or
         ``ldata.tx.var['gene_id']``.
     along
         Column in ``ldata.gene.obs``. ``None`` uses
-        ``ldata.tx.uns[key]['params']['along']`` so the caller doesn't
+        ``ldata.gene.uns[key]['params']['along']`` so the caller doesn't
         repeat themselves.
     key
-        Key under ``ldata.tx.uns`` (default ``"switch"``).
+        Key under ``ldata.gene.uns`` (default ``"switch"``).
     transcripts
         Subset of transcript IDs to draw. ``None`` (default) draws all
         transcripts of ``gene`` that are present in the modality.
@@ -287,8 +287,7 @@ def _fetch_switch_payload(ldata: LongData, key: str) -> tuple[dict, pd.DataFrame
     supply ``along=``; only the significance/dominant annotations are
     absent.
     """
-    tx_ad = ldata.tx
-    payload = tx_ad.uns.get(key)
+    payload = ldata.gene.uns.get(key)
     if payload is None:
         return {}, pd.DataFrame(
             columns=["dominant_tx_id", "delta_pi_max", "ref_pi", "alt_pi",
@@ -296,14 +295,14 @@ def _fetch_switch_payload(ldata: LongData, key: str) -> tuple[dict, pd.DataFrame
         )
     if not isinstance(payload, Mapping) or "results" not in payload:
         raise ValidationError(
-            f"pl.switch_plot: ldata.tx.uns[{key!r}] does not contain a "
+            f"pl.switch_plot: ldata.gene.uns[{key!r}] does not contain a "
             f"'results' DataFrame (got {type(payload).__name__})."
         )
     params = dict(payload.get("params") or {})
     results = payload["results"]
     if not isinstance(results, pd.DataFrame):
         raise ValidationError(
-            f"pl.switch_plot: ldata.tx.uns[{key!r}]['results'] must be a "
+            f"pl.switch_plot: ldata.gene.uns[{key!r}]['results'] must be a "
             f"DataFrame, got {type(results).__name__}."
         )
     return params, results
@@ -601,11 +600,43 @@ def _draw_legend(
 # ---------------------------------------------------------------------------
 
 
-def _maybe_dominant_tx_id(results: pd.DataFrame, gene: str) -> Optional[str]:
-    if results.empty or gene not in results.index:
+def _gene_subframe(results: pd.DataFrame, gene: str) -> Optional[pd.DataFrame]:
+    """Return all rows in ``results`` belonging to ``gene``.
+
+    Accepts either a flat ``Index(name='gene_id')`` (legacy single-
+    contrast shape) or a ``MultiIndex(gene_id, group_a, group_b)``
+    (the multi-contrast shape introduced when ``tl.switch`` started
+    supporting ``contrasts='pairwise' / 'one_vs_rest' / list``).
+    Returns ``None`` if the gene is absent.
+    """
+    if results.empty:
         return None
-    val = results.loc[gene, "dominant_tx_id"] if "dominant_tx_id" in results.columns else None
-    return str(val) if val is not None else None
+    if isinstance(results.index, pd.MultiIndex):
+        if "gene_id" not in (results.index.names or []):
+            return None
+        levels = results.index.get_level_values("gene_id")
+        if gene not in levels:
+            return None
+        sub = results.xs(gene, level="gene_id", drop_level=False)
+        return sub if not sub.empty else None
+    if gene not in results.index:
+        return None
+    sub = results.loc[[gene]]
+    return sub
+
+
+def _maybe_dominant_tx_id(results: pd.DataFrame, gene: str) -> Optional[str]:
+    sub = _gene_subframe(results, gene)
+    if sub is None or "dominant_tx_id" not in sub.columns:
+        return None
+    # Multi-contrast results may have several rows per gene; pick the
+    # most significant by p_adj (or first row when p_adj absent).
+    if "p_adj" in sub.columns and sub["p_adj"].notna().any():
+        row = sub.sort_values("p_adj").iloc[0]
+    else:
+        row = sub.iloc[0]
+    val = row.get("dominant_tx_id")
+    return str(val) if val is not None and not pd.isna(val) else None
 
 
 def _default_title(
@@ -616,12 +647,13 @@ def _default_title(
     annotate_significance: bool,
     significance_thresh: float,
 ) -> str:
-    if results.empty or gene not in results.index:
+    sub = _gene_subframe(results, gene)
+    if sub is None:
         return f"{gene} (no switch result)"
     star = ""
-    if annotate_significance and "p_adj" in results.columns:
-        p = results.loc[gene, "p_adj"]
-        if pd.notna(p) and float(p) < significance_thresh:
+    if annotate_significance and "p_adj" in sub.columns:
+        p_min = sub["p_adj"].min(skipna=True)
+        if pd.notna(p_min) and float(p_min) < significance_thresh:
             star = " *"
     if dominant_tx_id is not None:
         return f"{gene} (switch: {dominant_tx_id}){star}"

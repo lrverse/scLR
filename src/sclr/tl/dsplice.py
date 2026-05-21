@@ -185,8 +185,13 @@ def dsplice(
             columns=["statistic", "p_value", "p_adj", "effect_size", "n_a", "n_b"]
         )
 
-    ev.uns[key_added] = {
-        "params": {
+    if df.index.name is None and not isinstance(df.index, pd.MultiIndex):
+        df.index = pd.Index(df.index, name="event_id")
+    from sclr._resolvers import write_uns_payload
+    write_uns_payload(
+        ev,
+        key_added,
+        params={
             "method": method,
             "groupby": groupby,
             "reference": reference,
@@ -201,8 +206,10 @@ def dsplice(
                 )
             ),
         },
-        "results": df,
-    }
+        tables={"results": df},
+        source_modality="event",
+        feature_axis="event",
+    )
     return ldata if copy else None
 
 

@@ -25,8 +25,8 @@ EVENT:      Final[str] = "event"
 # accompanying ONT/PacBio long-read isoforms). Same biological feature
 # (genes) measured on a second platform; the feature set typically
 # overlaps with GENE but is not identical (each platform misses different
-# genes). Enables tl.integrate_short_long to operate on a single LongData
-# instead of two parallel objects.
+# genes). Lets tl.wnn / tl.joint_embedding combine SR + LR signal from a
+# single LongData instead of two parallel objects.
 GENE_SR:    Final[str] = "gene_sr"
 
 # Per-site RNA editing (A-to-I via ADAR, C-to-U via APOBEC, etc.).
@@ -246,10 +246,21 @@ UNS_TOOL_KEYS: Final[tuple[str, ...]] = (
     "dsplice",
     "switch",
     "intron_retention",
-    "integration",
     "markers",
     "coverage_profile",
     "sqanti_qc",
+    # tl.wnn provenance + neighbors-key block (scanpy-compatible)
+    "wnn",
+    # Splicing-variability / coordination / differential / RBP tool
+    # result keys. Each is the canonical addon §2.7 payload:
+    # `{params, schema_version, source_modality, feature_axis, tables,
+    # summary, **tables_at_toplevel}`.
+    "isoform_state",
+    "splicing_variability",
+    "coordinated_splicing",
+    "differential_variability",
+    "differential_coordination",
+    "rbp_association",
 )
 
 UNS_KEYS: Final[tuple[str, ...]] = UNS_META_KEYS + UNS_TOOL_KEYS
@@ -268,6 +279,28 @@ OBSP_KEYS: Final[tuple[str, ...]] = (
     # tl.cluster_by_splicing / pp.knn_impute_psi.
     "splicing_connectivities",
 )
+
+# ---------------------------------------------------------------------------
+# Reserved varp keys (feature-feature graphs)
+# ---------------------------------------------------------------------------
+
+# scverse convention (addon §2.1 / §2.5): feature-feature graphs live in
+# `varp` on the feature-axis modality, while cell-cell graphs live in
+# `obsp`. Coordination networks are feature-feature, so they belong in
+# `varp` whenever the network spans the full feature axis.
+VARP_KEYS: Final[tuple[str, ...]] = (
+    "coordinated_splicing_connectivities",
+    "differential_coordination_connectivities",
+)
+
+# ---------------------------------------------------------------------------
+# Result-payload schema version (addon §2.7)
+# ---------------------------------------------------------------------------
+
+# Stamped on every `tl.*` payload written via
+# `sclr._resolvers.write_uns_payload`. Bumped (with a migration helper in
+# `sclr.io._compat`) when any payload key changes shape.
+RESULT_SCHEMA_VERSION: Final[str] = "1.0"
 
 # ---------------------------------------------------------------------------
 # Splicing event types (SUPPA2 nomenclature)
