@@ -251,7 +251,20 @@ def _dsplice_wilcoxon(psi, incl, excl, mask_a, mask_b):
 
 
 def _dsplice_bb(psi, incl, excl, mask_a, mask_b):
-    """Beta-binomial LR on inclusion vs total."""
+    """Beta-binomial GLRT on inclusion vs total — Longcell-faithful.
+
+    Per Longcell (Fu et al. 2025, ``yuntianf/Longcell``,
+    ``R/GLRT_functions.R::GLRT``):
+
+      - Per-cell observation: ``(k_i, n_i) = (inclusion, inclusion + exclusion)``.
+      - Fit BB(α, β) by maximum likelihood **per group** (H₁) and on
+        the pooled data (H₀).
+      - Test statistic: ``2 · (nll_pooled − nll_a − nll_b)``.
+      - χ² with df = **2** (4 free params under H₁ minus 2 under H₀).
+
+    Earlier scLR releases used df = 1, which is anti-conservative
+    (inflated false positives). df = 2 is the canonical Longcell choice.
+    """
     k_a, n_a = incl[mask_a], (incl + excl)[mask_a]
     k_b, n_b = incl[mask_b], (incl + excl)[mask_b]
     keep_a = n_a > 0
@@ -261,13 +274,13 @@ def _dsplice_bb(psi, incl, excl, mask_a, mask_b):
     k_a, n_a = k_a[keep_a], n_a[keep_a]
     k_b, n_b = k_b[keep_b], n_b[keep_b]
     nll_pooled = _bb_fit(
-        np.concatenate([k_a, k_b]), np.concatenate([n_a, n_b])
+        np.concatenate([k_a, k_b]), np.concatenate([n_a, n_b]),
     )
     nll_split = _bb_fit(k_a, n_a) + _bb_fit(k_b, n_b)
     stat = max(2.0 * (nll_pooled - nll_split), 0.0)
     if not np.isfinite(stat):
         return None
-    pval = float(chi2.sf(stat, df=1))
+    pval = float(chi2.sf(stat, df=2))
     psi_a = (k_a / n_a).mean() if n_a.sum() > 0 else np.nan
     psi_b = (k_b / n_b).mean() if n_b.sum() > 0 else np.nan
     return {
@@ -280,6 +293,14 @@ def _dsplice_bb(psi, incl, excl, mask_a, mask_b):
 
 
 def _bb_nll(params, k, n):
+    """Beta-binomial negative log-likelihood, (μ, ρ) parameterization.
+
+    ``μ ∈ (0, 1)`` mean parameter, ``ρ ∈ (0, 1)`` over-dispersion
+    (ρ → 0 = binomial, ρ → 1 = single draw); ``α = μ(1−ρ)/ρ``,
+    ``β = (1−μ)(1−ρ)/ρ``. Computed as a sigmoid-transform of two
+    unconstrained reals so the optimiser does not have to handle box
+    constraints explicitly.
+    """
     mu = 1.0 / (1.0 + np.exp(-params[0]))
     rho = 1.0 / (1.0 + np.exp(-params[1]))
     if rho <= 0 or rho >= 1:
@@ -296,13 +317,36 @@ def _bb_nll(params, k, n):
 
 
 def _bb_fit(k, n):
+    """Multi-start Nelder-Mead MLE for the BB (μ, ρ) parameters.
+
+    Mirrors Longcell's ``mle_bb`` fallback: if the moment-based start
+    fails to converge, retry from a battery of fixed (α, β) starts
+    converted to (μ, ρ) space. Returns the best negative log-likelihood
+    across attempts.
+    """
     if (n == 0).all():
         return 0.0
+    # Primary start: moment estimator from observed ψ.
     p0 = (k.sum() + 0.5) / (n.sum() + 1.0)
-    x0 = [np.log(p0 / (1 - p0)), np.log(0.1 / 0.9)]
-    res = minimize(
-        _bb_nll, x0, args=(k, n),
-        method="Nelder-Mead",
-        options={"xatol": 1e-4, "fatol": 1e-4, "maxiter": 200},
-    )
-    return float(res.fun) if res.success else float("inf")
+    primary = [np.log(p0 / (1 - p0)), np.log(0.1 / 0.9)]
+    # Fallback starts: (α, β) ∈ {(0.5,0.5), (2,2), (1,3), (3,1)} converted
+    # to (μ, ρ): μ = α/(α+β), ρ = 1/(α+β+1).
+    starts = [primary]
+    for a, b in ((0.5, 0.5), (2.0, 2.0), (1.0, 3.0), (3.0, 1.0)):
+        mu = a / (a + b)
+        rho = 1.0 / (a + b + 1.0)
+        starts.append([
+            np.log(mu / (1.0 - mu)),
+            np.log(rho / (1.0 - rho)),
+        ])
+
+    best = float("inf")
+    for x0 in starts:
+        res = minimize(
+            _bb_nll, x0, args=(k, n),
+            method="Nelder-Mead",
+            options={"xatol": 1e-5, "fatol": 1e-5, "maxiter": 400},
+        )
+        if res.success and np.isfinite(res.fun) and res.fun < best:
+            best = float(res.fun)
+    return best
