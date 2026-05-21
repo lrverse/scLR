@@ -336,8 +336,11 @@ class TestClassifySqanti:
     def test_ism_subcat_is_fragment(self, sqanti_query, sqanti_ref):
         df = sqanti_query.classify_sqanti(sqanti_ref)
         sub = df.loc["Q_ISM", "sqanti_subcategory"]
-        # + strand, query lacks the last exon = lacks the 3' part → 3prime_fragment.
-        assert sub == "3prime_fragment"
+        # Q_ISM agrees with ref on the first junction and lacks the
+        # last one. In SQANTI3 nomenclature the query IS the 5' fragment
+        # of the reference (it represents the ref's 5' portion). On +
+        # strand: agree_front + ¬agree_end → ``5prime_fragment``.
+        assert sub == "5prime_fragment"
 
     def test_all_canonical_junctions(self, sqanti_query, sqanti_ref):
         df = sqanti_query.classify_sqanti(sqanti_ref)
