@@ -109,8 +109,7 @@ def _row_mean_prefill(
 
 
 def _zero_prefill(psi: np.ndarray) -> np.ndarray:
-    """Trivial NaN→0 prefill. Provided as a non-default alternative
-    for users who want to skip SCASL's row-mean smoothing."""
+    """Trivial NaN -> 0 prefill (non-default alternative to row-mean)."""
     return np.where(np.isnan(psi), 0.0, psi).astype(np.float64)
 
 
@@ -159,19 +158,17 @@ def _knn_impute_one_iter_scasl(
     d2 = np.clip(d2, 0.0, None)
     d = np.sqrt(d2)
     knn_idx = np.argpartition(d, kth=k - 1, axis=1)[:, :k]
-    # argpartition does not sort — re-sort the kept k by distance for
-    # consistency with SCASL's argsort-based ordering (the weights
-    # only depend on the unordered set, but downstream parity wants
-    # the same neighbour ordering).
+    # argpartition does not sort — re-sort the kept k by distance to
+    # match SCASL's argsort-based neighbour ordering (weights are
+    # order-invariant but downstream parity expects the same order).
     for i in range(n_cells):
         order = np.argsort(d[i, knn_idx[i]])
         knn_idx[i] = knn_idx[i][order]
     knn_d = np.take_along_axis(d, knn_idx, axis=1)
     sd = float(knn_d.std())
     if sd <= 0.0:
-        # Degenerate: all KNN distances identical (e.g. trivial input).
-        # Fall back to uniform weights so the function still produces
-        # a meaningful imputation rather than NaN-propagating.
+        # Degenerate (all KNN distances identical): fall back to uniform
+        # weights instead of NaN-propagating through exp(0 / 0).
         knn_d_inv = np.ones_like(knn_d)
     else:
         knn_d_inv = np.exp(-2.0 * knn_d / sd)
@@ -298,11 +295,9 @@ def knn_impute_psi(
     elif init_fill == "zero":
         filled = _zero_prefill(psi)
     else:
-        # "none": leave NaN in place for the first iter. The KNN
-        # routine will fail if NaN propagates into Euclidean
-        # distances, so we have to substitute SOMETHING — fall
-        # through to zero-fill, but tag the run so tests can
-        # detect this configuration.
+        # "none": Euclidean distances cannot accept NaN, so we still
+        # substitute zero-fill internally; the difference from "zero"
+        # is preserved in uns['psi_imputation']['init_fill'] for tests.
         filled = _zero_prefill(psi)
 
     for _ in range(n_iter):
@@ -310,10 +305,9 @@ def knn_impute_psi(
             filled, original_nan_mask=original_nan_mask, k=n_neighbors,
         )
 
-    # SCASL `mat` interleaves (value, indicator). We keep them in two
-    # separate layers for cleaner downstream access; the
-    # interleaving happens inside :func:`tl.cluster_by_splicing` when
-    # ``use_indicator_features=True``.
+    # SCASL `mat` interleaves (value, indicator); scLR stores the two
+    # in separate layers and re-interleaves inside
+    # tl.cluster_by_splicing when use_indicator_features=True.
     ad.layers[layer_added] = filled.astype(np.float32)
     if indicator_layer_added is not None:
         ad.layers[indicator_layer_added] = original_nan_mask.astype(np.float32)

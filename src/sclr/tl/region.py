@@ -1,6 +1,6 @@
 """Region / cell-type isoform reducers and marker tests.
 
-DESIGN §8.4 / §8.7. Two functions:
+Two functions:
 
   - :func:`celltype_isoform_matrix` — cell-type × isoform (× region)
     pseudobulk reducer. Supports two aggregators:
@@ -16,9 +16,9 @@ DESIGN §8.4 / §8.7. Two functions:
 
   - :func:`region_isoform_marker` — per-region isoform marker test.
     Delegates the heavy lifting to :func:`sclr.tl.die` (top-K + Fisher
-    / χ²), per DESIGN §8.4: "per-region isoform markers; output
-    includes is_novel, psi_change". When ``restrict_to_celltype`` is
-    supplied, the test runs WITHIN that cell-type only (the
+    / χ²). Output includes ``is_novel`` and ``psi_change``. When
+    ``restrict_to_celltype`` is supplied, the test runs WITHIN that
+    cell-type only (the
     Joglekar/Tilgner is.hier=TRUE convention). When ``method`` is
     ``"wilcoxon"`` / ``"binom"`` it delegates to scanpy's
     rank_genes_groups on the transcript modality.
@@ -178,7 +178,6 @@ def _aggregate_mean_psi(
     groups: pd.Series, var_names: list[str],
 ) -> pd.DataFrame:
     """Per-cell within-gene proportions → per-group mean (NaN-skipped)."""
-    # Build per-cell proportions.
     gene_ids = var[gene_id_col].astype(str).to_numpy()
     by_gene: dict[str, list[int]] = {}
     for j, g in enumerate(gene_ids):
@@ -190,7 +189,6 @@ def _aggregate_mean_psi(
         with np.errstate(invalid="ignore", divide="ignore"):
             normalized = np.where(rsum > 0, block / rsum, np.nan)
         prop[:, cols] = normalized
-    # Per-group mean, ignoring NaN.
     unique = list(pd.unique(groups))
     out = np.zeros((len(unique), X.shape[1]), dtype=np.float64)
     for i, g in enumerate(unique):
@@ -298,10 +296,9 @@ def region_isoform_marker(
             reference=reference,
             key_added=key_added,
         )
-        # tl.die writes to the gene modality (addon §2.4 feature-axis
-        # contract). Lift the payload from there to the caller's
-        # gene modality so the side-object's result is preserved on the
-        # original LongData.
+        # tl.die writes to the gene modality (feature-axis contract).
+        # Lift the payload from there to the caller's gene modality so
+        # the side-object's result is preserved on the original LongData.
         if target is not ldata:
             target.mod[GENE].uns[key_added] = ldata.mod[GENE].uns[key_added]
     elif method in ("wilcoxon", "binom"):

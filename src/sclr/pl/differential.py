@@ -132,7 +132,7 @@ def differential_coordination_networks(
         ("sig_a", "sig_b"),
     )):
         sub = edge_class[edge_class[sig_col]]
-        # Always draw all classified edges (greyed when not significant on this side)
+        # Always draw all classified edges (greyed when not significant on this side).
         for _, e in edge_class.iterrows():
             cls = str(e["classification"])
             if not bool(e[sig_col]):

@@ -123,7 +123,6 @@ def _resolve_tx_gene_mapping(ldata: LongData) -> pd.Series:
                 "pp.aggregate_tx_to_gene: catalog.transcripts lacks "
                 "'gene_id' column."
             )
-        # Reindex to tx_var_names, may produce NaN for unmapped tx
         mapping = cat.transcripts["gene_id"].reindex(tx.var_names)
         if mapping.isna().any():
             n_missing = int(mapping.isna().sum())

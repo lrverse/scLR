@@ -1,24 +1,14 @@
 """Derive a per-(cell, junction) count matrix from an upstream BAM.
 
-This is the D1-option-c path that DESIGN §7.2 promises: replace the
-``pp.derive_junctions_from_transcripts`` approximation (FLAMES /
-IsoQuant / wf-single-cell don't emit junction matrices) with a direct
-CIGAR-N pass over the BAM. One vote per UMI (DESIGN Principle 4): if a
-molecule's reads disagree about which junctions it spans, majority vote
-within the cluster.
+CIGAR-N intron pass over the BAM, with one vote per ``(cell, UMI)`` —
+needed because FLAMES / IsoQuant / wf-single-cell don't emit junction
+matrices directly.
 
-Junction key: ``"<chrom>:<donor_pos>-<acceptor_pos>:<strand>"`` where
-``donor_pos`` and ``acceptor_pos`` are the 0-based **intron** start and
-end coordinates (i.e. the first and last skipped reference bases). This
-is the same convention used by STAR's SJ.out.tab and matches what
-sicelore's juncmatrix carries — so a BAM-derived matrix can be folded
-into the sicelore reader's junction output without re-keying.
-
-Either:
-  - pass ``junctions`` to constrain output to a known set (matrix is
-    ``cells × len(junctions)``, missing junctions get 0), OR
-  - leave ``junctions=None`` to discover junctions from the BAM
-    (matrix var is the union of observed junctions).
+Junction key: ``"<chrom>:<donor_pos>-<acceptor_pos>:<strand>"`` with
+0-based **intron** start and end (first and last skipped reference
+bases). Matches STAR ``SJ.out.tab`` and sicelore juncmatrix, so a
+BAM-derived matrix folds into the sicelore reader output without
+re-keying.
 """
 
 from __future__ import annotations
@@ -122,7 +112,6 @@ def derive_junction_matrix(
         n_jc = len(jc_keys)
         counts_lil = sp.lil_matrix((n_cells, max(n_jc, 1)), dtype=np.int32)
 
-    # Counting pass.
     for bam_path in paths:
         with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
             _count_junctions(

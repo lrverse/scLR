@@ -1,22 +1,14 @@
 """Per-transcript gene-body coverage profile (FLAMESv2-equivalent).
 
-DESIGN §7.1 + §9.6. For every transcript with ``≥ min_counts`` reads
-in the BAM, bin reads along the transcript's 5'→3' axis into
-``n_bins`` (default 100) bins. Aggregate across transcripts by length
-quantile to produce the classic "5'→3' bias" QC curve.
+For every transcript with ``>= min_counts`` reads in the BAM, bin
+reads along the transcript's 5'→3' axis into ``n_bins`` (default
+100) bins. Reads are binned along mRNA coordinates (not genomic),
+so the resulting curve is sensitive to 3'-bias of poly-A primed
+protocols. Reads outside any known exon do not contribute.
 
-We bin reads ALONG the transcript (mRNA coordinates), not along the
-genome — this is what makes the resulting curve sensitive to 3' bias
-of poly-A primed protocols. Reads that don't fall inside a known
-transcript exon don't contribute.
-
-The output is a long-form ``pandas.DataFrame`` so the plot function
-:func:`sclr.pl.gene_body_coverage` can re-aggregate freely without
-re-walking the BAM.
-
-Optional ``remove_UTR=True`` excludes 5' and 3' UTR positions, leaving
-only the CDS — useful when comparing across genes of different
-lengths.
+Optional ``remove_UTR=True`` excludes 5' and 3' UTR positions,
+leaving only the CDS — useful when comparing across genes of
+different lengths.
 """
 
 from __future__ import annotations
@@ -109,16 +101,13 @@ def coverage_profile(
             "but the catalog has no CDS table."
         )
 
-    # Per-tx geometry: (chrom, strand, sorted exon segments, mrna_len)
     geo = _build_tx_geometry(cat, tx_subset, remove_UTR=remove_UTR)
 
-    # Per-tx counts, summed across BAMs.
     counts_per_tx: dict[str, np.ndarray] = {
         tx: np.zeros(n_bins, dtype=np.int64) for tx in tx_subset
     }
     paths = _coerce_bam_paths(bam_paths)
 
-    # Build the BC lookup once.
     bam_bc_to_cell = build_bam_bc_to_cell(
         list(ldata.gene.obs_names), strip_regex=bc_strip_regex,
     )
@@ -138,7 +127,6 @@ def coverage_profile(
                 counts_per_tx=counts_per_tx,
             )
 
-    # Apply min_counts filter and tabulate.
     keep_rows: list[dict] = []
     lengths = {
         tx: g["mrna_len"] for tx, g in geo.items() if counts_per_tx[tx].sum() >= min_counts
@@ -151,14 +139,13 @@ def coverage_profile(
     # pd.qcut with custom integer labels requires the number of labels
     # to match the number of resulting bins AFTER duplicates="drop";
     # with very few transcripts (typical in tests / on small genes) the
-    # 4 default quantile edges collapse to fewer unique edges.  Drop the
+    # 4 default quantile edges collapse to fewer unique edges. Drop the
     # custom labels and re-label by integer rank afterward.
     lens_series = pd.Series(lengths)
     if len(lens_series) <= 1 or lens_series.nunique() <= 1:
         qs = pd.Series(1, index=lens_series.index, dtype=int)
     else:
         cut = pd.qcut(lens_series, q=4, duplicates="drop")
-        # Map each interval to a 1-based integer rank for compactness.
         unique_intervals = cut.cat.categories
         rank = {iv: i + 1 for i, iv in enumerate(unique_intervals)}
         qs = cut.map(rank).astype(int)
@@ -218,10 +205,10 @@ def _build_tx_geometry(catalog, tx_ids: list[str], *, remove_UTR: bool) -> dict[
         ends = df["end"].astype(int).to_numpy()
         strand = str(df.iloc[0]["strand"])
         chrom = str(df.iloc[0]["chrom"])
-        # Sort exons by genomic position (already is).
         segments = list(zip(starts.tolist(), ends.tolist()))
         if strand == "-":
             segments = list(reversed(segments))
+        # 1-based GTF inclusive coords
         mrna_len = sum(e - s + 1 for s, e in segments)
         if mrna_len <= 0:
             continue
@@ -248,15 +235,14 @@ def _walk_one_bam(
     """Per-tx, count reads spanning the transcript's exons; bin by mRNA midpoint."""
     af = bh.af
     seen_umi: set[tuple[str, str, str]] = set()  # (tx_id, cell, umi)
-    # Process per-tx to keep memory bounded (don't accumulate all reads
-    # in memory at once for large catalogs).
+    # Process per-tx to keep memory bounded for large catalogs.
     for tx, g in geometry.items():
         bam_chrom = chrom_map.get(g["chrom"])
         if bam_chrom is None:
             continue
         seg_starts = [s for s, _ in g["segments"]]
         seg_ends = [e for _, e in g["segments"]]
-        # Genomic span to fetch.
+        # GTF 1-based inclusive → pysam 0-based half-open fetch
         fetch_start = min(seg_starts) - 1
         fetch_end = max(seg_ends)
         for read in af.fetch(bam_chrom, max(0, fetch_start), fetch_end):
@@ -280,7 +266,6 @@ def _walk_one_bam(
                 if key in seen_umi:
                     continue
                 seen_umi.add(key)
-            # Read's center on mRNA coords for this tx.
             blocks = read.get_blocks()
             if not blocks:
                 continue

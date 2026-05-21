@@ -115,7 +115,6 @@ def gene_body_coverage(
     x = np.arange(n_bins)
 
     if normalize == "per_tx":
-        # Normalize each tx's row so it sums to 1; then average across tx.
         per_tx = coverage_df.pivot_table(
             index="tx_id", columns="bin", values="count", fill_value=0,
         )

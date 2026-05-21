@@ -1,8 +1,7 @@
 """Back up ``.X`` to a layer before in-place transformations.
 
-This is the scanpy-style entry into scLR's layer policy (see DESIGN §1.3):
-``.X`` evolves through the pipeline (counts → normalized → log1p), and
-raw counts are preserved by the user — typically via
+Scanpy-style: ``.X`` evolves through the pipeline (counts → normalized
+→ log1p), and raw counts are preserved by the user — typically via
 ``adata.layers["counts"] = adata.X.copy()`` before the first call to
 :func:`sclr.pp.normalize_total`. This helper does exactly that, with
 ``LongData`` / ``AnnData`` dispatch and a guard against clobbering an
@@ -75,8 +74,8 @@ def backup_counts(
     elif isinstance(data, AnnData):
         target = data
     elif isinstance(data, MuData):
-        # Plain MuData isn't supported — we need the scLR modality contract
-        # to know which key is "gene" / "transcript".
+        # Plain MuData lacks the scLR modality contract that tells us
+        # which key is "gene" / "transcript".
         raise ValidationError(
             "backup_counts: plain mudata.MuData is not supported; "
             "construct a LongData first."

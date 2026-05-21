@@ -1,12 +1,9 @@
 """Benjamini-Hochberg FDR with optional mask support.
 
-The mask argument is what differentiates this from the trivial BH
-implementation: when ``tl.splicing_variability`` runs DM-LRT per
-(gene, group), some (gene, group) cells fail to converge. Their LR
-statistics are systematically biased; mixing them into the FDR
-denominator inflates it. With ``mask=converged``, BH is computed
-**only** over the converged rows, and unconverged rows receive NaN
-adjusted p-values regardless of their raw p-value.
+The mask argument restricts BH to a subset of rows (e.g. converged
+DM-LRT tests); excluded rows receive NaN adjusted p-values regardless
+of their raw p-value, so biased-but-finite statistics never inflate
+the FDR denominator.
 """
 
 from __future__ import annotations

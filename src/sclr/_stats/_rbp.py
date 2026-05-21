@@ -1,19 +1,9 @@
 """RBP-target correlation primitives shared by the three target modes of
 :func:`sclr.tl.rbp_association`.
 
-Two routines:
-
-- :func:`rbp_target_correlation` — for ``target ∈ {module, feature}``.
-  Per-(target, RBP) Spearman correlation aggregated across clusters via
-  Fisher-Z combination, with a per-cluster ``min_cells_per_group``
-  floor.
-- :func:`rbp_differential_correlation` — for ``target='differential_feature'``.
-  Per-(target, RBP) Spearman in group A and group B independently,
-  plus the difference, plus a Mann-Whitney U on RBP expression itself.
-
-Neither function makes any causal claim. Outputs use the words
-``association``, ``correlation``, ``delta_*`` — never ``driver`` or
-``regulator``.
+These are association statistics, not causal claims — output column
+names use ``association``, ``correlation``, ``delta_*`` and never
+``driver`` / ``regulator``.
 """
 
 from __future__ import annotations

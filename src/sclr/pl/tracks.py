@@ -39,9 +39,8 @@ from sclr.pl._utils import (
 )
 
 
-# Per-productivity style: (face hatch, alpha multiplier). Hatch makes
-# PTC visually distinct from PRO; NGO is unfilled outline (no CDS to
-# emphasize); NST keeps the default fill but with reduced alpha.
+# Hatch makes PTC visually distinct from PRO; NGO is unfilled outline
+# (no CDS to emphasize); NST keeps the default fill but with reduced alpha.
 _PRODUCTIVITY_STYLES: dict[str, dict] = {
     "PRO": {"hatch": None, "fill": True, "alpha": 1.0},
     "PTC": {"hatch": "////", "fill": True, "alpha": 0.95},
@@ -146,7 +145,6 @@ def tracks(
         if len(exons) == 0:
             continue
 
-        # Map exon coordinates through the mapper.
         ex_starts = exons["start"].astype(int).to_numpy()
         ex_ends = exons["end"].astype(int).to_numpy()
         d_starts = mapper.to_display_array(ex_starts.astype(np.float64))
@@ -170,7 +168,6 @@ def tracks(
                 zorder=2,
             ))
 
-        # UTR overlay
         if show_utr and cat.utr is not None:
             for _, u in cat.get_utr(tx_id).iterrows():
                 us = mapper.to_display(int(u["start"]))
@@ -180,7 +177,6 @@ def tracks(
                     facecolor=utr_color, edgecolor="none", zorder=3,
                 ))
 
-        # CDS overlay
         if show_cds and cat.cds is not None:
             for _, c in cat.get_cds(tx_id).iterrows():
                 cs = mapper.to_display(int(c["start"]))
@@ -203,7 +199,6 @@ def tracks(
     ax.set_xlabel("Genomic position (intron-compressed)" if mapper.intron_scale < 1.0 else "Genomic position")
     ax.set_title(gene)
     ax.invert_yaxis()
-    # Genomic tick labels at evenly spaced display positions.
     disp, gen = mapper.tick_positions(n=5)
     ax.set_xticks(disp)
     ax.set_xticklabels([f"{int(g):,}" for g in gen], fontsize=7)

@@ -1,25 +1,10 @@
 """Compatibility migration for pre-1.0 LongData h5mu files.
 
-Before scLR 1.0, three ``tl.*`` tools wrote their results into the
-**transcript** modality's ``uns`` even though the result tables were
-gene-indexed:
-
-    tl.dtu     → ldata.tx.uns["dtu"]
-    tl.die     → ldata.tx.uns["die"]
-    tl.switch  → ldata.tx.uns["switch"]
-
-The addon §2.4 contract requires those payloads to live on the
-**feature-axis** modality — for these three tools, ``mod["gene"]``.
-:func:`migrate_v0_to_v1` performs the in-place relocation and stamps
-each payload with the canonical schema fields (``schema_version``,
-``source_modality``, ``feature_axis``).
-
-The migration is **idempotent**: a payload already at v1.0 is left
-alone, so re-reading a file twice produces the same object.
-
-The function is wired into :meth:`LongData.read_h5mu`: legacy files are
-detected on read and migrated with a one-shot UserWarning so callers
-can update their code paths. Writes always emit v1.0.
+Pre-1.0 wrote ``dtu`` / ``die`` / ``switch`` payloads into the
+transcript modality's ``uns`` even though their result tables are
+gene-indexed; v1.0 requires them on the feature-axis modality
+(``mod["gene"]``). The migration is idempotent — re-reading a file
+twice produces the same object.
 """
 
 from __future__ import annotations

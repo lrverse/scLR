@@ -253,14 +253,11 @@ def resolve_obs_groups(
     target_ad = ldata.mod[target]
     target_index = target_ad.obs_names
 
-    # Try MuData-level obs
     if groupby in ldata.obs.columns:
         series = ldata.obs[groupby]
         return series.reindex(target_index).rename(groupby)
-    # Try the modality itself
     if groupby in target_ad.obs.columns:
         return target_ad.obs[groupby].copy().rename(groupby)
-    # Fallback: gene modality
     gene_ad = ldata.mod[GENE]
     if groupby in gene_ad.obs.columns:
         series = gene_ad.obs[groupby]
@@ -335,7 +332,6 @@ def resolve_group_pairs(
         raise ValidationError(
             f"resolve_group_pairs: unknown contrasts={contrasts!r}."
         )
-    # Explicit pair list — validate
     pairs = list(contrasts)
     label_set = set(labels_sorted)
     for a, b in pairs:

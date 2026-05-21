@@ -15,7 +15,7 @@ This is **distinct** from :func:`tl.dtu(method='dirichlet_multinomial')`:
 
 Both share the Minka DM fitter from :mod:`sclr._stats._dm`.
 
-Storage (addon §2.4): feature axis is gene → results land in
+Storage: feature axis is gene → results land in
 ``ldata.gene.uns[key_added]``. Selected summaries are mirrored onto
 ``gene.var`` for fast filtering.
 """
@@ -245,7 +245,6 @@ def differential_variability(
     )
 
     if len(per) > 0:
-        # Mirror the headline summary cols
         mirror_feature_summary(
             ldata,
             target_modality=GENE,

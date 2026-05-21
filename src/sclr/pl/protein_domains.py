@@ -1,15 +1,14 @@
 """Protein-domain bars in AA coordinates.
 
-DESIGN §9.2. Draws one horizontal track per transcript with the
-protein-domain annotations as colored bars. Uses the catalog's CDS
-table to derive the CDS length per transcript, and the caller-supplied
-``custom_domains`` DataFrame to position domains within the AA range
+Draws one horizontal track per transcript with the protein-domain
+annotations as colored bars. Uses the catalog's CDS table to derive
+the CDS length per transcript, and the caller-supplied ``domains``
+DataFrame to position domains within the AA range
 ``[1, cds_length / 3]``.
 
-This module deliberately does NOT fetch from Ensembl / InterPro on
-its own — pulling from a network during plotting violates Principle 1
-("no hidden I/O"). A future ``ext.protein_domains`` wrapper can wrap
-the network calls and feed this plot the resulting DataFrame.
+This module deliberately does NOT fetch from Ensembl / InterPro on its
+own — pulling from a network during plotting violates the "no hidden
+I/O" principle.
 """
 
 from __future__ import annotations
@@ -105,7 +104,6 @@ def protein_domains(
 
     aa_lengths = _cds_aa_lengths(cat, transcripts)
 
-    # Determine the global AA axis (longest CDS).
     global_aa = int(max(aa_lengths.values())) if aa_lengths else 1
 
     if ax is None:
@@ -128,7 +126,6 @@ def protein_domains(
                 f"pl.protein_domains: transcript {tx_id!r} has no CDS "
                 f"rows in catalog.cds."
             )
-        # Backbone line.
         ax.plot([1, aa_len], [y, y], color="lightgray", linewidth=0.6, zorder=1)
         rows = domains[domains[tx_id_col].astype(str) == tx_id]
         for _, r in rows.iterrows():
@@ -155,7 +152,6 @@ def protein_domains(
     ax.spines["right"].set_visible(False)
     if not show_aa_ticks:
         ax.set_xticks([])
-    # Legend (deduplicated, capped).
     if color_lookup:
         handles = [
             plt.Line2D([], [], marker="s", linestyle="",

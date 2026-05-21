@@ -44,9 +44,7 @@ from sclr._exceptions import StatisticalError
 __all__ = ["WeightedNearestNeighbors"]
 
 
-# ---------------------------------------------------------------------------
-# Helpers (pyWNN line-by-line ports, with the upstream names preserved)
-# ---------------------------------------------------------------------------
+# pyWNN line-by-line ports, with the upstream names preserved.
 
 
 def _get_nearestneighbor(knn_distances: sp.csr_matrix, neighbor: int = 1) -> np.ndarray:
@@ -187,11 +185,6 @@ def _select_topK(dist: sp.csr_matrix, n_neighbors: int) -> sp.csr_matrix:
     )
 
 
-# ---------------------------------------------------------------------------
-# Public class
-# ---------------------------------------------------------------------------
-
-
 class WeightedNearestNeighbors:
     """k-modality Weighted Nearest Neighbors graph (Hao 2021).
 
@@ -320,26 +313,21 @@ class WeightedNearestNeighbors:
 
         from sklearn.neighbors import NearestNeighbors
         for emb in self.embeddings_norm:
-            # K-NN at small K
             knn_K = self._knn_distance_matrix(
                 emb, n_neighbors=self.n_neighbors, NN_cls=NearestNeighbors,
             )
             self._knn_K.append(knn_K)
-            # K-NN at wider K (for union adjacency)
             knn_inner = self._knn_distance_matrix(
                 emb, n_neighbors=self.n_neighbors_inner, NN_cls=NearestNeighbors,
             )
             self._knn_inner.append(knn_inner)
-            # Per-cell first nearest neighbour (excluding self)
             nn = _get_nearestneighbor(knn_K, neighbor=1)
             self.nn_first_idx.append(nn)
-            # Per-cell distance to its nearest neighbour in this embedding
             dist_to_nn = np.sqrt(((emb - emb[nn, :]) ** 2).sum(axis=1))
             self.dist_to_nn.append(dist_to_nn)
-            # K-NN adjacency (binary)
             nn_adj = (knn_K > 0).astype(int)
             self.nn_adj_K.append(nn_adj)
-            # Per-cell bandwidth (Jaccard-based) — needs adjacency with diag
+            # _compute_bw requires self-loops present, hence setdiag(1).
             nn_adj_wdiag = nn_adj.copy()
             nn_adj_wdiag.setdiag(1)
             bw = _compute_bw(
@@ -351,10 +339,6 @@ class WeightedNearestNeighbors:
         self.weights: Optional[list[np.ndarray]] = None
         self.connectivities: Optional[sp.csr_matrix] = None
         self.distances: Optional[sp.csr_matrix] = None
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
 
     @staticmethod
     def _knn_distance_matrix(
@@ -372,10 +356,6 @@ class WeightedNearestNeighbors:
         knn.setdiag(0)
         knn.eliminate_zeros()
         return knn.tocsr()
-
-    # ------------------------------------------------------------------
-    # Step 1: per-cell modality weights
-    # ------------------------------------------------------------------
 
     def _compute_weights(self) -> None:
         """Per-cell, per-modality weight via affinity-ratio softmax."""
@@ -428,10 +408,6 @@ class WeightedNearestNeighbors:
         w = exp_R / denom
         self.weights = [w[i] for i in range(k)]
 
-    # ------------------------------------------------------------------
-    # Step 2: union adjacency + per-edge kernel + weighted sum
-    # ------------------------------------------------------------------
-
     def fit(self) -> "WeightedNearestNeighbors":
         """Compute weights and WNN graph. Idempotent."""
         self._compute_weights()
@@ -461,7 +437,6 @@ class WeightedNearestNeighbors:
             scaled.data[np.isnan(scaled.data)] = 1.0
             weighted += sp.diags(self.weights[i]).dot(scaled)
 
-        # Top-K selection — the canonical WNN graph
         wnn = _select_topK(weighted, n_neighbors=self.n_neighbors)
         self.connectivities = wnn
 

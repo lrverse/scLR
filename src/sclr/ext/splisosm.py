@@ -1,23 +1,8 @@
 """SPLISOSM (Su et al. Nat Biotech 2026) pass-through.
 
-This is a thin wrapper around the standalone ``splisosm`` package
-(BSD-3) so :func:`sclr.tl.spatial_isoform_test` can route the HSIC-IR,
-HSIC-IC, HSIC-GC, and DU/GLMM modes through the published reference
-implementation. ``splisosm`` is **optional**: importing this module
-does NOT require it (Principle 12); the package is only imported
-inside :func:`hsic_test`, which raises a clear ``ImportError`` with
-the right ``pip install`` hint when the package is missing.
-
-Why a wrapper instead of a re-implementation
---------------------------------------------
-HSIC kernels, the GLMM formulation, and the FFT-accelerated
-approximation in SPLISOSM are non-trivial; the published package is
-the authoritative implementation. Wrapping rather than re-deriving
-keeps scLR honest about its scope ("downstream analysis library, not
-method development") and lets users cite SPLISOSM directly. Native
-Moran's-I tests are provided separately in
-:func:`sclr.tl.spatial_isoform_test(method='moran')` and don't need
-the wrapper.
+Thin wrapper around the standalone ``splisosm`` package (BSD-3) for
+HSIC-IR / HSIC-IC / HSIC-GC kernels. ``splisosm`` is an optional
+dependency, imported call-time inside :func:`hsic_test`.
 """
 
 from __future__ import annotations
@@ -35,10 +20,7 @@ _AVAILABLE_KERNELS = ("hsic-ir", "hsic-ic", "hsic-gc")
 
 
 def _import_splisosm():
-    """Call-time import. Raises a precise ImportError with install hint
-    when the package is missing. No silent fallback to a degraded
-    method — the caller should explicitly choose method='moran' if
-    splisosm is unavailable."""
+    """Call-time ``splisosm`` import; raises ImportError with install hint."""
     try:
         import splisosm
     except ImportError as exc:

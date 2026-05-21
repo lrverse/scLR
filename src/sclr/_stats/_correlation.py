@@ -1,19 +1,4 @@
-"""NaN-aware Spearman correlation primitives.
-
-Three public routines:
-
-- :func:`pairwise_spearman_nan_aware` — all-pairs Spearman with per-pair
-  NaN intersection and a `min_shared` floor; returns long-form
-  (feature1, feature2, r_obs, n_shared_cells).
-- :func:`spearman_per_group` — per-group Spearman of two vectors, with
-  per-group NaN handling. Returns a dict ``{group_id: (r, n_used)}``.
-- :func:`fisher_z_combine` — combine per-group correlations into one
-  weighted r via Fisher Z-transform; returns ``(r, p_two_sided, n_used)``.
-
-The Spearman primitives in :mod:`scipy.stats` only handle one pair at a
-time and don't support our NaN-aware "intersect-then-correlate" need;
-this module fills that gap once for every coordination/RBP tool.
-"""
+"""NaN-aware Spearman correlation primitives."""
 
 from __future__ import annotations
 

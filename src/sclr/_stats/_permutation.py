@@ -1,24 +1,9 @@
 """Permutation primitives for coordination and differential tests.
 
-Two distinct nulls are implemented:
-
-- :func:`multinomial_perm_null_cluster_aware`: under the null of "no
-  coordination of dominant-isoform usage across genes", per-cell
-  counts of each gene are draws from a Multinomial distribution with
-  cluster-specific p-vectors. The cluster-aware structure removes
-  cell-type confounding from the null distribution.
-
-- :func:`label_permutation_delta`: classic label-shuffling null for
-  ``tl.differential_variability``. Given a per-gene scalar statistic
-  ``fn(counts) → float``, returns the null distribution of
-  ``fn(perm_a) − fn(perm_b)`` over ``n_perms`` shuffles.
-
-The :func:`perm_p_with_clopper_pearson_upper` helper computes the
-significance call that survives Monte-Carlo error: instead of using
-the permutation p-value point estimate ``(k+1)/(B+1)``, we use the
-Clopper-Pearson 97.5% one-sided upper bound on the binomial
-proportion ``k/B``. Calling "significant" iff ``p_upper < threshold``
-makes the call robust to permutation noise.
+Significance calls use the Clopper-Pearson 97.5% one-sided upper
+bound on the binomial proportion ``k/B`` (not the point estimate
+``(k+1)/(B+1)``) — this makes the threshold call robust to Monte-Carlo
+error in the permutation null.
 """
 
 from __future__ import annotations

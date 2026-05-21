@@ -1,27 +1,5 @@
-"""Network construction primitives for coordination / differential
+"""Network construction primitives for coordination and differential
 coordination tools.
-
-The pipeline they implement, factored into pure composable pieces:
-
-1. :func:`select_candidate_features` — pick features (genes / events
-   / junctions) likely to show coordination, ranked by an over-
-   dispersion score (e.g. ``rho_max`` from
-   :func:`sclr.tl.splicing_variability`).
-2. :func:`build_symmetric_pair_set` — for differential coordination,
-   build the set of pairs that have enough non-NaN cells in BOTH
-   conditions. Avoids spurious gained/lost classification.
-3. :func:`score_pair_set` — observed correlation + permutation null +
-   Z-score + Clopper-Pearson-upper-bounded p + significance flag for
-   each pair.
-4. :func:`build_network` — turn the scored pair table into edges /
-   adjacency / nodes.
-5. :func:`detect_leiden_modules` — community detection (igraph +
-   leidenalg, call-time import; raises ImportError if extras missing).
-6. :func:`classify_edges_between_conditions` — given two scored pair
-   tables on the same pair set, emit per-edge class ∈
-   {conserved, gained, lost, rewired, ns_in_both}.
-7. :func:`summarize_modules` — per-module size + activity heatmap.
-8. :func:`jaccard_overlap_modules` — module Jaccard for two partitions.
 """
 
 from __future__ import annotations
@@ -52,8 +30,6 @@ __all__ = [
 ]
 
 
-# The canonical 4-class variability labels (addon §1.3). Coordination
-# candidate selection by default accepts the two "overdispersed" labels.
 DEFAULT_ACCEPTED_CLASSES = ("overdispersed_global", "overdispersed_contextual")
 
 

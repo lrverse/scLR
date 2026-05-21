@@ -1,24 +1,22 @@
 """LongData-native transcript-derived gene state.
 
-This module owns one public function — :func:`isoform_state` — which
-identifies the dominant transcript per gene and writes the *minimal*
+Identifies the dominant transcript per gene and writes the minimal
 metadata needed by downstream coordination / switch / RBP tools.
 
-Storage contract (addon §2.3, §2.4)
------------------------------------
-The canonical, always-written outputs are:
+Canonical, always-written outputs:
 
-- ``ldata.tx.uns['isoform_state']`` — payload with
-  ``params``, ``schema_version``, ``source_modality='transcript'``,
+- ``ldata.tx.uns['isoform_state']`` — payload with ``params``,
+  ``schema_version``, ``source_modality='transcript'``,
   ``feature_axis='gene'``, ``tables``:
-    - ``dominant_tx``  (gene_id-indexed: dominant_tx_id, dominant_tx_pos,
-      pooled_count, pooled_total, pooled_margin, n_isoforms)
+    - ``dominant_tx``  (gene_id-indexed: dominant_tx_id,
+      dominant_tx_pos, pooled_count, pooled_total, pooled_margin,
+      n_isoforms)
     - ``coverage``     (gene_id-indexed coverage cascade statistics)
 - ``ldata.gene.var['dominant_tx_id']`` — per-gene dominant transcript id
 - ``ldata.gene.var['dominant_tx_margin']`` — top1 vs top2 pooled-count margin
 
-The opt-in, density-breaking outputs are gated behind
-``layer_added=`` and ``entropy_layer_added=``:
+Opt-in, density-breaking outputs gated behind ``layer_added=`` and
+``entropy_layer_added=``:
 
 - ``ldata.gene.layers[layer_added]`` — cells × genes dense ``float32``
   matrix of per-cell dominant-tx fraction (NaN where per-(cell, gene)
@@ -27,9 +25,8 @@ The opt-in, density-breaking outputs are gated behind
   ``float32`` matrix of per-(cell, gene) Shannon entropy of isoform
   proportions.
 
-The default call writes NO dense gene-level layer — this is the
-explicit policy in addon §2.3. Coordination tools compute these
-matrices transiently when they need them.
+The default call writes NO dense gene-level layer; coordination tools
+compute these matrices transiently when they need them.
 """
 
 from __future__ import annotations
@@ -99,7 +96,7 @@ def isoform_state(
     layer_added
         If set, write the cells × genes dominant-tx-fraction matrix to
         ``ldata.gene.layers[layer_added]``. Default ``None`` keeps the
-        layer space clean (addon §2.3).
+        layer space clean.
     entropy_layer_added
         Same but for the per-(cell, gene) Shannon-entropy matrix.
     copy
@@ -119,7 +116,8 @@ def isoform_state(
             "pp.isoform_state requires var['gene_id'] on the transcript modality."
         )
 
-    # Validate counts (rejects proportion / log layers)
+    # Reject non-count layers (proportion / log) — dominant-tx counting
+    # is only meaningful on raw integer counts.
     resolve_counts_matrix(
         tx_ad, counts_layer, caller="pp.isoform_state",
         require_nonnegative_int=True,
@@ -157,9 +155,8 @@ def isoform_state(
         feature_axis="gene",
     )
 
-    # Mirror per-gene dominant tx id + margin onto gene.var. The summary
-    # is indexed by gene_id and gene.var_names is gene_id (canonical scLR
-    # invariant); use mirror_feature_summary which reindexes gracefully.
+    # gene.var_names is gene_id (canonical scLR invariant), so the
+    # summary index aligns directly via mirror_feature_summary's reindex.
     mirror_feature_summary(
         ldata,
         target_modality=GENE,
@@ -169,7 +166,6 @@ def isoform_state(
         columns=["dominant_tx_id", "dominant_tx_margin"],
     )
 
-    # Optional dense gene-level caches (addon §2.3 opt-in).
     if layer_added is not None:
         gene_ad = ldata.mod[GENE]
         missing = [g for g in dominant_tx.index if g not in gene_ad.var_names]

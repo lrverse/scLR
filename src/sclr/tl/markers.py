@@ -60,7 +60,6 @@ def markers(
         )
 
     ad = ldata.mod[modality]
-    # Copy groupby column to the modality (cell-aligned)
     ad.obs[groupby] = ldata.gene.obs[groupby].reindex(ad.obs_names).to_numpy()
 
     sc.tl.rank_genes_groups(

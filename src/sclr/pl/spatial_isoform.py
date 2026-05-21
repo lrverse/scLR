@@ -1,6 +1,6 @@
 """Spatial isoform-usage plots.
 
-DESIGN §9.5. Two functions:
+Two functions:
 
   - :func:`spatial_isoform`: faceted scatter, one panel per isoform
     (or per section / per region). Each panel colors spots by counts
@@ -13,9 +13,7 @@ DESIGN §9.5. Two functions:
     slice.
 
 Both functions assume the LongData has ``obsm["spatial"]`` set on
-``mod["transcript"]`` (or whichever ``modality`` is used). Build it
-via the joint readers (:func:`read_visium_lr`, etc.) or call
-:func:`pp.mirror_obsm` after manually attaching coords.
+``mod["transcript"]`` (or whichever ``modality`` is used).
 """
 
 from __future__ import annotations
@@ -40,11 +38,6 @@ from sclr.pl._utils import _finalize_ax, _finalize_fig, require_catalog
 
 Normalize = Literal["counts", "psi"]
 Facet = Literal["isoform", "section", "region"]
-
-
-# ---------------------------------------------------------------------------
-# spatial_isoform: one panel per isoform / section / region
-# ---------------------------------------------------------------------------
 
 
 def spatial_isoform(
@@ -136,7 +129,8 @@ def spatial_isoform(
             f"mod[{modality!r}]."
         )
 
-    counts = _dense_subset(ad, tx_ids)  # cells × n_tx
+    # cells × n_tx
+    counts = _dense_subset(ad, tx_ids)
     if normalize == "psi":
         row_sums = counts.sum(axis=1, keepdims=True)
         with np.errstate(invalid="ignore", divide="ignore"):
@@ -195,17 +189,11 @@ def spatial_isoform(
             invert_y=invert_y,
             scatter_kwargs=scatter_kwargs,
         )
-    # Hide unused panels.
     for j in range(n, len(axes_flat)):
         axes_flat[j].set_axis_off()
     fig.suptitle(gene, fontsize=12, fontweight="bold")
     fig.tight_layout()
     return _finalize_fig(fig, show=show, save=save)
-
-
-# ---------------------------------------------------------------------------
-# spatial_isoform_pie: per-spot scatterpie of isoform proportions
-# ---------------------------------------------------------------------------
 
 
 def spatial_isoform_pie(
@@ -273,7 +261,8 @@ def spatial_isoform_pie(
             f"pl.spatial_isoform_pie: gene {gene!r} has no transcripts."
         )
 
-    counts = _dense_subset(ad, tx_ids)  # cells × n_tx
+    # cells × n_tx
+    counts = _dense_subset(ad, tx_ids)
     pooled = counts.sum(axis=0)
     order = np.argsort(-pooled, kind="stable")
     if top_n is not None and top_n < len(order):
@@ -313,7 +302,6 @@ def spatial_isoform_pie(
         _draw_pie_at(ax, x=float(x), y=float(y),
                      props=props, radius=radius, colors=colors)
 
-    # Equal-aspect scatter axes.
     ax.set_aspect("equal")
     ax.set_xlim(coords[:, 0].min() - radius * 2,
                 coords[:, 0].max() + radius * 2)
@@ -327,7 +315,6 @@ def spatial_isoform_pie(
     for side in ("top", "right", "bottom", "left"):
         ax.spines[side].set_visible(False)
 
-    # Legend.
     handles = [
         plt.Line2D([], [], marker="o", linestyle="",
                    markerfacecolor=c, markeredgecolor="black",
@@ -337,11 +324,6 @@ def spatial_isoform_pie(
     ax.legend(handles=handles, fontsize=7, loc="upper right",
               bbox_to_anchor=(1.18, 1.0), frameon=False)
     return _finalize_ax(ax, show=show, save=save)
-
-
-# ---------------------------------------------------------------------------
-# Internals
-# ---------------------------------------------------------------------------
 
 
 def _require_modality(ldata: LongData, modality: str):
@@ -380,7 +362,6 @@ def _resolve_tx_for_gene(
                 f"{list(transcripts)!r} are in the modality."
             )
         return present
-    # Prefer var['gene_id'] then catalog.transcripts.
     if "gene_id" in ad.var.columns:
         tx_ids = list(ad.var_names[ad.var["gene_id"].astype(str) == gene])
         if tx_ids:
@@ -527,10 +508,9 @@ def _resolve_pie_radius(coords: np.ndarray, *, pie_scale: float) -> float:
     n = len(coords)
     if n < 2:
         return 1.0
-    # Cheap O(n²) nearest neighbor — fine up to a few thousand spots.
-    # Switch to KDTree if profiling flags this on Visium-scale data.
+    # Cheap O(n²) nearest neighbor — fine up to a few thousand spots;
+    # subsample above 5000 to keep this cost bounded.
     if n > 5000:
-        # Subsample for the heuristic to keep this O(s²).
         idx = np.random.default_rng(0).choice(n, size=5000, replace=False)
         coords_sub = coords[idx]
     else:

@@ -10,8 +10,8 @@ Three target modes:
 - ``target='differential_feature'`` per-(target, RBP) condition-
   stratified Spearman comparison (r_a vs r_b + delta).
 
-Naming firewall (addon §1.3)
-----------------------------
+Naming firewall
+---------------
 The function name and every output column use ``association`` /
 ``correlation`` / ``delta_*`` language. The words ``driver``,
 ``regulator``, ``causal`` are deliberately absent. Future
@@ -116,7 +116,6 @@ def _module_activity_matrix(
     if modules_df.empty:
         return pd.DataFrame(index=mod_ad.obs_names)
 
-    # Build the per-cell × per-gene dominant fraction matrix
     if cached_dominant_layer is not None and cached_dominant_layer in mod_ad.layers:
         arr = np.asarray(mod_ad.layers[cached_dominant_layer], dtype=np.float64)
         dfm = pd.DataFrame(arr, index=mod_ad.obs_names, columns=mod_ad.var_names)

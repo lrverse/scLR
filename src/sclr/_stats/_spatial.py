@@ -1,13 +1,6 @@
-"""Spatial autocorrelation primitives.
-
-A from-scratch Moran's-I implementation tailored for NaN-tolerant
-PSI / dominant-fraction matrices. The KNN spatial weight matrix lives
-here too (not in :mod:`sclr.pp` because it's not user-facing — only
-:func:`sclr.tl.spatial_isoform_test` reads it).
-
-For HSIC family kernels we route through :mod:`sclr.ext.splisosm`
-(the published implementation); this module deliberately stays in the
-"primitive math" register and does not re-derive HSIC.
+"""Spatial autocorrelation primitives (NaN-tolerant Moran's I + KNN
+spatial weights). HSIC kernels are routed through
+:mod:`sclr.ext.splisosm` rather than re-derived here.
 """
 
 from __future__ import annotations
@@ -83,7 +76,6 @@ def morans_I(
     n = int(finite.sum())
     if n < 3:
         return float("nan")
-    # Sub-select observed entries
     W_sub = W[finite][:, finite]
     x_sub = x[finite]
     x_centered = x_sub - x_sub.mean()

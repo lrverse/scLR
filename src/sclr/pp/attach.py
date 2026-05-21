@@ -1,12 +1,9 @@
 """Strict-shape setters for schema fields lacking a built-in producer.
 
-DESIGN registers a number of fields (``tx.layers["tcc"]``,
-``junction.var["confidence"]``, ``tx.varm["infreps"]``) whose values
-come from external pipelines: Isosceles emits TCC matrices; NanoSplicer
-emits per-junction probabilities; oarfish / lr_kallisto emit
-inferential replicates. This module provides small in-place setters
-that **validate shape** and write the field cleanly. They never invent
-data — out-of-shape input raises rather than reshape.
+Small in-place setters for fields whose values come from external
+pipelines (Isosceles TCC, NanoSplicer junction confidence, oarfish /
+lr_kallisto inferential replicates). They validate shape and write
+the field cleanly; out-of-shape input raises rather than reshape.
 """
 
 from __future__ import annotations
@@ -52,8 +49,7 @@ def attach_tcc(
         - :class:`numpy.ndarray` / scipy sparse: positional alignment;
           shape must equal ``ldata.tx.shape``.
     layer
-        Layer name on the transcript modality. Default ``"tcc"`` per
-        DESIGN §4.2 ``LAYERS_TRANSCRIPT``.
+        Layer name on the transcript modality. Default ``"tcc"``.
 
     Raises
     ------
@@ -116,10 +112,10 @@ def attach_junction_confidence(
 ) -> int:
     """Write per-junction confidence into ``ldata.jc.var["confidence"]``.
 
-    DESIGN §4.3 reserves the ``confidence`` column on the junction
-    modality for NanoSplicer-style best-vs-second probability. This
-    setter accepts the column in any reasonable shape and joins it
-    onto the junction var by junction-id.
+    The ``confidence`` column on the junction modality is reserved for
+    NanoSplicer-style best-vs-second probability. This setter accepts
+    the column in any reasonable shape and joins it onto the junction
+    var by junction-id.
 
     Parameters
     ----------
@@ -150,7 +146,6 @@ def attach_junction_confidence(
         ldata.require(JUNCTION, _caller="attach_junction_confidence")
     jc_ad = ldata.jc
 
-    # Coerce to a {junction_id: confidence} dict.
     if isinstance(confidence, (str, Path)):
         df = pd.read_csv(str(confidence), sep=sep)
         if junction_col not in df.columns or confidence_col not in df.columns:
@@ -167,7 +162,7 @@ def attach_junction_confidence(
         lookup = dict(zip(confidence.index.astype(str), confidence.astype(float)))
     elif isinstance(confidence, pd.DataFrame):
         if junction_col not in confidence.columns:
-            # Maybe the junction id is the index already.
+            # junction id may live on the DataFrame index instead of a column
             if confidence.index.name == junction_col or confidence_col in confidence.columns:
                 lookup = dict(
                     zip(confidence.index.astype(str),

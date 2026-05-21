@@ -1,21 +1,9 @@
 """Cell-barcode plumbing between LongData obs_names and BAM tag values.
 
-LongData ``obs_names`` are typically 10x-style ``<16bp>-<lane>``
-(``AAACAAGTATCTCCCA-1``). Different upstream pipelines store the cell
-barcode under different SAM tags AND with different suffix conventions:
-
-  - 10x Cell Ranger / Space Ranger : ``CB`` tag, suffix kept
-  - sicelore v1 / v2               : ``BC`` tag, suffix stripped
-  - wf-single-cell                 : ``CB`` tag, suffix variant per release
-
-:func:`build_bam_bc_to_cell` produces a ``{bam_bc_raw -> obs_name}``
-lookup so any iterator over BAM reads can map back to a canonical
-LongData cell ID. The raw key is constructed by applying ``strip_regex``
-to every obs_name; ambiguous collisions (two cells collapsing to the
-same raw key) raise — we do NOT pick a winner silently.
-
-This is the only place in ``sclr.bam`` that knows about barcode
-suffixes; everything else asks this lookup.
+10x stores ``CB`` with the ``-<lane>`` suffix kept; sicelore v1/v2 uses
+``BC`` with the suffix stripped; wf-single-cell varies by release. This
+module produces a ``{bam_bc_raw -> obs_name}`` lookup so the rest of
+``sclr.bam`` need not special-case suffix conventions.
 """
 
 from __future__ import annotations

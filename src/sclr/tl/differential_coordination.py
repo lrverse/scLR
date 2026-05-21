@@ -7,10 +7,10 @@ qualifies in BOTH conditions (so a pair scored in only one condition is
 the same resolved RNG state — paired Monte Carlo reduces classification
 variance.
 
-Per addon §3.4 the result lives on the **feature-axis** modality (gene
-for transcript mode). The per-edge classification, per-condition module
-partitions, module Jaccard overlap, and the untestable-pairs bucket
-are all stored in the canonical payload schema.
+The result lives on the **feature-axis** modality (gene for transcript
+mode). The per-edge classification, per-condition module partitions,
+module Jaccard overlap, and the untestable-pairs bucket are all stored
+in the canonical payload schema.
 """
 
 from __future__ import annotations

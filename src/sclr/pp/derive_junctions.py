@@ -1,35 +1,20 @@
 """Derive an approximate cell × junction matrix from transcript counts.
 
-This is **D1 option (a)** — see ``ROADMAP.md §4 D1`` for context and the
-gap analysis. Only ``read_sicelore`` (out of our 5 readers) emits a
-native cell × junction matrix; the other four pipelines (FLAMES,
-IsoQuant, wf-single-cell, Scywalker) don't. This function unblocks
-junction-aware analysis on those pipelines by reconstructing counts
-from the transcript-level quantification:
+Only sicelore (among the supported readers) emits a native cell ×
+junction matrix; this function reconstructs an approximate one from
+transcript-level quantification for the others:
 
-    JC[c, J] = Σ_t  tx_counts[c, t] · tx2junctions[t, J]
+    JC[c, J] = sum_t  tx_counts[c, t] * tx2junctions[t, J]
 
-**Important quality caveat.** A read of transcript T contributes here
-to *every* junction of T, not only the junctions the read physically
-spans. This:
+A read of transcript T contributes here to EVERY junction of T, not
+only the junctions the read physically spans. This inflates totals
+(~ avg junctions-per-tx), smears coverage heterogeneity (3'-bias is
+invisible), cannot find novel junctions, and breaks beta-binomial /
+Dirichlet-Multinomial assumptions on the resulting matrix.
 
-- Inflates total junction count by ~the average junctions-per-transcript
-  factor (typically 5–20× for protein-coding genes).
-- Smears coverage heterogeneity (3' bias is invisible).
-- Cannot find novel junctions (the catalog defines the universe).
-- Breaks statistical assumptions of beta-binomial / Dirichlet-Multinomial
-  tests on the resulting matrix.
-
-To make these caveats unavoidable, the function:
-
-- Tags every junction with ``var["derivation_method"] = "tx_derived"``.
-- Emits a one-shot :class:`UserWarning` at call time.
-- Downstream :func:`pp.compute_psi` checks the tag and emits its own
-  :class:`RuntimeWarning`; future ``tl.dsplice`` will refuse by default.
-
-Plots (``pl.sashimi``, ``pl.junction_arc``) render unchanged — figure
-visuals don't carry data-provenance disclaimers; callers add their own
-captions if needed.
+The output is tagged ``var["derivation_method"] = "tx_derived"`` and a
+``UserWarning`` is emitted; :func:`pp.compute_psi` checks the tag and
+emits its own ``RuntimeWarning``.
 """
 
 from __future__ import annotations
@@ -89,7 +74,6 @@ def derive_junctions_from_transcripts(
     cat = ldata.catalog
     tx_ad = ldata.tx
 
-    # Map current modality's transcripts to rows of catalog.tx2junctions.
     cat_idx = cat.transcripts.index.get_indexer(tx_ad.var_names)
     unknown = (cat_idx == -1)
     if unknown.any():
@@ -100,17 +84,15 @@ def derive_junctions_from_transcripts(
             f"{sample}); cannot resolve their junctions."
         )
 
-    # Subset tx2junctions to (current_tx_order, all_junctions) — sparse.
-    tx2j = cat.tx2junctions[cat_idx]  # CSR slice
+    tx2j = cat.tx2junctions[cat_idx]
 
     # JC = tx_counts @ tx2junctions  (cells × junctions)
     X_tx = tx_ad.X if sp.issparse(tx_ad.X) else sp.csr_matrix(tx_ad.X)
     JC = sp.csr_matrix(X_tx @ tx2j.astype(np.float32)).astype(np.float32)
 
-    # Junction var metadata from catalog, restricted to junctions actually
-    # used by *some* of the current transcripts (others would be all-zero
-    # columns; we keep all rows of catalog.junctions because they may still
-    # be referenced by event definitions and downstream comput_psi).
+    # Keep ALL catalog junctions (not just those used here): they may
+    # still be referenced by event definitions consumed downstream by
+    # pp.compute_psi. Unused columns are simply all-zero.
     jc_var = cat.junctions.copy()
     jc_var["derivation_method"] = "tx_derived"
 
@@ -139,7 +121,7 @@ def derive_junctions_from_transcripts(
         "actual read-level junction-spanning evidence and 3'-bias coverage "
         "heterogeneity. The new modality carries "
         "var['derivation_method'] = 'tx_derived'; downstream tools warn or "
-        "refuse based on this tag. See ROADMAP §4 D1 for the gap analysis.",
+        "refuse based on this tag.",
         UserWarning,
         stacklevel=2,
     )

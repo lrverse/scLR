@@ -39,11 +39,6 @@ from sclr.pl._utils import (
 from sclr.pl.tracks import tracks
 
 
-# ---------------------------------------------------------------------------
-# common building block
-# ---------------------------------------------------------------------------
-
-
 def _gather_per_group(
     ldata: LongData,
     gene: str,
@@ -51,14 +46,7 @@ def _gather_per_group(
     layer: str,
     transcripts: Optional[Sequence[str]],
 ) -> tuple[list[str], list, np.ndarray]:
-    """Return ``(tx_ids, group_labels, M)`` where ``M`` has shape
-    ``(n_groups, n_transcripts)`` and entries are per-group means of the
-    chosen layer.
-
-    The catalog often knows about more transcripts than the post-filter
-    modality contains; we intersect with ``mod['transcript'].var_names``
-    so the heatmap columns line up with what actually has data.
-    """
+    """Return ``(tx_ids, group_labels, M)`` of per-group layer means."""
     require_transcript_modality(ldata, "composed_*")
     tx_ad = ldata.tx
     catalog_tx = resolve_transcripts_for_gene(ldata, gene, transcripts)
@@ -81,7 +69,7 @@ def _gather_per_group(
     L_dense = L.toarray() if sp.issparse(L) else np.asarray(L)
 
     tx_idx = [tx_ad.var_names.get_loc(t) for t in tx_ids]
-    sub = L_dense[:, tx_idx]  # (n_cells, n_tx)
+    sub = L_dense[:, tx_idx]
 
     groups = get_groupby_values(ldata, groupby)
     group_labels = list(pd.unique(groups))
@@ -100,11 +88,7 @@ def _gather_long(
     layer: str,
     transcripts: Optional[Sequence[str]],
 ) -> tuple[list[str], pd.DataFrame]:
-    """Per-cell long-form table: columns = ['transcript', 'group', 'value'].
-
-    Used by violin / stacked-bar where we keep cell-level granularity
-    rather than collapsing to group means.
-    """
+    """Per-cell long-form table: columns = ['transcript', 'group', 'value']."""
     require_transcript_modality(ldata, "composed_*")
     tx_ad = ldata.tx
     catalog_tx = resolve_transcripts_for_gene(ldata, gene, transcripts)
@@ -131,11 +115,6 @@ def _gather_long(
         "value": sub.T.ravel(),
     })
     return tx_ids, df
-
-
-# ---------------------------------------------------------------------------
-# composed_heatmap (flagship)
-# ---------------------------------------------------------------------------
 
 
 def composed_heatmap(
@@ -187,11 +166,6 @@ def composed_heatmap(
     return fig, {"tracks": ax_track, "heatmap": ax_heat, "cbar": cbar.ax}
 
 
-# ---------------------------------------------------------------------------
-# composed_dotplot
-# ---------------------------------------------------------------------------
-
-
 def composed_dotplot(
     ldata: LongData,
     gene: str,
@@ -213,7 +187,6 @@ def composed_dotplot(
     tx_ids, group_labels, M_mean = _gather_per_group(
         ldata, gene, groupby, layer, transcripts
     )
-    # also need prevalence — compute alongside
     tx_ad = ldata.tx
     L = tx_ad.layers[layer]
     L_dense = L.toarray() if sp.issparse(L) else np.asarray(L)
@@ -253,11 +226,6 @@ def composed_dotplot(
     fig.tight_layout()
     _finalize_fig(fig, show=show, save=save)
     return fig, {"tracks": ax_track, "dotplot": ax_dot, "cbar": cbar.ax}
-
-
-# ---------------------------------------------------------------------------
-# composed_violin
-# ---------------------------------------------------------------------------
 
 
 def composed_violin(
@@ -320,11 +288,6 @@ def composed_violin(
     fig.tight_layout()
     _finalize_fig(fig, show=show, save=save)
     return fig, {"tracks": ax_track, "violins": violin_axes}
-
-
-# ---------------------------------------------------------------------------
-# composed_stacked_bar
-# ---------------------------------------------------------------------------
 
 
 def composed_stacked_bar(

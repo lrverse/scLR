@@ -48,7 +48,6 @@ def intron_retention(
         key_added=key_added, copy=False,
     )
 
-    # Add per-event approximate flag from the event var, if available
     if ldata.has_events and key_added in ldata.event.uns:
         ri_var = ldata.event.var
         if "ri_approximate" in ri_var.columns:

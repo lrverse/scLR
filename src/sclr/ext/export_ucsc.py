@@ -1,20 +1,9 @@
-"""Per-cluster UCSC track exports: bigWig (coverage) + bigBed (transcripts).
+"""Per-cluster UCSC track exports: coverage + transcripts.
 
-DESIGN §10 / ScisorWiz §4. Per cluster (or per BAM), write a coverage
-bigWig and a BED12 of the transcripts. Two output regimes:
-
-  - ``formats=("bedgraph", "bed")`` — pure Python, no extra deps.
-    Writes plain-text BED4-style ``.bedgraph`` (coverage) and BED12
-    (transcript models). The user can post-convert with UCSC's
-    ``bedGraphToBigWig`` / ``bedToBigBed`` if desired.
-  - ``formats=("bigwig", "bigbed")`` — requires :mod:`pyBigWig`
-    (optional, ``pip install pyBigWig``). Raises :class:`ImportError`
-    at call time when missing (DESIGN Principle 12).
-
-The transcripts are taken from the catalog when present; otherwise
-each isoform present in ``ldata.mod["transcript"].var`` is exported.
-The coverage is computed BAM-side per cluster using the same primitive
-as :func:`sclr.pl.coverage`, but written to disk instead of plotted.
+``formats=("bedgraph", "bed")`` is pure-Python; ``("bigwig", "bigbed")``
+requires :mod:`pyBigWig` (call-time import — clean ImportError when
+missing). Transcripts come from the catalog when present, otherwise
+from ``ldata.mod["transcript"].var``.
 """
 
 from __future__ import annotations

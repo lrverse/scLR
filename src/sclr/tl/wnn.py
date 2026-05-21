@@ -299,7 +299,6 @@ def wnn(
     rep_map = _resolve_rep_keys(modalities, rep_keys)
     ncomp_map = _resolve_n_components(modalities, n_components)
 
-    # Ensure each modality has its requested embedding
     for m in modalities:
         rep = rep_map[m]
         ad = resolve_modality(ldata, m)
@@ -315,7 +314,6 @@ def wnn(
                 random_state=random_state,
             )
 
-    # Slice embeddings to the requested component count
     embeddings = [
         _slice_embedding(ldata, m, rep_map[m], ncomp_map[m]) for m in modalities
     ]
@@ -330,7 +328,6 @@ def wnn(
         random_state=random_state,
     ).fit()
 
-    # Write outputs (graph + per-cell modality weights + provenance)
     conn_key = f"{key_added}_connectivities"
     dist_key = f"{key_added}_distances"
     ldata.obsp[conn_key] = wnn_obj.connectivities

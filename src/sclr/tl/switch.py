@@ -13,8 +13,8 @@ Method-aware dispatcher between two switch tests:
   Consumes a count layer (``counts_layer``).
 
 Both methods write the same long-form result schema to
-``ldata.gene.uns[key_added]`` (addon §3.6) with method-specific fields
-left NaN where the method doesn't compute them.
+``ldata.gene.uns[key_added]`` with method-specific fields left NaN
+where the method doesn't compute them.
 """
 
 from __future__ import annotations
@@ -369,7 +369,7 @@ def switch(
     Returns
     -------
     Result lives in ``ldata.gene.uns[key_added]['tables']['results']``
-    (addon §2.4 — gene-axis storage). Long-form: one row per
+    (gene-axis storage). Long-form: one row per
     ``(gene_id, group_a, group_b)`` triple, with method-specific
     columns (``jsd``/``is_switched`` populated only for ``jsd_chi2``).
     """

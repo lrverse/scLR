@@ -92,17 +92,14 @@ def highly_variable_isoforms(
             f"highly_variable_isoforms: method={method!r} unknown."
         )
 
-    # eligibility by gene-level mean count
     eligible = np.ones(adata.n_vars, dtype=bool)
     if min_mean_gene_count > 0 and gene_modality_for_filter is not None:
-        # Resolve gene_id mapping: prefer tx.var['gene_id'], else fall back
-        # to catalog.transcripts['gene_id'] (same priority used by
-        # pp.aggregate_tx_to_gene / pp.normalize_proportion).
+        # Resolve gene_id mapping with the same priority as
+        # pp.aggregate_tx_to_gene / pp.normalize_proportion:
+        # prefer tx.var['gene_id'], else fall back to catalog.
         if "gene_id" in adata.var.columns:
             tx_gene_map = adata.var["gene_id"].astype(str)
         else:
-            # data is a LongData and we got here via that branch — we have
-            # `data` bound to it from the outer scope
             from sclr.pp.aggregate import _resolve_tx_gene_mapping
 
             tx_gene_map = _resolve_tx_gene_mapping(data)
@@ -117,7 +114,6 @@ def highly_variable_isoforms(
             lambda g: gene_mean_lookup.get(g, 0.0) >= min_mean_gene_count
         ).to_numpy()
 
-    # rank
     rank = np.full(adata.n_vars, -1, dtype=np.int64)
     eligible_idx = np.where(eligible)[0]
     if len(eligible_idx) > 0:

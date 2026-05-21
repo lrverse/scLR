@@ -31,7 +31,7 @@ from sclr.core.longdata import LongData
 
 
 # ---------------------------------------------------------------------------
-# Multi-sample dispatch (#3 in the T4-followup punch list)
+# Multi-sample dispatch
 # ---------------------------------------------------------------------------
 
 
@@ -58,7 +58,6 @@ def accepts_multi_sample(reader: Callable[..., LongData]) -> Callable[..., LongD
     def wrapper(path, *args, **kwargs):
         if isinstance(path, (str, Path)):
             return reader(path, *args, **kwargs)
-        # Dict: {label: path}
         if isinstance(path, dict):
             sections = {
                 str(label): reader(p, *args, **kwargs)
@@ -76,8 +75,7 @@ def accepts_multi_sample(reader: Callable[..., LongData]) -> Callable[..., LongD
                 f"S{i}": reader(p, *args, **kwargs) for i, p in enumerate(paths)
             }
             return _concat_sections(sections)
-        # Unrecognized type — let the original reader raise its own
-        # specific error (it knows what it accepts).
+        # Let the underlying reader raise its own specific error.
         return reader(path, *args, **kwargs)
 
     return wrapper
@@ -102,7 +100,7 @@ def _concat_sections(sections: dict[str, LongData]) -> LongData:
 
 
 # ---------------------------------------------------------------------------
-# Structured provenance (#5 in the T4-followup punch list)
+# Structured provenance
 # ---------------------------------------------------------------------------
 
 
@@ -169,7 +167,7 @@ def write_provenance(
 
 
 # ---------------------------------------------------------------------------
-# Upstream QC sidecar loader (#4 in the T4-followup punch list)
+# Upstream QC sidecar loader
 # ---------------------------------------------------------------------------
 
 

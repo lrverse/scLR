@@ -20,10 +20,10 @@ Class                       Meaning
                             NaN p_adj.
 ==========================  ==========================================
 
-Storage (addon §2.4): the feature axis is gene (the LRT pools
-transcripts per gene), so results land on the **gene** modality even
-though counts come from transcript. Per-feature summary columns are
-mirrored onto ``gene.var`` for convenient downstream filtering.
+Storage: the feature axis is gene (the LRT pools transcripts per
+gene), so results land on the **gene** modality even though counts come
+from transcript. Per-feature summary columns are mirrored onto
+``gene.var`` for convenient downstream filtering.
 """
 
 from __future__ import annotations
@@ -137,9 +137,9 @@ def splicing_variability(
       3. Fit DM (Minka) and run the LRT against Multinomial via
          :func:`sclr._stats._dm.dm_lrt_overdispersion`.
 
-    BH-FDR is computed only on converged tests (a converged-mask BH —
-    addon §2.3): unconverged rows have systematically biased LR
-    statistics and would inflate the FDR denominator.
+    BH-FDR is computed only on converged tests (a converged-mask BH):
+    unconverged rows have systematically biased LR statistics and would
+    inflate the FDR denominator.
 
     Per-gene classification produces one of the four canonical labels
     in :data:`_ACCEPTED_CLASSES`.
@@ -300,7 +300,6 @@ def splicing_variability(
         )
         tables["feature_classification"] = class_df
 
-        # Mirror selected per-feature summaries to gene.var
         mirror_feature_summary(
             ldata,
             target_modality=GENE,

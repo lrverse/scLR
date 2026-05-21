@@ -1,5 +1,4 @@
-"""Beta-Binomial primitives shared by ``tl.dtu(method='beta_binomial')``
-and event-level :mod:`sclr.tl.dsplice` (BB path).
+"""Beta-Binomial primitives shared by DTU and event-level dsplice tools.
 
 The model is parameterised as ``(μ, ρ)`` with ``(μ, ρ) ∈ (0, 1)²``
 mapped to log-odds for numerical stability:
@@ -7,10 +6,7 @@ mapped to log-odds for numerical stability:
     a = μ · (1 − ρ) / ρ
     b = (1 − μ) · (1 − ρ) / ρ
 
-so ``ρ`` is the dispersion (ρ → 0 ≈ Binomial, ρ → 1 ≈ degenerate). The
-fitting routine here is the same Nelder-Mead path used in the original
-scLR ``tl/dtu.py``; centralising it avoids reimplementing the BB fit in
-every event tool.
+so ``ρ`` is the dispersion (ρ → 0 ≈ Binomial, ρ → 1 ≈ degenerate).
 """
 
 from __future__ import annotations

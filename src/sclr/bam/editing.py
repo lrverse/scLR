@@ -1,24 +1,10 @@
 """Recover per-(cell, site) RNA-editing counts from an upstream BAM.
 
-DESIGN §4.6 / §7.2 / §12.4: ``mod["editing"]`` is populated either by a
-matrix-style reader (none ship yet) OR by walking the upstream BAM and
-counting edited / unedited bases at known editing sites with per-UMI
-majority vote (DESIGN Principle 4). This module implements the BAM
-path, validated to Pearson r 0.745–0.967 on the SiT MOB / CBS1 / CBS2
-spatial datasets (``SiT_demo_data/scripts/extract_editing_ratios.py``).
-
-The resulting ``editing`` modality follows the v0.1.0b1 contract:
-
-  - ``.X`` : dense float32 ratio = edited / (edited + unedited), NaN
-    where coverage is < ``min_coverage``.
-  - ``layers["edited"]``  : sparse int32 G-count (or C-count if minus
-    strand) per (cell, site).
-  - ``layers["unedited"]``: sparse int32 A-count (or T-count if minus
-    strand) per (cell, site).
-  - ``var`` columns: ``chrom``, ``pos``, ``strand``, ``ref_base``,
-    ``alt_base``, ``gene_id``, ``transcript_ids``, ``region``,
-    ``coverage_min`` (= per-site minimum molecule count after the
-    majority vote, useful for filtering).
+For each editing site, reads are pileup-collected, grouped by
+``(cell, UMI)``, and majority-voted A vs G (or T vs C on the minus
+strand) — one molecule, one vote — then summed per (cell, site).
+Validated to Pearson r 0.745–0.967 against the SiT MOB / CBS1 / CBS2
+reference at ``SiT_demo_data/scripts/extract_editing_ratios.py``.
 """
 
 from __future__ import annotations
@@ -164,7 +150,6 @@ def recover_editing_from_bam(
     edited_csr = sp.csr_matrix(edited)
     unedited_csr = sp.csr_matrix(unedited)
     total = edited_csr.astype(np.float32) + unedited_csr.astype(np.float32)
-    # Build the ratio with NaN where coverage is below threshold.
     total_dense = np.asarray(total.todense(), dtype=np.float32)
     edited_dense = np.asarray(edited_csr.todense(), dtype=np.float32)
     with np.errstate(invalid="ignore", divide="ignore"):

@@ -1,30 +1,11 @@
 """Recover per-(cell, polyA-site) usage counts from an upstream BAM.
 
-Algorithm (DESIGN §7.2 + Principle 4):
-
-  1. For every read passing CB/UMI/MAPQ filters, take its 3' alignment
-     end (the cleavage proxy: ``reference_end - 1`` for + strand,
-     ``reference_start`` for − strand — long-read aligners use the
-     forward-orientation coords).
-  2. For each polyA-site row (``chrom``, ``polya_position``, ``strand``,
-     ``window``), assign reads whose 3' end falls inside the window.
-     A read can claim AT MOST ONE site — the nearest one in the same
-     window (ties → lower ``site_idx``).
-  3. Group reads by ``(cell, UMI)``. Majority-vote which site this
-     molecule supports. (One molecule supports one cleavage site, but
-     reads from the same UMI may map slightly differently due to
-     poly-A homopolymer slippage.)
-  4. Sum molecule votes per (cell, site) → ``mod["apa"].X``.
-
-The result follows the v0.1.0b1 contract:
-
-  - ``.X``: cells × polyA-sites, sparse int32 counts.
-  - ``layers["counts"]``: alias of ``.X`` (scanpy convention).
-  - ``layers["proportion"]``: per (cell, gene) normalized fraction —
-    each gene's polyA-sites sum to 1 per cell (0/0 → 0).
-  - ``var`` columns: ``gene_id``, ``chrom``, ``polya_position``,
-    ``strand``, ``utr_length`` (NaN unless catalog supplies),
-    ``ip_motif`` (False unless user supplies).
+Reads are bucketed by their 3' alignment end (``reference_end - 1``
+on + strand, ``reference_start`` on − strand — BAM stores forward-
+orientation coords regardless of read strand), assigned to the nearest
+in-window polyA site (ties broken by lower ``site_idx``), then collapsed
+per ``(cell, UMI)`` via majority vote. Per-UMI voting absorbs the
+poly-A homopolymer slippage that makes per-read counting noisy on ONT.
 """
 
 from __future__ import annotations
@@ -127,9 +108,8 @@ def recover_apa_from_bam(
 
     for bam_path in paths:
         with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
-            # Build chrom map from BAM contigs back to our sites table:
-            # we walk reads from chrom-bam, so we need to invert
-            # (chrom_user -> chrom_bam) from build_chrom_map.
+            # We iterate reads per BAM contig, so we invert build_chrom_map's
+            # (user → bam) direction to look up the user-side site bucket.
             distinct_user_chroms = sites["chrom"].astype(str).unique().tolist()
             chrom_map = bh.chrom_map(distinct_user_chroms)
             bam_to_user = {
@@ -252,7 +232,6 @@ def _normalize_proportion_within_gene(
     gene_ids = sites["gene_id"].astype(str).to_numpy()
     out = np.zeros(counts.shape, dtype=np.float32)
     dense = np.asarray(counts.todense(), dtype=np.float32)
-    # Group columns by gene_id.
     by_gene: dict[str, list[int]] = defaultdict(list)
     for i, g in enumerate(gene_ids):
         if g:
@@ -350,7 +329,6 @@ def _process_apa_chrom(
             candidates.append(ip)
         if ip > 0:
             candidates.append(ip - 1)
-        # Choose the closest within window.
         best_idx = -1
         best_d = None
         for cidx in candidates:

@@ -1,19 +1,13 @@
 """Composite "tell me everything about this gene" figure.
 
-DESIGN §9.8. Assembles a 4-panel figure stacked top→bottom on a
-shared GenomicMapper:
+Assembles a 4-panel figure stacked top→bottom on a shared GenomicMapper:
 
   1. ``tracks``    — transcript ideograms (with productivity styling).
   2. ``coverage``  — per-cluster BAM density (skipped when no BAM).
-  3. ``heatmap``   — per-cluster × top-isoform usage. Currently
-     delegated to ``pl.composed_heatmap``.
+  3. ``heatmap``   — per-cluster × top-isoform usage.
   4. ``umap``      — global cell embedding colored by groupby.
 
 The user picks which panels via ``panels=``. Returns a single Figure.
-
-The point is convenience: one call to land a publication-style figure.
-Each subcomponent remains addressable on its own — this composite
-just orchestrates layout and the shared mapper.
 """
 
 from __future__ import annotations
@@ -129,7 +123,6 @@ def gene_report(
             "{group -> BAM path} mapping."
         )
 
-    # Shared mapper for all transcript-axis panels.
     mapper = cat.coords.from_gene(
         gene, intron_scale=intron_scale,
         collapse_introns=collapse_introns, pad=pad,
@@ -138,8 +131,6 @@ def gene_report(
     tx_ids = resolve_transcripts_for_gene(ldata, gene, transcripts)
     groups = [str(g) for g in ordered_categories(ldata.gene.obs[groupby])]
 
-    # Panel heights: tracks scales with n transcripts; coverage scales
-    # with n groups; heatmap fixed; umap square.
     height_map: dict[str, float] = {
         "tracks": max(0.35 * len(tx_ids) + 0.4, 1.2),
         "coverage": max(0.7 * len(groups), 1.2) if bam_paths is not None else 0.8,
@@ -170,7 +161,6 @@ def gene_report(
             )
             panel_axes["tracks"] = ax
         elif panel == "coverage":
-            # Use a sub-gridspec so coverage gets its own per-group sub-axes.
             from sclr.pl.coverage import coverage as _coverage
             sub_fig = _coverage(
                 ldata, gene, bam_paths,
@@ -179,12 +169,12 @@ def gene_report(
                 intron_scale=intron_scale,
                 collapse_introns=collapse_introns,
                 show=False, save=None,
-                fig=None,  # always build a fresh sub-figure
+                fig=None,
             )
             panel_axes["coverage"] = sub_fig
             # Adopt sub_fig's axes into the main figure by copying their
-            # image — easier than embedding sub-figures in mpl.
-            # (This is opinionated but reliable across mpl versions.)
+            # image — easier than embedding sub-figures in mpl and
+            # reliable across mpl versions.
             ax_holder = fig.add_subplot(gs[i])
             ax_holder.set_axis_off()
             sub_fig_canvas = sub_fig.canvas
@@ -212,11 +202,6 @@ def gene_report(
     return _finalize_fig(fig, show=show, save=save)
 
 
-# ---------------------------------------------------------------------------
-# Panel helpers
-# ---------------------------------------------------------------------------
-
-
 # Import pandas lazily so the module import doesn't pay the cost when
 # the user doesn't call gene_report.
 import pandas as pd  # noqa: E402
@@ -226,11 +211,7 @@ def _draw_heatmap_panel(
     ldata: LongData, *, gene: str, groupby: str, tx_ids: list[str],
     cmap: str, ax
 ) -> None:
-    """Per-group × per-transcript proportion heatmap.
-
-    Aggregates ``ldata.tx.X`` over cells per group, then within-group
-    normalizes to the gene's own transcripts (each row sums to 1).
-    """
+    """Per-group × per-transcript proportion heatmap."""
     if "transcript" not in ldata.mod:
         ax.text(0.5, 0.5, "[no transcript modality]", ha="center", va="center",
                 transform=ax.transAxes, fontsize=8, color="gray")

@@ -67,7 +67,6 @@ def rbp_association_dotplot(
     r_col = "r_diff" if is_diff else "spearman_r"
     p_col = "p_adj" if "p_adj" in df.columns else ("screen_p" if "screen_p" in df.columns else "p_value")
 
-    # Pick top-N per target by |r|.
     pieces = []
     for tg, sub in df.groupby("target_id"):
         sub_sorted = sub.assign(abs_r=sub[r_col].abs()).sort_values("abs_r", ascending=False)

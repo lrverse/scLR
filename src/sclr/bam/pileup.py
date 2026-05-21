@@ -1,21 +1,10 @@
 """Strand-aware per-(cell, site) base-call pileup.
 
-Given a BAM and a sites table (``chrom`` / ``pos`` 1-based / ``strand``),
-collect per-(cell, site) base calls and return them either as raw
-per-read evidence (suitable for feeding into :func:`umi_majority_vote`)
-or as already-tallied per-molecule counts.
-
-Strand awareness matters because the BAM stores
-``read.query_sequence`` in forward-strand orientation regardless of
-the read's own ``is_reverse`` flag. For a gene on the minus strand,
-the mRNA's A and G appear as T and C on the reference, so:
-
-  + strand:  unedited base = 'A', edited base = 'G'
-  - strand:  unedited base = 'T', edited base = 'C'
-
-This module knows nothing about editing biology specifically — it just
-computes per-(cell, site) base evidence. The mapping (A,G) → edited /
-unedited lives in :mod:`sclr.bam.editing`.
+``read.query_sequence`` is stored in forward-strand orientation
+regardless of the read's ``is_reverse`` flag, so a minus-strand
+gene's mRNA A/G appears as reference T/C. This module collects raw
+per-(cell, UMI) base evidence; the (A,G) ↔ edited/unedited mapping
+is the caller's concern (see :mod:`sclr.bam.editing`).
 """
 
 from __future__ import annotations

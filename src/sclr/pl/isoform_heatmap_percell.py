@@ -1,15 +1,12 @@
 """Per-cell isoform PSI / proportion heatmap.
 
-DESIGN §9.4. For a gene, render a heatmap where:
+For a gene, render a heatmap where:
 
   - **Rows** are isoforms (top-N by total counts across cells).
   - **Columns** are cells ordered by an obs-column ``groupby``, with
     hierarchical clustering WITHIN each group.
   - **Cell values** are within-gene PSI (default) or raw counts.
   - **Top color band** carries the group label.
-
-Optionally, only ``max_cells`` cells are shown per group (capped at the
-column axis to keep the figure tractable).
 """
 
 from __future__ import annotations
@@ -150,8 +147,8 @@ def isoform_heatmap_percell(
         random_state=random_state,
     )
 
-    M_ordered = M[ordered_col_idx]  # rows = cells (ordered), cols = isoforms
-    # Transpose so rows = isoforms, cols = cells.
+    # rows = cells (ordered), cols = isoforms; transpose so rows = isoforms.
+    M_ordered = M[ordered_col_idx]
     M_ordered = M_ordered.T
 
     if fig is None:
@@ -193,11 +190,6 @@ def isoform_heatmap_percell(
     return _finalize_fig(fig, show=show, save=save)
 
 
-# ---------------------------------------------------------------------------
-# Internals
-# ---------------------------------------------------------------------------
-
-
 def _pick_isoforms(
     ldata: LongData,
     ad,
@@ -221,7 +213,6 @@ def _pick_isoforms(
             return []
         if len(tx_ids) <= top_n:
             return tx_ids
-        # Rank by pooled count, take top-N.
         X_sub = ad[:, tx_ids].X
         X_sub = X_sub.toarray() if sp.issparse(X_sub) else np.asarray(X_sub)
         totals = X_sub.sum(axis=0)

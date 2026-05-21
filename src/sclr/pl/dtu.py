@@ -4,19 +4,6 @@ Consumes ``ldata.gene.uns[key]['results']`` written by :func:`sclr.tl.dtu`.
 The result table is multi-indexed by ``(gene_id, group_a, group_b)``;
 this function plots **one pair** at a time. When the table contains
 exactly one pair, ``group_a`` / ``group_b`` are auto-detected.
-
-Design notes
-------------
-- Every aesthetic is a kwarg with a documented default. No hardcoded
-  thresholds, colors, or sizes.
-- Categories form a 5-bucket partition (NS, p_only, effect_only, down,
-  up). Palette and category order are independently configurable so
-  users can reproduce house styles.
-- Label placement is delegated to :func:`sclr.pl._utils.place_labels`
-  which lazily imports :mod:`adjustText` if available.
-- Optional ``label_col`` looks up human-readable names from
-  ``ldata.gene.var`` (typically ``"gene_name"``) so labels show
-  *MYC* instead of *ENSG00000136997*.
 """
 
 from __future__ import annotations
@@ -42,9 +29,9 @@ from sclr.pl._utils import (
     prepare_ax,
 )
 
-# Canonical category order. Drawing order = list order, so NS is drawn
-# first (bottom) and "up"/"down" last (on top). The legend reverses
-# this so the meaningful categories appear first.
+# Drawing order = list order, so NS is drawn first (bottom) and
+# "up"/"down" last (on top). The legend reverses this so the
+# meaningful categories appear first.
 DEFAULT_CATEGORY_ORDER: tuple[str, ...] = (
     "NS",
     "p_only",
@@ -203,9 +190,8 @@ def dtu_volcano(
                 label=_category_label(cat, n=n_cat),
                 **scatter_base,
             )
-        # Always emit a legend handle (with count, including 0) so
-        # legends are stable across pairs that differ in which
-        # categories happen to be populated.
+        # Always emit a legend handle (with count, including 0) so legends
+        # are stable across pairs that differ in which categories are populated.
         handles.append(
             _legend_proxy(cat, color_map[cat], point_size, point_alpha, n=n_cat)
         )
@@ -251,11 +237,6 @@ def dtu_volcano(
         ax.set_ylim(*ylim)
 
     return _finalize_ax(ax, show=show, save=save)
-
-
-# ---------------------------------------------------------------------------
-# Internals
-# ---------------------------------------------------------------------------
 
 
 def _fetch_results(ldata: LongData, key: str) -> pd.DataFrame:
@@ -353,14 +334,12 @@ def _neg_log10(p: np.ndarray) -> np.ndarray:
     """``-log10(p)`` with safe handling of zeros / NaNs.
 
     Exact zeros are mapped to the smallest non-zero p value among the
-    input (so they remain finite and plot at the top of the panel).
-    NaN inputs propagate to NaN, which matplotlib skips.
+    input so they remain finite and plot at the top of the panel.
     """
     p_safe = np.asarray(p, dtype=float).copy()
     with np.errstate(invalid="ignore"):
         nz = p_safe > 0
     if not nz.any():
-        # Defensively avoid log10(0) for every value.
         p_floor = np.finfo(float).tiny
     else:
         p_floor = p_safe[nz].min()
@@ -435,13 +414,11 @@ def _draw_labels(
     arrow_kwargs: Optional[Mapping],
     use_adjusttext: Optional[bool],
 ) -> None:
-    # Only label points passing both thresholds (i.e., up + down).
     sig_mask = np.isin(categories, ("up", "down"))
     if not sig_mask.any():
         return
 
     if label_by == "combined":
-        # |effect| * -log10(p); both already in plot units.
         score = np.abs(eff) * neglog_p
     elif label_by == "p":
         score = -np.log10(np.where(p > 0, p, np.finfo(float).tiny))
@@ -487,5 +464,5 @@ def _resolve_label_text(
         if gid_s in series.index and pd.notna(series.loc[gid_s]):
             out.append(str(series.loc[gid_s]))
         else:
-            out.append(gid_s)  # fall back to the gene ID itself
+            out.append(gid_s)
     return out

@@ -1,26 +1,10 @@
 """Per-UMI majority-vote primitive.
 
-DESIGN Principle 4: any rate computed from BAM uses per-UMI majority
-vote on read-collapsed UMIs, *not* per-read counting — long-read PCR
-duplicates are large and biased. This primitive is the canonical
-implementation. It is used by every ``bam.recover_*`` function so the
-biology stays consistent (one molecule → one vote regardless of PCR
-depth).
-
-The vote model intentionally distinguishes:
-
-  - **ambiguous** UMIs (equal evidence for ≥2 outcomes, total ≥ 1)
-  - **empty** UMIs (no callable evidence — e.g., every read had a
-    deletion at the editing site)
-
-These are reported back to the caller for QC; neither one contributes
-to a count. Callers that want to be lenient can post-process the
-metrics — *but the default behavior is strict and silent fallbacks are
-NOT inserted here*.
-
-This module has no I/O dependencies; it operates on pre-collected
-``(cell, umi) -> Counter[outcome]`` dictionaries, so it can be unit-
-tested without a BAM.
+One molecule → one vote, regardless of PCR depth — long-read PCR
+duplicates are large and biased. **ambiguous** (≥2 outcomes tied for
+the lead with count > 0) and **empty** (no callable evidence) UMIs
+contribute zero counts and are tallied in the metrics so callers can
+QC them; neither falls back silently.
 """
 
 from __future__ import annotations
@@ -108,7 +92,6 @@ def umi_majority_vote(
             metrics["umi_empty"] += 1
             continue
 
-        # Find the leading outcome(s).
         max_n = max(outcomes.values())
         if max_n == 0:
             metrics["umi_empty"] += 1

@@ -1,11 +1,8 @@
 """Thin I/O wrappers over :mod:`pysam.AlignmentFile`.
 
-These wrappers attach the chrom-map and bc-lookup eagerly so per-read
-iteration stays in the hot loop. Nothing here is "smart": readers
-return raw :class:`pysam.AlignedSegment` objects, the caller decides
-what to count.
-
-We never store BAM contents in memory; everything is iterator-driven.
+Iterator-driven — BAM contents are never materialised in memory.
+Readers yield raw :class:`pysam.AlignedSegment` objects; counting
+logic lives in the caller.
 """
 
 from __future__ import annotations

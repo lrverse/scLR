@@ -107,7 +107,7 @@ def filter_cells(
     if max_pct_mito is not None:
         _require_obs_col(gene, "pct_mito", "filter_cells", "max_pct_mito")
         vals = gene.obs["pct_mito"].to_numpy()
-        # NaN cells fail (nan <= x is False)
+        # NaN cells fail the threshold (np.nan <= x is False)
         keep &= np.nan_to_num(vals, nan=np.inf) <= max_pct_mito
 
     n_keep = int(keep.sum())
@@ -217,13 +217,13 @@ def filter_genes(
     min_cells, min_counts, min_prevalence
         Same semantics as :func:`filter_transcripts`.
     whitelist_ir
-        VASA-seq / total-RNA workflows (DESIGN §6.2 + [14]) want to
-        PRESERVE intron-retained transcripts even when the host gene's
-        count falls below threshold. When True, any gene that has at
-        least one transcript with an IR-suggestive biotype (in
-        ``ir_biotype_keywords``) is whitelisted — kept regardless of
-        the min_cells / min_counts thresholds. Requires
-        ``ldata.tx.var["biotype"]`` and ``ldata.tx.var["gene_id"]``.
+        VASA-seq / total-RNA workflows want to PRESERVE intron-retained
+        transcripts even when the host gene's count falls below
+        threshold. When True, any gene that has at least one transcript
+        with an IR-suggestive biotype (in ``ir_biotype_keywords``) is
+        whitelisted — kept regardless of the min_cells / min_counts
+        thresholds. Requires ``ldata.tx.var["biotype"]`` and
+        ``ldata.tx.var["gene_id"]``.
     ir_biotype_keywords
         Substrings (case-insensitive) that identify IR biotypes in
         ``tx.var["biotype"]``. Default covers GENCODE's

@@ -131,7 +131,7 @@ def build_splice_graph(
         )
 
     g = nx.DiGraph()
-    # Track which transcripts traverse each edge for path-vs-tx mapping.
+    # Track which transcripts traverse each edge for path → tx mapping later.
     edge_tx: dict[tuple, set[str]] = {}
 
     for tx_id in tx_ids:
@@ -167,7 +167,6 @@ def build_splice_graph(
                 path_nodes.append(("site", int(acceptor_pos)))
             path_nodes.append(("site", int(donor_pos)) if not (is_last and include_termini) else ("PAS", int(donor_pos)))
 
-        # Add edges.
         for j in range(len(path_nodes) - 1):
             n0 = path_nodes[j]
             n1 = path_nodes[j + 1]
@@ -204,9 +203,7 @@ def _find_bubbles(
     by sweeping in topological order.
     """
     out: list[Bubble] = []
-    # Sources: nodes with out-degree ≥2 (branching).
     sources = [n for n in g.nodes() if g.out_degree(n) >= 2]
-    # Sinks: nodes with in-degree ≥2 (merging).
     sinks = [n for n in g.nodes() if g.in_degree(n) >= 2]
     if not sources or not sinks:
         return out
@@ -222,7 +219,6 @@ def _find_bubbles(
     topo = {n: i for i, n in enumerate(nx.topological_sort(g))}
 
     for s in sources:
-        # Candidate sinks must be topologically AFTER s.
         s_idx = topo[s]
         downstream_sinks = sorted(
             (t for t in sinks if topo[t] > s_idx),
@@ -277,7 +273,6 @@ def _paths_to_transcripts(paths, edge_tx) -> list[list[str]]:
             out.append([])
             continue
         edges = [(p[i], p[i + 1]) for i in range(len(p) - 1)]
-        # Intersection of transcript sets across edges of the path.
         tx_sets = [edge_tx.get(e, set()) for e in edges]
         if not tx_sets:
             out.append([])
@@ -311,7 +306,6 @@ def _classify_bubble(
         return "AFE"
     if sink_kind == "PAS":
         return "ALE"
-    # Intermediate counts.
     n_inner_1 = len(p1) - 2
     n_inner_2 = len(p2) - 2
     inner_kinds_1 = [n[0] for n in p1[1:-1]]

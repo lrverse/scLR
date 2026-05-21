@@ -1,25 +1,4 @@
-"""Topology / shape utilities for transcript-level state.
-
-These pure-numpy/pandas helpers don't fit naturally into a statistical
-test category, but they get reused everywhere coordination tools touch
-transcript composition:
-
-- :func:`dominant_tx_per_gene` — pool-and-argmax to pick the
-  globally most-abundant transcript per gene, with a top-vs-second
-  margin column that ranks genes by how "decided" their dominant
-  choice is.
-- :func:`dominant_fraction_matrix` — cells × genes matrix of the
-  per-cell dominant-tx fraction. NaN where per-cell gene total is
-  below ``min_total_count``. Used transiently by
-  :func:`tl.coordinated_splicing` and :func:`tl.differential_coordination`.
-- :func:`isoform_entropy_per_cell_gene` — Shannon entropy of the
-  per-(cell, gene) isoform proportion vector, NaN where coverage
-  insufficient. Used by :func:`pp.isoform_state(entropy_layer_added=...)`.
-- :func:`jsd_squared` — Jensen-Shannon divergence², a pre-built shape
-  for :func:`tl.switch(method='jsd_chi2')`.
-- :func:`is_dominant_switched` — switch indicator + per-side dominant
-  ids, again for the JSD-χ² switch path.
-"""
+"""Topology / shape utilities for transcript-level state."""
 
 from __future__ import annotations
 

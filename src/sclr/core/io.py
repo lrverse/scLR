@@ -253,14 +253,12 @@ def read_flames(
     if not path.is_dir():
         raise FileNotFoundError(f"FLAMES output directory not found: {path}")
 
-    # --- gene matrix ---------------------------------------------------
     # FLAMESv1 emits gene_count.csv[.gz]; FLAMESv2 (oarfish-stack) emits an
     # MTX triplet under gene_count.mtx[.gz] + matching .barcodes.txt /
-    # .features.txt. We probe in this order: CSV, MTX. Neither found → raise.
+    # .features.txt. Neither found → raise.
     gene_ad, gene_source = _read_flames_gene_matrix(path)
     mods: dict[str, AnnData] = {"gene": gene_ad}
 
-    # --- transcripts (oarfish) — required modality --------------------
     mtx = path / "oarfish.count.mtx.gz"
     if not mtx.exists():
         mtx = path / "oarfish.count.mtx"
@@ -280,7 +278,6 @@ def read_flames(
     tx_ad = _build_anndata(feat_by_cell, barcodes, features)
     mods["transcript"] = tx_ad
 
-    # --- catalog -------------------------------------------------------
     gtf_resolved = Path(gtf) if gtf is not None else None
     if build_catalog and gtf_resolved is None:
         candidate = path / "isoform_annotated.gtf.gz"
@@ -325,7 +322,6 @@ def _read_flames_gene_matrix(path: Path) -> tuple[AnnData, str]:
     provenance bookkeeping. Raises :class:`FileNotFoundError` only after
     BOTH formats have been ruled out.
     """
-    # 1. CSV form (FLAMESv1) — accept .csv / .csv.gz
     for name in ("gene_count.csv.gz", "gene_count.csv"):
         candidate = path / name
         if candidate.exists():
@@ -336,8 +332,6 @@ def _read_flames_gene_matrix(path: Path) -> tuple[AnnData, str]:
                 var=pd.DataFrame(index=pd.Index(list(df.index), name=None)),
             )
             return ad, "csv"
-    # 2. MTX form (FLAMESv2) — accept gene_count.mtx[.gz] + matching
-    #    barcodes / features text files.
     for mtx_name in ("gene_count.mtx.gz", "gene_count.mtx"):
         mtx = path / mtx_name
         if not mtx.exists():
@@ -482,12 +476,10 @@ def _load_isoquant_kind(
     inconsistency); the linear form wins, no warning.
     """
     base = f"{prefix}.{kind}_grouped_counts"
-    # Linear TSV path.
     for tsv_name in (f"{base}.linear.tsv", f"{base}.linear.tsv.gz"):
         tsv_path = path / tsv_name
         if tsv_path.exists():
             return _load_isoquant_linear_tsv(tsv_path)
-    # MTX triplet path.
     mtx_candidates = [path / f"{base}.matrix.mtx", path / f"{base}.matrix.mtx.gz"]
     feat_candidates = [path / f"{base}.features.tsv", path / f"{base}.features.tsv.gz"]
     bc_candidates = [path / f"{base}.barcodes.tsv", path / f"{base}.barcodes.tsv.gz"]
@@ -537,7 +529,6 @@ def _load_isoquant_linear_tsv(tsv_path: Path) -> AnnData:
     df.columns = ["feature_id", "group_id", "count"]
     df["feature_id"] = df["feature_id"].astype(str)
     df["group_id"] = df["group_id"].astype(str)
-    # Stable feature / cell ordering.
     features = df["feature_id"].drop_duplicates().tolist()
     cells = df["group_id"].drop_duplicates().tolist()
     feat_to_idx = {f: i for i, f in enumerate(features)}
@@ -611,16 +602,12 @@ def read_wf_single_cell(
     if not path.is_dir():
         raise FileNotFoundError(f"wf-single-cell directory not found: {path}")
 
-    # locate per-sample dir
     if alias is None:
-        # check if the dir itself looks like a per-sample dir
         gene_dirs = list(path.glob("*.gene_*_feature_bc_matrix"))
         if gene_dirs:
             sample_dir = path
-            # alias from the matrix-dir prefix
             alias = gene_dirs[0].name.split(".gene_")[0]
         else:
-            # look one level down
             sub_dirs = [
                 d for d in path.iterdir()
                 if d.is_dir() and list(d.glob("*.gene_*_feature_bc_matrix"))
@@ -642,7 +629,6 @@ def read_wf_single_cell(
     gene_ad = _read_mex_dir(gene_dir)
     mods: dict[str, AnnData] = {"gene": gene_ad}
 
-    # transcript is a required modality
     tx_dir = sample_dir / f"{alias}.transcript_{matrix_type}_feature_bc_matrix"
     tx_ad = _read_mex_dir(tx_dir)
     mods["transcript"] = tx_ad
@@ -818,11 +804,9 @@ def _load_scywalker_gene(
     path: Path, *, state: str, sample: str, count_col: str
 ) -> AnnData:
     """Load gene-level scywalker counts; prefer the 10x MEX dir, fall back to long TSV."""
-    # 1. MEX preferred path.
     for mex_dir in path.glob(f"sc_gene_counts_{state}-*-{sample}.10x"):
         if mex_dir.is_dir():
             return _read_mex_dir(mex_dir)
-    # 2. Long-form TSV fallback.
     matches = list(path.glob(f"sc_gene_counts_{state}-*-{sample}.tsv.zst"))
     if not matches:
         raise FileNotFoundError(
@@ -840,8 +824,7 @@ def _load_scywalker_iso(
     path: Path, *, state: str, sample: str, count_col: str
 ) -> AnnData:
     """Load isoform-level scywalker counts; prefer the .weighed_count.10x MEX dir."""
-    # 1. MEX preferred path (scywalker uses ``.weighed_count.10x`` suffix
-    # on the isoform side).
+    # scywalker uses ``.weighed_count.10x`` suffix on the isoform side.
     for mex_dir in path.glob(
         f"sc_isoform_counts_{state}-*-{sample}.{count_col}.10x"
     ):
@@ -851,7 +834,6 @@ def _load_scywalker_iso(
     for mex_dir in path.glob(f"sc_isoform_counts_{state}-*-{sample}.10x"):
         if mex_dir.is_dir():
             return _read_mex_dir(mex_dir)
-    # 2. Long-form TSV fallback.
     matches = list(path.glob(f"sc_isoform_counts_{state}-*-{sample}.tsv.zst"))
     if not matches:
         raise FileNotFoundError(
@@ -884,7 +866,7 @@ def _scywalker_long_to_anndata(
     ``count_col`` (default ``"count"`` / ``"counts_weighed"``).
     """
     df = _read_zst_tsv(tsv_path, index_col=None)
-    # Fall through on the isoform feature-column name across versions.
+    # Isoform feature-column name varies across scywalker versions.
     if feature_col not in df.columns:
         if kind == "isoform":
             for alt in ("transcript", "isoform", "transcript_name"):
@@ -1029,7 +1011,6 @@ def _read_sicelore_table(file: Path) -> pd.DataFrame:
 
 
 def _autodetect_sicelore_prefix(path: Path) -> str:
-    # Accept both plain .txt and .txt.gz.
     plain = list(path.glob("*_genematrix.txt"))
     gz = list(path.glob("*_genematrix.txt.gz"))
     candidates = plain + gz
@@ -1143,9 +1124,8 @@ def read_scalpel(
     # SCALPEL row IDs: "<gene_name>***<transcript_name>".
     gene_names, tx_names = _split_scalpel_index(raw.index.astype(str))
 
-    # Cell IDs are the column headers.
     cells_in = list(raw.columns)
-    # Values: features (rows) × cells (cols) → cells × features
+    # SCALPEL stores features (rows) × cells (cols); transpose for AnnData.
     values = raw.to_numpy()
     if int_round:
         values = np.round(values).astype(np.int32)
@@ -1153,7 +1133,6 @@ def read_scalpel(
     else:
         X = sp.csr_matrix(values.T.astype(np.float32))
 
-    # Map gene_name → gene_id / chrom / strand via the catalog when present.
     gene_id_arr, chrom_arr, strand_arr, utr_len_arr, polya_pos_arr = (
         _enrich_scalpel_var(gene_names, tx_names, catalog)
     )
@@ -1175,7 +1154,6 @@ def read_scalpel(
     var["ip_motif"] = False  # SCALPEL already filters internal priming upstream
     var["scalpel_id"] = list(raw.index.astype(str))
 
-    # Keep VAR_APA_COLS-contract columns first, then auxiliary.
     from sclr._constants import VAR_APA_COLS
     ordered = [c for c in VAR_APA_COLS if c in var.columns] + [
         c for c in var.columns if c not in VAR_APA_COLS
@@ -1184,7 +1162,7 @@ def read_scalpel(
 
     obs = pd.DataFrame(index=pd.Index(cells_in, name=None))
 
-    # Proportion layer (per cell, sites within a gene sum to 1).
+    # Proportion layer: per cell, sites within a gene sum to 1.
     proportion = _apa_proportion_within_gene(X, gene_id_arr if any(gene_id_arr) else gene_names)
 
     apa_ad = AnnData(
@@ -1202,8 +1180,8 @@ def read_scalpel(
                 f"(n={len(ref_cells)})."
             )
         apa_ad = apa_ad[common].copy()
-        # Re-align to gene order — LongData validation requires this.
-        # Cells in ldata but absent from SCALPEL get a zero row.
+        # LongData validation requires obs_name set equality with ldata.gene;
+        # cells in ldata but absent from SCALPEL get a zero row.
         full = _reindex_with_zero_rows(apa_ad, ref_cells)
         ldata.mod["apa"] = full
         write_provenance(
@@ -1310,7 +1288,6 @@ def _enrich_scalpel_var(
     if catalog is None:
         return gene_ids, chroms, strands, utr_lens, polya_pos
 
-    # Build {gene_name -> gene_id} and {tx_id -> (chrom, strand, end)}.
     if "name" in catalog.genes.columns:
         name_to_id = dict(
             zip(catalog.genes["name"].astype(str), catalog.genes.index.astype(str))
@@ -1319,11 +1296,10 @@ def _enrich_scalpel_var(
         name_to_id = {}
     tx_meta: dict[str, tuple[str, str, int]] = {}
     for tx_id, row in catalog.transcripts[["chrom", "strand", "end", "start"]].iterrows():
-        # 3' end depends on strand
+        # 3' end is genomic end on +, genomic start on -.
         end_pos = int(row["end"]) if row["strand"] == "+" else int(row["start"])
         tx_meta[str(tx_id)] = (str(row["chrom"]), str(row["strand"]), end_pos)
 
-    # UTR lookup: longest 3'UTR span per transcript when available.
     utr_lookup: dict[str, int] = {}
     if catalog.utr is not None and not catalog.utr.empty:
         # Either an explicit "utr3"/"utr5" column or just "utr" — degrade
@@ -1388,16 +1364,13 @@ def _reindex_with_zero_rows(adata: AnnData, target_obs_names: list[str]) -> AnnD
     present = set(adata.obs_names)
     missing = [c for c in target_obs_names if c not in present]
     if not missing:
-        # Just need order alignment.
         return adata[target_obs_names].copy()
 
-    # Build a stacked matrix with zero rows for missing cells.
     n_target = len(target_obs_names)
     n_vars = adata.n_vars
     if sp.issparse(adata.X):
         out_X = sp.lil_matrix((n_target, n_vars), dtype=adata.X.dtype)
         present_idx = {c: i for i, c in enumerate(adata.obs_names)}
-        # Copy rows for present cells.
         rows_to_copy = []
         src_rows = []
         for i, c in enumerate(target_obs_names):
@@ -1443,7 +1416,6 @@ def _reindex_with_zero_rows(adata: AnnData, target_obs_names: list[str]) -> AnnD
             new_layers[lk] = arr
 
     obs = pd.DataFrame(index=pd.Index(target_obs_names, name=None))
-    # Preserve any obs columns from rows we have; fill NaN for missing.
     for col in adata.obs.columns:
         obs[col] = adata.obs.reindex(target_obs_names)[col].to_numpy()
     return AnnData(X=new_X, obs=obs, var=adata.var.copy(), layers=new_layers)
@@ -1494,7 +1466,7 @@ def read_visium_sr(
     mex_dir = _resolve_visium_mex_dir(p, use_filtered=use_filtered)
     ad = _read_mex_dir(mex_dir)
 
-    # 10x MEX features.tsv: columns are usually [gene_id, gene_name, feature_type].
+    # 10x MEX features.tsv columns: [gene_id, gene_name, feature_type].
     feat_path = next(
         (mex_dir / n for n in ("features.tsv.gz", "features.tsv") if (mex_dir / n).exists()),
         None,
@@ -1503,15 +1475,13 @@ def read_visium_sr(
         with _open_text(feat_path) as fh:
             feat_rows = [ln.split("\t") for ln in fh if ln.strip()]
         if feat_rows and len(feat_rows[0]) >= 2:
-            # First col is the gene id we already used as index.
             gene_names = [row[1] if len(row) > 1 else "" for row in feat_rows]
             biotype = [row[2] if len(row) > 2 else "" for row in feat_rows]
-            # Same row order as features file (matches var_names by construction).
             if len(gene_names) == ad.n_vars:
                 ad.var["gene_name"] = gene_names
                 ad.var["biotype"] = biotype
     ad.var["platform"] = platform
-    # Empty-but-present columns required by VAR_GENE_SR_COLS:
+    # Empty-but-present columns required by VAR_GENE_SR_COLS.
     for col in ("chrom", "start", "end", "strand"):
         if col not in ad.var.columns:
             ad.var[col] = ""
@@ -1528,14 +1498,12 @@ def read_visium_sr(
 
 def _resolve_visium_mex_dir(path: Path, *, use_filtered: bool) -> Path:
     """Pick the MEX subdirectory from a Space Ranger outs/ tree or path-as-MEX."""
-    # Path-as-MEX (already a feature_bc_matrix dir).
     if (path / "matrix.mtx.gz").exists() or (path / "matrix.mtx").exists():
         return path
     sub = "filtered_feature_bc_matrix" if use_filtered else "raw_feature_bc_matrix"
     candidate = path / sub
     if candidate.is_dir():
         return candidate
-    # Fall back to the alternate.
     alt = "raw_feature_bc_matrix" if use_filtered else "filtered_feature_bc_matrix"
     candidate_alt = path / alt
     if candidate_alt.is_dir():
@@ -1605,7 +1573,6 @@ def attach_gene_sr(
     if harmonize_barcodes:
         pat = re.compile(strip_regex) if strip_regex else None
         if pat is not None:
-            # Build a lookup: stripped_name -> canonical_LR_obs_name.
             lr_canonical = {pat.sub("", c): c for c in ref_cells}
             sr_renamed = []
             for c in sr.obs_names:
@@ -1629,13 +1596,11 @@ def attach_gene_sr(
 
     sr = _reindex_with_zero_rows(sr, ref_cells)
 
-    # Fill var-schema columns.
     if platform is not None:
         sr.var["platform"] = platform
     for col in VAR_GENE_SR_COLS:
         if col not in sr.var.columns:
             sr.var[col] = ""
-    # Re-order with VAR_GENE_SR_COLS first, then any extras.
     ordered = [c for c in VAR_GENE_SR_COLS if c in sr.var.columns] + [
         c for c in sr.var.columns if c not in VAR_GENE_SR_COLS
     ]
@@ -1736,7 +1701,6 @@ def read_oarfish(
         npz = path / f"{prefix}.infreps.npz"
         if npz.exists():
             data = np.load(npz)
-            # Accept either a single 'infreps' key or scan for any 3-D array.
             arr = None
             if "infreps" in data.files:
                 arr = data["infreps"]
@@ -1809,7 +1773,7 @@ def read_targeted_panel(
         raise FileNotFoundError(f"panel BED not found: {panel_bed}")
     panel_df = _read_panel_bed(panel_bed)
     panel_names = set(panel_df["name"].astype(str))
-    # Mark on-panel genes by name OR gene_id (works against either schema).
+    # Match panel entries against either var index (gene_id) or var["gene_name"].
     gene_var = ld.gene.var
     is_on_panel_gene = pd.Series(
         gene_var.index.astype(str).isin(panel_names), index=gene_var.index,
@@ -1821,7 +1785,6 @@ def read_targeted_panel(
         )
     ld.gene.var["on_panel"] = is_on_panel_gene.to_numpy()
 
-    # Transcript-level: by host gene_id.
     if "gene_id" in ld.tx.var.columns:
         host_on_panel = ld.tx.var["gene_id"].astype(str).isin(
             set(gene_var.index[is_on_panel_gene].astype(str))
@@ -1830,7 +1793,6 @@ def read_targeted_panel(
     else:
         ld.tx.var["on_panel"] = False
 
-    # Per-cell on_target_frac at gene level.
     X_gene = ld.gene.X
     X_dense = X_gene.toarray() if sp.issparse(X_gene) else np.asarray(X_gene)
     total = X_dense.sum(axis=1)
@@ -1846,7 +1808,6 @@ def read_targeted_panel(
         "genes": sorted(panel_names),
         "bed_path": str(panel_bed),
     }
-    # Override provenance source_tool to flag the panel path explicitly.
     write_provenance(
         ld, "gene",
         source_tool="IsoQuant + scLR.read_targeted_panel",

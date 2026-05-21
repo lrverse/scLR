@@ -1,18 +1,4 @@
-"""Contingency-table primitives shared by DIE / DTU / DPA / switch.
-
-Two pieces:
-
-- :func:`topk_or_active_pool` builds the (groups × isoforms) contingency
-  table for a single gene by either keeping the top-K isoforms (and
-  pooling the rest into an ``other`` column) or by keeping all isoforms
-  that are active in at least one group. Used by :func:`tl.die`,
-  :func:`tl.switch(method='jsd_chi2')`, and :func:`tl.apa_test`.
-
-- :func:`fisher_chi2_dispatch` runs Fisher's exact when both the table
-  is small enough and the total count is below the configured cap, and
-  falls back to a Pearson χ² otherwise. Degenerate tables (zero row or
-  column) raise :class:`StatisticalError` — never silently NaN.
-"""
+"""Contingency-table primitives shared by DIE / DTU / DPA / switch."""
 
 from __future__ import annotations
 
@@ -131,7 +117,7 @@ def fisher_chi2_dispatch(
         if arr.shape == (2, 2):
             odds, p = fisher_exact(arr)
             return float(odds), float(p), "fisher"
-        # Larger fisher tables — scipy's r×c fisher is available in 1.11+
+        # scipy's r×c fisher_exact is available only in 1.11+; fall through to χ² otherwise.
         try:
             from scipy.stats import fisher_exact as _fe
             res = _fe(arr.astype(np.int64))

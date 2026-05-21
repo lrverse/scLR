@@ -1,28 +1,15 @@
 """One-way export to ScIsoX (R / Seurat) for transcriptomic-complexity analyses.
 
-DESIGN §10 / gap-4. ScIsoX is the only published framework for
-multidimensional transcriptomic-complexity metrics (transcript
-diversity per cell, isoform entropy, etc.), and it lives in R/Seurat.
-This bridge writes the per-cell × per-transcript matrix plus the
-cell-metadata table in formats ScIsoX accepts, alongside a minimal
-R loader script.
+Writes TSV bundle + a minimal Seurat/ScIsoX loader R script — the user
+runs the R script in their own ScIsoX environment (scLR does not shell
+out to R).
 
 Output layout (under ``out_dir``)::
 
-    <prefix>_counts.tsv.gz    transcript counts (cells × transcripts)
-    <prefix>_metadata.tsv.gz  per-cell obs columns (cluster, etc.)
-    <prefix>_transcripts.tsv.gz transcript var (gene_id, etc.)
-    <prefix>_load.R           R loader; sources Seurat + ScIsoX
-
-The R script the user runs:
-
-    Rscript <prefix>_load.R
-    # → produces a Seurat object with isoform assay, ready for
-    #   ScIsoX::calculate_complexity(...)
-
-We deliberately don't shell out to R from Python: scLR's scope is
-the Python side, and forcing R/Seurat as a Python dep is not warranted.
-The user runs the R script in their own ScIsoX environment.
+    <prefix>_counts.tsv.gz       transcripts × cells matrix
+    <prefix>_metadata.tsv.gz     per-cell obs columns
+    <prefix>_transcripts.tsv.gz  per-transcript var
+    <prefix>_load.R              loader (Seurat + ScIsoX)
 """
 
 from __future__ import annotations

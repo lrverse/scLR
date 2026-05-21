@@ -1,15 +1,4 @@
-"""Per-gene coverage gate for coordination / variability analyses.
-
-Cascade filter that removes genes which cannot produce a meaningful
-overdispersion / coordination signal, applied internally by
-:func:`sclr.tl.splicing_variability` and
-:func:`sclr.tl.coordinated_splicing` during candidate selection.
-
-Not part of the public ``pp`` API: the gate is method-specific (these
-defaults are coordination defaults, not general filtering defaults),
-and exposing it as a separate preprocessing step would force users
-to choose thresholds twice.
-"""
+"""Per-gene coverage gate for coordination / variability analyses."""
 
 from __future__ import annotations
 

@@ -38,11 +38,6 @@ from sclr.pl._utils import (
 from sclr.pl.tracks import tracks
 
 
-# ---------------------------------------------------------------------------
-# arc primitive
-# ---------------------------------------------------------------------------
-
-
 def _draw_arc(
     ax: Axes,
     x_start: float,
@@ -134,9 +129,8 @@ def _annotate_arc_count(
 
 
 def _junctions_for_gene(ldata: LongData, gene: str) -> pd.DataFrame:
-    """Junctions assigned to ``gene`` either via ``var['gene_id']`` or
-    via the pipe-separated ``var['gene_ids_all']`` (handles antisense
-    overlaps)."""
+    """Junctions assigned to ``gene``; handles antisense overlaps via
+    the pipe-separated ``var['gene_ids_all']`` fallback."""
     j = ldata.catalog.junctions
     primary = j["gene_id"] == gene
     if "gene_ids_all" in j.columns:
@@ -147,11 +141,6 @@ def _junctions_for_gene(ldata: LongData, gene: str) -> pd.DataFrame:
     else:
         mask = primary
     return j[mask]
-
-
-# ---------------------------------------------------------------------------
-# sashimi
-# ---------------------------------------------------------------------------
 
 
 def sashimi(
@@ -299,8 +288,7 @@ def sashimi(
             row = np.zeros(len(eligible), dtype=np.float64)
         counts[g] = row
 
-    # filter by min_junction_reads (per-junction max across groups)
-    matrix = np.vstack([counts[g] for g in group_labels])  # (n_groups, n_juncs)
+    matrix = np.vstack([counts[g] for g in group_labels])
     max_per_j = matrix.max(axis=0)
     keep = max_per_j >= min_junction_reads
     if not keep.any():
@@ -311,7 +299,6 @@ def sashimi(
     matrix = matrix[:, keep]
     eligible = [j for j, k in zip(eligible, keep) if k]
 
-    # normalize thickness
     if normalize == "per_group":
         max_per_g = matrix.max(axis=1, keepdims=True)
         norm = np.divide(
@@ -328,14 +315,13 @@ def sashimi(
             f"pl.sashimi: normalize={normalize!r}; expected 'per_group' or 'global'."
         )
 
-    # Work out arc geometry in the same display space used by tracks.
+    # Arc geometry in the same display space used by tracks.
     starts = np.array([int(cat.junctions.loc[j, "start"]) for j in eligible])
     ends = np.array([int(cat.junctions.loc[j, "end"]) for j in eligible])
     d_starts = mapper.to_display_array(starts.astype(np.float64))
     d_ends = mapper.to_display_array(ends.astype(np.float64))
     max_span = float(np.max(np.abs(d_ends - d_starts)))
 
-    # figure layout
     color_map = resolve_palette([str(g) for g in group_labels], arc_color_cmap)
     n_tx = len(
         cat.transcripts.index[cat.transcripts["gene_id"] == gene]
@@ -428,11 +414,6 @@ def sashimi(
     return fig, {"arcs": arc_axes, "tracks": axes[-1]}
 
 
-# ---------------------------------------------------------------------------
-# junction_arc — same arc primitive over an arbitrary genomic region
-# ---------------------------------------------------------------------------
-
-
 _REGION_RE = re.compile(r"^(?P<chrom>[^:]+):(?P<start>\d+)-(?P<end>\d+)$")
 
 
@@ -514,7 +495,6 @@ def junction_arc(
     color_map = resolve_palette([str(g) for g in group_labels], arc_color_cmap)
     starts = np.array([int(cat.junctions.loc[j, "start"]) for j in eligible])
     ends = np.array([int(cat.junctions.loc[j, "end"]) for j in eligible])
-    # normalize per-row
     rmax = matrix.max(axis=1, keepdims=True)
     norm = np.divide(
         matrix,

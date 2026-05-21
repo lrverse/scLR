@@ -96,7 +96,6 @@ def dsplice(
             f"tl.dsplice: groupby={groupby!r} not in gene.obs.columns."
         )
 
-    # tx_derived refuse-by-default
     if ldata.has_junctions:
         jc_var = ldata.jc.var
         if "derivation_method" in jc_var.columns:
@@ -177,7 +176,6 @@ def dsplice(
             .pipe(apply_bh_per_pair, p_col="p_value")
             .set_index(["event_id", "group_a", "group_b"])
         )
-        # column order
         cols = ["statistic", "p_value", "p_adj", "effect_size", "n_a", "n_b"]
         df = df[[c for c in cols if c in df.columns]]
     else:

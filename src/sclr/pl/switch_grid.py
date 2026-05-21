@@ -1,13 +1,9 @@
 """Triangular pairwise-switch heatmap.
 
-DESIGN §9.7 / scisorseqr `triHeatmap.R` [06]. For an isoform-switch
-table produced by :func:`sclr.tl.switch`, render a triangular heatmap
-where each cell shows the pairwise switch statistic (FDR-significant
-∆Π) between two states.
-
-The function reads a long-form switch DataFrame (the format scisorseqr
-and our own :func:`tl.switch` produce) and renders the upper or lower
-triangle of the per-pair matrix.
+Mirrors scisorseqr's ``triHeatmap.R``. For an isoform-switch table
+produced by :func:`sclr.tl.switch`, render a triangular heatmap where
+each cell shows the pairwise switch statistic (FDR-significant ∆Π)
+between two states.
 """
 
 from __future__ import annotations

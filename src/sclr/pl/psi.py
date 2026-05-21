@@ -216,7 +216,8 @@ def psi_matrix(
     if n_top < 1:
         raise ValidationError(f"pl.psi_matrix: n_top must be >= 1, got {n_top}.")
 
-    psi = _as_dense_float(ev.X)  # cells × events, NaN-tolerant
+    # cells × events, NaN-tolerant.
+    psi = _as_dense_float(ev.X)
     var = ev.var
 
     if event_type is not None:
@@ -232,7 +233,6 @@ def psi_matrix(
         psi = psi[:, keep]
         var = var.loc[keep]
 
-    # Rank events by per-event variance (NaN-aware)
     variances = _nanvar_axis0(psi)
     if not np.isfinite(variances).any():
         raise ValidationError(

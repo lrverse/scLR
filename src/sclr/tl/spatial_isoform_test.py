@@ -15,9 +15,9 @@ non-random** way across a tissue, given coordinates in
   extras; raises ``ImportError`` with install hint if missing — no
   silent fallback.
 
-Storage (addon §2.4): results land on the **feature-axis** modality
-(``gene`` for HSIC-IR on transcripts grouped by gene; ``event`` for
-event-level tests; ``junction`` for junction-level tests).
+Storage: results land on the **feature-axis** modality (``gene`` for
+HSIC-IR on transcripts grouped by gene; ``event`` for event-level
+tests; ``junction`` for junction-level tests).
 """
 
 from __future__ import annotations

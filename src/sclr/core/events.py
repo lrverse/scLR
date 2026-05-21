@@ -102,8 +102,6 @@ def detect_events(
             f"Valid: {EVENT_TYPES}."
         )
 
-    # --- pre-index ---------------------------------------------------------
-    # exons grouped by tx_id, each sorted by genomic start
     exons_by_tx: dict[str, pd.DataFrame] = {
         tid: grp.sort_values("start", kind="stable").reset_index(drop=True)
         for tid, grp in exons.groupby("tx_id", sort=False)
@@ -124,10 +122,8 @@ def detect_events(
             for g in str(jrow["gene_ids_all"]).split("|"):
                 junc_set_by_gene[g].add(key)
 
-    # accumulators
     rows: list[dict[str, object]] = []
 
-    # --- per-gene loop -----------------------------------------------------
     for gene_id, gene_tx_ids in txs_by_gene.items():
         if len(gene_tx_ids) < min_transcripts_per_gene:
             continue
@@ -135,7 +131,6 @@ def detect_events(
         gene_strand = transcripts.loc[gene_tx_ids[0], "strand"]
         gene_junc_set = junc_set_by_gene.get(gene_id, set())
 
-        # collect per-tx sorted exon coord lists
         tx_exons: dict[str, list[tuple[int, int]]] = {}
         chrom_of_gene: str | None = None
         for tid in gene_tx_ids:
@@ -317,7 +312,6 @@ def _detect_alt_ss(
             uniq_starts = sorted(set(starts))
             if len(uniq_starts) < 2:
                 continue
-            # All pairwise events:
             for a, b in _pairs(uniq_starts):
                 j_a = junc_id_by_key[(c, a, e, st)]
                 j_b = junc_id_by_key[(c, b, e, st)]
@@ -510,7 +504,6 @@ def _detect_mx(
             if event_id in seen:
                 continue
             seen.add(event_id)
-            # junction IDs
             j_m1_in = junc_id_by_key.get((chrom, u_end + 1, m1[0] - 1, strand))
             j_m1_out = junc_id_by_key.get((chrom, m1[1] + 1, d_start - 1, strand))
             j_m2_in = junc_id_by_key.get((chrom, u_end + 1, m2[0] - 1, strand))

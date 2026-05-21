@@ -2,23 +2,22 @@
 
 Conventions
 -----------
-Verified against ``scanpy.preprocessing._normalization.normalize_total``,
-``scanpy.preprocessing._simple.log1p``, ``muon.prot._prot.preproc.clr``,
-and ``muon.atac._atac.preproc.tfidf`` (see ``_ref/`` clones).
+Verified against scanpy ``normalize_total`` / ``log1p`` and muon's
+``prot.pp.clr`` / ``atac.pp.tfidf``.
 
 - :func:`normalize_total`, :func:`log1p`, :func:`normalize_clr` follow
-  the scanpy / muon convention: **default writes to ``.X``**, a single
+  the scanpy / muon convention: default writes to ``.X``, a single
   ``layer=`` kwarg switches both the source AND the destination to
-  ``.layers[layer]``. ``copy=True`` returns a new object with the change.
-- :func:`normalize_proportion` is the **one intentional deviation**: it
-  follows the muon-tfidf pattern with separate ``from_layer`` /
-  ``to_layer``, and defaults to ``to_layer="proportion"`` (not ``X``).
-  Proportions and counts are different semantic objects — downstream
-  ``tl.dtu`` consumes counts and ``pl.composed_*`` consumes proportions,
-  so they must coexist. Overwriting ``.X`` would destroy the DTU input.
-- All four accept ``Union[AnnData, LongData]``. Passing a plain
-  :class:`mudata.MuData` (not :class:`LongData`) is rejected — there is
-  no scLR modality contract to dispatch on.
+  ``.layers[layer]``.
+- :func:`normalize_proportion` is the one intentional deviation: it
+  uses separate ``from_layer`` / ``to_layer`` and defaults to
+  ``to_layer="proportion"`` (not ``.X``). Proportions and counts are
+  different semantic objects — ``tl.dtu`` consumes counts and
+  ``pl.composed_*`` consumes proportions, so they must coexist; we
+  refuse to destroy ``.X``.
+- All four accept ``Union[AnnData, LongData]``. Plain
+  :class:`mudata.MuData` is rejected (no scLR modality contract to
+  dispatch on).
 """
 
 from __future__ import annotations

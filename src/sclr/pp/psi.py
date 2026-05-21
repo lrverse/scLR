@@ -108,14 +108,13 @@ def compute_psi(
 
     events = cat.events
     if events is None or len(events) == 0:
-        # Build an empty event modality so downstream code can branch
-        # cleanly on `has_events` instead of `has_events and n_events > 0`.
+        # Empty event modality so downstream code can branch cleanly on
+        # `has_events` instead of `has_events and n_events > 0`.
         _attach_empty_event_modality(ldata, requested_types)
         return ldata if copy else None
 
     events_sub = events[events["event_type"].isin(requested_types)]
 
-    # quality warning for tx-derived junctions
     jc_ad = ldata.jc
     if "derivation_method" in jc_ad.var.columns:
         methods = set(jc_ad.var["derivation_method"].astype(str).unique())
@@ -154,14 +153,11 @@ def compute_psi(
             np.nan,
         )
     psi = psi.astype(np.float32)
-    # under-covered → NaN; coverage_min per event
+    # NaN means uncovered (total < min_total), NOT psi=0
     coverage_min = total_dense.min(axis=0)
 
     var = events_sub.copy()
     var["coverage_min"] = coverage_min.astype(np.int64)
-    # carry the RI approximation flag (empty events may not have it; we use
-    # the catalog's columns as-is — the ri_approximate flag will be set when
-    # we add BAM-derived RI in v0.2)
     if "ri_approximate" not in var.columns:
         var["ri_approximate"] = False
 
@@ -292,8 +288,8 @@ def _resolve_event_junction_lookup(
             )
         return shifted_lookup, "exonic_boundary"
 
-    # auto: choose one convention only. If both match, forcing the caller
-    # to specify avoids mixing coordinate systems silently.
+    # If both conventions match, refuse to guess — silently mixing
+    # coordinate systems would produce wrong ψ.
     if exact_hits > 0 and shifted_hits == 0:
         return raw_lookup, "intronic"
     if shifted_hits > 0 and exact_hits == 0:

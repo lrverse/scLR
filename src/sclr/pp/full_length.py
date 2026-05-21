@@ -1,14 +1,14 @@
 """Per-(cell, tx) full-length-read fraction.
 
-DESIGN §6.3 / §4.2. The ``full_length_ratio`` LAYER on the transcript
-modality records, per cell and per transcript, the fraction of reads
-that were "full-length" (covered both ends of the annotated transcript).
-This is the standard FLAMES / sicelore-2 QC metric for polyA-primed
+The ``full_length_ratio`` layer on the transcript modality records,
+per cell and per transcript, the fraction of reads that were
+"full-length" (covered both ends of the annotated transcript) —
+the standard FLAMES / sicelore-2 QC metric for polyA-primed
 long-read protocols.
 
-We don't synthesize the full-length count ourselves — that must come
-from the upstream pipeline. The function takes two existing layers
-(total reads + full-length reads) and computes the ratio.
+The full-length COUNTS must come from the upstream pipeline; this
+function only takes two existing layers (total + full-length) and
+computes their ratio.
 """
 
 from __future__ import annotations
@@ -48,8 +48,7 @@ def full_length_ratio(
         ``--add_full_length=TRUE``; pipelines using different
         nomenclature can override.
     output_layer
-        Where to write the ratio. Default ``"full_length_ratio"`` per
-        DESIGN §4.2 ``LAYERS_TRANSCRIPT``.
+        Where to write the ratio. Default ``"full_length_ratio"``.
     min_total
         Entries with ``total < min_total`` get ``NaN`` (the "uncovered"
         marker). Default 1 — every observed cell × tx gets a real

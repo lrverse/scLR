@@ -70,8 +70,6 @@ class LongData(MuData):
         order mismatch raising only when ``strict``).
     """
 
-    # MuData itself doesn't restrict __slots__; we don't either.
-
     def __init__(
         self,
         modalities: Mapping[str, AnnData],
@@ -88,7 +86,7 @@ class LongData(MuData):
         with mudata.set_options(pull_on_update=False):
             super().__init__(aligned)
         if catalog is not None:
-            self.catalog = catalog  # uses setter, runs type check
+            self.catalog = catalog
 
     # ------------------------------------------------------------------
     # Catalog
@@ -185,9 +183,6 @@ class LongData(MuData):
     # ------------------------------------------------------------------
     # Presence queries
     # ------------------------------------------------------------------
-    # `has_transcripts` was removed in v0.1.0: transcript is required, so
-    # the property would always return True. Use `TRANSCRIPT in ldata.mod`
-    # only if defensively probing a generic MuData.
 
     @property
     def has_junctions(self) -> bool:
@@ -520,7 +515,6 @@ class LongData(MuData):
                 f"on_catalog={on_catalog!r}; expected 'serialize', 'raise', or 'drop'."
             )
 
-        # Build a transient MuData carrying everything except the catalog.
         catalog = self.uns["catalog"]
         with mudata.set_options(pull_on_update=False):
             transient = MuData({name: ad for name, ad in self.mod.items()})
@@ -601,7 +595,6 @@ class LongData(MuData):
             if "uns" in f and "catalog" in f["uns"]:
                 ld.catalog = TranscriptCatalog.from_h5(f["uns/catalog"])
 
-        # Auto-migrate pre-1.0 tl.* result payloads (addon §6.9).
         from sclr.io._compat import migrate_v0_to_v1
         migrate_v0_to_v1(ld)
         return ld
@@ -644,10 +637,7 @@ class LongData(MuData):
     # ------------------------------------------------------------------
 
     def __repr__(self) -> str:
-        # Reuse MuData's structured repr, but mark the subclass and the catalog.
         base = super().__repr__()
-        # MuData starts with "MuData object with n_obs × n_vars = ..."
-        # Replace the leading token so users see the right class.
         if base.startswith("MuData object"):
             base = f"LongData object" + base[len("MuData object"):]
         catalog_line = "\n  catalog: present" if self.has_catalog else "\n  catalog: <none>"

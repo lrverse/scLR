@@ -129,7 +129,6 @@ def _attach_spatial(
                 f"Either supply a complete coords table or pass "
                 f"`require_all=False` to intersect."
             )
-        # Intersect — restrict every modality to cells with coords.
         keep = [c for c in cells if c in coords_by_bc]
         if not keep:
             raise ValidationError(
@@ -242,13 +241,11 @@ def read_visium_lr(
         reader_name="read_visium_lr",
     )
 
-    # Attach the SR gene matrix.
     attach_gene_sr(
         ldata, sr, platform=sr_platform, harmonize_barcodes=True,
         intersect_cells=True,
     )
 
-    # Build coords table from the SR side and mirror onto every modality.
     if "spatial" not in sr.obsm:
         raise ValidationError(
             "read_visium_lr: scanpy.read_visium produced an AnnData "
@@ -396,7 +393,6 @@ def read_slide_tags(
     coords_df = _coerce_coords_df(
         coords, barcode_col=barcode_col, x_col=x_col, y_col=y_col, sep=sep
     )
-    # Apply coords to the snRNA AnnData first.
     coords_by_bc = dict(zip(coords_df["barcode"], zip(coords_df["x"], coords_df["y"])))
     snrna_cells = list(snrna.obs_names)
     missing = [c for c in snrna_cells if c not in coords_by_bc]
@@ -435,7 +431,8 @@ def read_slide_tags(
         ldata, snrna, platform=sr_platform,
         harmonize_barcodes=True, intersect_cells=True,
     )
-    # Build coords on LR cells (post-attach barcode harmonization).
+    # Build LR-cell coords AFTER attach_gene_sr's barcode harmonization
+    # so the LR obs_names match what's in snrna.
     coords_for_lr = pd.DataFrame({
         "barcode": list(snrna.obs_names),
         "x": np.asarray(snrna.obsm["spatial"][:, 0]),

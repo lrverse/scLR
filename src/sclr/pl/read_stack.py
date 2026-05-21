@@ -1,17 +1,11 @@
 """Per-read alignment stack (the ScisorWiz canonical figure).
 
-DESIGN §9.3. One row per long read. For each read we draw its aligned
-blocks (CIGAR M/=/X spans) as horizontal rectangles in display
-coordinates; intronic spans (CIGAR N) are NOT drawn — the gap visually
-encodes splicing. Reads are clustered by **intron chain** (default —
-captures the splice-form), **TSS** (5' end), or **polyA** (3' end), and
-sorted within cluster so visually similar reads stack contiguously.
-
-When ``groupby=`` is provided, reads are partitioned per
-``ldata.gene.obs[groupby]`` (cells → groups via CB tag) and rendered
-in stacked panels, one per group. Each group is capped at
-``max_reads_per_cluster`` (default 75) — drawing thousands of reads
-produces unreadable tarballs; the cap is the field convention.
+One row per long read. For each read we draw its aligned blocks
+(CIGAR M/=/X spans) as horizontal rectangles in display coordinates;
+intronic spans (CIGAR N) are NOT drawn — the gap visually encodes
+splicing. Reads are clustered by **intron chain** (default — captures
+the splice-form), **TSS** (5' end), or **polyA** (3' end), and sorted
+within cluster so visually similar reads stack contiguously.
 """
 
 from __future__ import annotations
@@ -119,7 +113,6 @@ def read_stack(
     chrom_user = str(gene_row["chrom"])
     g_start, g_end = mapper.genomic_extent
 
-    # Per-group: collect reads → cluster → cap.
     rows_per_label: dict[str, list[dict]] = {}
     for label in labels:
         path = bam_label_to_path[label]
@@ -141,7 +134,6 @@ def read_stack(
         capped = _cap_per_cluster(clustered, max_reads_per_cluster)
         rows_per_label[label] = capped
 
-    # Plot ----------------------------------------------------------------
     n = max(len(labels), 1)
     rows_total = sum(len(rows_per_label[l]) for l in labels)
     if rows_total == 0:
@@ -172,7 +164,6 @@ def read_stack(
             ax.set_title(f"{label} (no reads)", fontsize=8)
             ax.set_yticks([])
             continue
-        # Each row gets a y-index; we color by cluster_id.
         cluster_color: dict = {}
         next_color_id = 0
         for y_idx, r in enumerate(rows):
@@ -216,11 +207,6 @@ def read_stack(
     fig.suptitle(f"{gene} — read stack (cluster_by={cluster_by})")
 
     return _finalize_fig(fig, show=show, save=save)
-
-
-# ---------------------------------------------------------------------------
-# Internals
-# ---------------------------------------------------------------------------
 
 
 def _resolve_groups(

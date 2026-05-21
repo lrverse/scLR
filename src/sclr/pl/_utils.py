@@ -26,10 +26,9 @@ from sclr._exceptions import (
 )
 from sclr.core.longdata import LongData
 
-# Default modality preference order for value→modality dispatch.
 # `gene` first because gene IDs are what most users type; `event` last
-# because event IDs are long SUPPA2 strings that won't accidentally
-# collide with a gene/transcript ID.
+# because event IDs are long SUPPA2 strings that won't collide with a
+# gene/transcript ID.
 DEFAULT_PREFERENCE_ORDER: tuple[str, ...] = (GENE, TRANSCRIPT, JUNCTION, EVENT)
 DEFAULT_SAVE_DPI = 300
 
@@ -70,8 +69,7 @@ def resolve_transcripts_for_gene(
 
     If ``transcripts`` is given, validate and pass through. Otherwise pick
     from the catalog (preferred) or from ``mod["transcript"].var['gene_id']``.
-
-    Order matters for visual reproducibility — we sort the result.
+    The result is sorted for visual reproducibility.
     """
     if transcripts is not None:
         tx_list = list(transcripts)
@@ -81,7 +79,6 @@ def resolve_transcripts_for_gene(
             )
         return tx_list
 
-    # Prefer catalog
     if ldata.has_catalog:
         cat = ldata.catalog
         if gene not in cat.genes.index:
@@ -98,8 +95,6 @@ def resolve_transcripts_for_gene(
             )
         return tx_list
 
-    # Fall back to transcript modality (transcript is a required modality,
-    # so it's always present; we only need to check var['gene_id']).
     tx_ad = ldata.tx
     if "gene_id" not in tx_ad.var.columns:
         raise ValidationError(
@@ -153,11 +148,6 @@ def get_obs_column(
 def get_groupby_values(ldata: LongData, groupby: str) -> pd.Series:
     """Back-compat alias around :func:`get_obs_column` with ``kwarg_name='groupby'``."""
     return get_obs_column(ldata, groupby, kwarg_name="groupby")
-
-
-# ---------------------------------------------------------------------------
-# Value → modality routing (for spatial / future per-feature plots)
-# ---------------------------------------------------------------------------
 
 
 def dispatch_value_to_modality(
@@ -237,11 +227,6 @@ def dispatch_value_to_modality(
     )
 
 
-# ---------------------------------------------------------------------------
-# Label placement (lazy adjustText)
-# ---------------------------------------------------------------------------
-
-
 def place_labels(
     ax: Axes,
     x: Iterable[float],
@@ -315,11 +300,6 @@ def place_labels(
     return texts
 
 
-# ---------------------------------------------------------------------------
-# Threshold-line decoration
-# ---------------------------------------------------------------------------
-
-
 def draw_threshold_lines(
     ax: Axes,
     *,
@@ -339,11 +319,6 @@ def draw_threshold_lines(
         ax.axvline(xv, **kw)
     for yv in hlines:
         ax.axhline(yv, **kw)
-
-
-# ---------------------------------------------------------------------------
-# Axes / frame preparation
-# ---------------------------------------------------------------------------
 
 
 def prepare_ax(
@@ -434,11 +409,6 @@ def add_text_outline(texts: Sequence, *, linewidth: float = 2.0, color: str = "w
         text.set_path_effects(effect)
 
 
-# ---------------------------------------------------------------------------
-# Continuous-vs-categorical detection
-# ---------------------------------------------------------------------------
-
-
 def is_categorical(values: pd.Series) -> bool:
     """Return True if ``values`` should be treated as categorical for plotting.
 
@@ -454,11 +424,6 @@ def is_categorical(values: pd.Series) -> bool:
     if values.dtype == object:
         return True
     return False
-
-
-# ---------------------------------------------------------------------------
-# along-axis binning (used by switch_plot)
-# ---------------------------------------------------------------------------
 
 
 def bin_continuous(
@@ -497,10 +462,8 @@ def bin_continuous(
     if strategy in ("deciles", "equal_count"):
         qs = np.linspace(0.0, 1.0, n_bins + 1)
         edges = np.quantile(arr[finite], qs)
-        # Collapse duplicate edges (e.g., when many ties) so we don't get
-        # empty bins. We still want exactly len(qs)-1 = n_bins bins, but
-        # if uniqueness collapse can't preserve that, we fall back to
-        # equal_width for stability.
+        # Collapse duplicate edges (ties) and fall back to equal_width
+        # if uniqueness can't preserve n_bins bins.
         unique_edges = np.unique(edges)
         if unique_edges.size < n_bins + 1:
             edges = np.linspace(arr[finite].min(), arr[finite].max(), n_bins + 1)

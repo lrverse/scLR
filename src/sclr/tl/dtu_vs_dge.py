@@ -1,8 +1,8 @@
 """Cross-classify DTU vs DGE per (gene, group_a, group_b) — MARVEL 4-class.
 
-DESIGN §8.2. For every gene that's been DTU-tested between a pair of
-groups, also look at its gene-level differential expression in the
-same comparison and emit one of four labels:
+For every gene that's been DTU-tested between a pair of groups, also
+look at its gene-level differential expression in the same comparison
+and emit one of four labels:
 
   - **coordinated** — gene is differentially expressed AND its isoform
     composition has shifted IN THE SAME DIRECTION (the winning isoform
@@ -94,8 +94,8 @@ def classify_dtu_vs_dge(
         provided.
     dge_modality, dtu_modality
         Which modalities to look on. Defaults: gene-level for both
-        (per addon §2.4: DTU results live on the gene feature axis even
-        though counts come from transcripts).
+        (DTU results live on the gene feature axis even though counts
+        come from transcripts).
     dge_df
         Optional long-form DGE table to use INSTEAD of the scanpy
         struct. Must have columns ``gene_id``, ``group_a``,
@@ -155,7 +155,6 @@ def classify_dtu_vs_dge(
     dtu_payload = dtu_ad.uns[dtu_key]
     dtu_df = _extract_dtu_results(dtu_payload, dtu_key=dtu_key)
 
-    # Resolve the DGE source.
     if dge_df is not None:
         dge_df = _validate_dge_df(dge_df)
         dge_source = "dge_df"
@@ -174,7 +173,6 @@ def classify_dtu_vs_dge(
         dge_df = _scanpy_struct_to_pair_long(dge_ad.uns[dge_key])
         dge_source = f"mod[{dge_modality}].uns[{dge_key}]"
 
-    # Build the join key + classify.
     rows = []
     dge_lookup_a = _index_dge_by_target_group(dge_df)
     for (gene_id, g_a, g_b), row in dtu_df.iterrows():
@@ -272,7 +270,6 @@ def _extract_dtu_results(payload, *, dtu_key: str) -> pd.DataFrame:
         raise ValidationError(
             f"classify_dtu_vs_dge: dtu.uns[{dtu_key!r}]['results'] is empty."
         )
-    # Both DTU and DIE produce these index levels.
     needed_levels = {"gene_id", "group_a", "group_b"}
     if not needed_levels.issubset(set(df.index.names or [])):
         raise ValidationError(
@@ -361,7 +358,6 @@ def _scanpy_struct_to_pair_long(struct) -> pd.DataFrame:
     # names is a structured array; columns are group names.
     groups = list(names.dtype.names) if hasattr(names, "dtype") else list(names)
     rows: list[dict] = []
-    # Index per-(group, gene) → (logfc, p_adj) for fast lookup.
     per_group: dict[str, dict[str, tuple[float, float]]] = {}
     for g in groups:
         col_names = list(names[g]) if hasattr(names, "dtype") else list(names[g])
@@ -371,7 +367,6 @@ def _scanpy_struct_to_pair_long(struct) -> pd.DataFrame:
             str(n): (float(lc), float(pa))
             for n, lc, pa in zip(col_names, col_logfc, col_padj)
         }
-    # Emit one row per (group_a, group_b, gene) for every unordered pair.
     for i, g_a in enumerate(groups):
         for g_b in groups[i + 1:]:
             genes = set(per_group[g_a].keys()) & set(per_group[g_b].keys())

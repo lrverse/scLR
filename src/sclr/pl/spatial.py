@@ -8,22 +8,10 @@ is delegated to :func:`squidpy.pl.spatial_scatter` so tissue images,
 shapes, and the rich squidpy plotting surface come along. If squidpy
 is missing, scLR raises instead of silently dropping the image layer.
 
-Design notes
-------------
-- ``value`` lookup is symmetric across feature IDs (gene / transcript /
-  junction / event) AND obs columns. ``modality=`` is the disambiguator
-  when the same string lives in two places.
-- Continuous vs categorical is auto-detected from dtype; users can
-  control coloring with ``cmap=`` (continuous) and ``palette=``
-  (categorical) independently, so the same plot signature renders both.
-- The matplotlib fallback covers everything users actually need
-  (vmin/vmax/cmap/palette/groups/na_color/colorbar/legend/frameon),
-  with every aesthetic exposed as a kwarg rather than buried in
-  function-body literals.
-- Coordinate convention: spatial obsm is ``(n_cells, 2)`` with
-  ``[:, 0] = x`` and ``[:, 1] = y``. Y-axis inversion is opt-in via
-  ``invert_y=`` since upstream tools' Y conventions differ; squidpy
-  delegation handles its own image alignment.
+Coordinate convention: spatial obsm is ``(n_cells, 2)`` with
+``[:, 0] = x`` and ``[:, 1] = y``. Y-axis inversion is opt-in via
+``invert_y=`` since upstream tools' Y conventions differ; squidpy
+delegation handles its own image alignment.
 """
 
 from __future__ import annotations
@@ -200,7 +188,6 @@ def spatial(
             },
         )
 
-    # Matplotlib fallback
     ax = prepare_ax(
         ax, figsize=figsize, frameon=frameon,
         title=title if title is not None else value,
@@ -238,11 +225,6 @@ def spatial(
     return _finalize_ax(ax, show=show, save=save)
 
 
-# ---------------------------------------------------------------------------
-# Coordinate + value extraction
-# ---------------------------------------------------------------------------
-
-
 def _get_spatial_coords(ldata: LongData, spatial_key: str) -> np.ndarray:
     gene = ldata.mod[GENE]
     if spatial_key not in gene.obsm:
@@ -274,7 +256,6 @@ def _extract_values(
         col = ldata.mod[GENE].obs[value]
         return col.copy(), is_categorical(col)
 
-    # source == "var"
     assert mod_name is not None
     ad = ldata.mod[mod_name]
     idx = ad.var_names.get_loc(value)
@@ -292,12 +273,8 @@ def _extract_values(
         col = np.asarray(mat[:, idx].todense()).ravel()
     else:
         col = np.asarray(mat[:, idx]).ravel()
-    return col.astype(float), False  # var data is always numeric
-
-
-# ---------------------------------------------------------------------------
-# squidpy delegation
-# ---------------------------------------------------------------------------
+    # var data is always numeric.
+    return col.astype(float), False
 
 
 def _should_delegate(sdata: Any, use_squidpy: Optional[bool]) -> bool:
@@ -355,9 +332,6 @@ def _delegate_to_squidpy(
         assert mod_name is not None
         adata = ldata.mod[mod_name]
 
-    # squidpy ≥1.4 accepts both `sdata` and per-AnnData calls. We pass
-    # the AnnData explicitly so the user controls modality routing; the
-    # sdata argument supplies the image / shapes via library_id.
     resolved_cmap = resolve_cmap(cmap) if cmap is not None or _looks_continuous(adata, value, source) else None
 
     sq_kw: dict = {k: v for k, v in squidpy_kwargs.items() if v is not None}
@@ -390,11 +364,6 @@ def _looks_continuous(adata, value: str, source: str) -> bool:
     return not is_categorical(col)
 
 
-# ---------------------------------------------------------------------------
-# Matplotlib drawing
-# ---------------------------------------------------------------------------
-
-
 def _draw_continuous(
     *,
     ax: Axes,
@@ -416,7 +385,7 @@ def _draw_continuous(
     nan_mask = ~np.isfinite(values)
     finite = ~nan_mask
 
-    # Draw NaN cells first as a faint background
+    # Draw NaN cells first so they sit behind colored points.
     if nan_mask.any():
         ax.scatter(
             coords[nan_mask, 0], coords[nan_mask, 1],
@@ -536,8 +505,9 @@ def _make_continuous_norm(
 
     lo = float(np.min(values)) if vmin is None else float(vmin)
     hi = float(np.max(values)) if vmax is None else float(vmax)
+    # avoid degenerate norm
     if lo == hi:
-        hi = lo + 1e-12  # avoid degenerate norm
+        hi = lo + 1e-12
     if vcenter is not None:
         center = float(vcenter)
         if center <= lo:

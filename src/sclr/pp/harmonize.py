@@ -1,9 +1,9 @@
 """Cell-barcode harmonization across modalities / platforms.
 
-Closes DESIGN §6.7: short-read ``AAACCC-1`` vs long-read ``AAACCC`` (or
-other systematic suffix mismatches) are surfaced via an explicit call to
-this function, never auto-fixed inside :class:`LongData.__init__` (too
-magical, too lossy).
+Short-read ``AAACCC-1`` vs long-read ``AAACCC`` (or other systematic
+suffix mismatches) are surfaced via an explicit call to this function,
+never auto-fixed inside :class:`LongData.__init__` (too magical,
+too lossy).
 """
 
 from __future__ import annotations
@@ -84,8 +84,6 @@ def harmonize_barcodes(
             ad.obs_names = pd.Index(names)
         ldata.update()
 
-    # Re-validate alignment — set equality across all modalities; if user
-    # only harmonized a subset, that's their problem to surface.
     gene_set = set(ldata.gene.obs_names)
     for name, ad in ldata.mod.items():
         if set(ad.obs_names) != gene_set:

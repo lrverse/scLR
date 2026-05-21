@@ -9,17 +9,6 @@ The switch ``results`` table is per-gene (one row per gene that passed
 ``min_delta_pi``) with the ``dominant_tx_id`` — the transcript whose
 ``|Δπ|`` was largest. We use that to optionally highlight the
 "switching" transcript with a trace overlay and a legend marker.
-
-Design notes
-------------
-- ``along`` defaults to ``params["along"]`` from ``tl.switch`` so the
-  caller doesn't have to repeat themselves.
-- ``bins`` defaults to ``params["n_bins"]`` for the same reason.
-- Ordering strategies are documented enums with one extensible escape
-  hatch (``"explicit"`` + user-supplied ``transcripts=``).
-- Drawing style auto-detects from the ``along`` dtype but is
-  user-overridable: ``"area"`` for smooth continuous trajectories,
-  ``"bar"`` for discrete categories.
 """
 
 from __future__ import annotations
@@ -273,20 +262,8 @@ def switch_plot(
     return _finalize_ax(ax, show=show, save=save)
 
 
-# ---------------------------------------------------------------------------
-# Fetching + parameter resolution
-# ---------------------------------------------------------------------------
-
-
 def _fetch_switch_payload(ldata: LongData, key: str) -> tuple[dict, pd.DataFrame]:
-    """Return ``(params, results_df)`` or an empty result table if absent.
-
-    We deliberately don't require switch results to exist — users may
-    want to plot a gene that didn't pass ``min_delta_pi`` (and therefore
-    isn't in the results table). In that case the caller must still
-    supply ``along=``; only the significance/dominant annotations are
-    absent.
-    """
+    """Return ``(params, results_df)`` or an empty result table if absent."""
     payload = ldata.gene.uns.get(key)
     if payload is None:
         return {}, pd.DataFrame(
@@ -347,11 +324,6 @@ def _resolve_tx_list(
     return [t for t in catalog_tx if t in tx_ad.var_names]
 
 
-# ---------------------------------------------------------------------------
-# Binning + matrix building
-# ---------------------------------------------------------------------------
-
-
 def _bin_along(
     values: pd.Series,
     *,
@@ -375,7 +347,6 @@ def _bin_along(
         centers = np.arange(len(levels), dtype=float)
         return idx, centers, [str(lv) for lv in levels], True
 
-    # Numeric
     arr = values.to_numpy(dtype=float)
     idx, centers = bin_continuous(arr, n_bins=bins, strategy=bin_strategy)
     labels = [f"{c:.3g}" for c in centers]
@@ -402,7 +373,7 @@ def _per_bin_means(
     tx_idx = np.array(
         [tx_ad.var_names.get_loc(t) for t in tx_list], dtype=int,
     )
-    sub = L_dense[:, tx_idx]  # (n_cells, n_tx)
+    sub = L_dense[:, tx_idx]
 
     M = np.full((n_bins, len(tx_list)), np.nan, dtype=np.float64)
     valid = np.zeros(n_bins, dtype=bool)
@@ -415,11 +386,6 @@ def _per_bin_means(
             M[b] = np.nanmean(sub[mask], axis=0)
     M = np.nan_to_num(M, nan=0.0)
     return M, valid
-
-
-# ---------------------------------------------------------------------------
-# Ordering
-# ---------------------------------------------------------------------------
 
 
 def _order_transcripts(
@@ -438,7 +404,6 @@ def _order_transcripts(
                 "pl.switch_plot: ordering='explicit' requires a non-None "
                 "transcripts= list."
             )
-        # explicit ordering is the input list, restricted to those present
         order = []
         for t in explicit:
             if t in tx_list:
@@ -467,11 +432,6 @@ def _order_transcripts(
     return order_arr, ordered_tx
 
 
-# ---------------------------------------------------------------------------
-# Drawing
-# ---------------------------------------------------------------------------
-
-
 def _resolve_style(style: str, is_cat: bool) -> Literal["area", "bar"]:
     if style == "auto":
         return "bar" if is_cat else "area"
@@ -496,7 +456,7 @@ def _draw_area(
     if area_kwargs:
         kw.update(area_kwargs)
     colors = [color_map[t] for t in ordered_tx]
-    # stackplot takes per-series rows: (n_series, n_x)
+    # stackplot takes per-series rows: (n_series, n_x).
     ax.stackplot(bin_centers, M_ord.T, colors=colors, **kw)
     ax.set_xlim(bin_centers[0], bin_centers[-1])
 
@@ -577,7 +537,8 @@ def _draw_legend(
     legend_kwargs: Optional[Mapping],
 ) -> None:
     handles = []
-    for tx_id in reversed(ordered_tx):  # top of stack first in legend
+    # Reverse so the top of the stack appears first in the legend.
+    for tx_id in reversed(ordered_tx):
         label = _truncate(tx_id, max_label_len)
         if dominant_tx_id is not None and tx_id == dominant_tx_id:
             label = "★ " + label
@@ -595,19 +556,12 @@ def _draw_legend(
     ax.legend(handles=handles, **kw)
 
 
-# ---------------------------------------------------------------------------
-# Titles + dominant lookup
-# ---------------------------------------------------------------------------
-
-
 def _gene_subframe(results: pd.DataFrame, gene: str) -> Optional[pd.DataFrame]:
     """Return all rows in ``results`` belonging to ``gene``.
 
-    Accepts either a flat ``Index(name='gene_id')`` (legacy single-
-    contrast shape) or a ``MultiIndex(gene_id, group_a, group_b)``
-    (the multi-contrast shape introduced when ``tl.switch`` started
-    supporting ``contrasts='pairwise' / 'one_vs_rest' / list``).
-    Returns ``None`` if the gene is absent.
+    Accepts either a flat ``Index(name='gene_id')`` or a
+    ``MultiIndex(gene_id, group_a, group_b)``. Returns ``None`` if the
+    gene is absent.
     """
     if results.empty:
         return None
@@ -629,8 +583,8 @@ def _maybe_dominant_tx_id(results: pd.DataFrame, gene: str) -> Optional[str]:
     sub = _gene_subframe(results, gene)
     if sub is None or "dominant_tx_id" not in sub.columns:
         return None
-    # Multi-contrast results may have several rows per gene; pick the
-    # most significant by p_adj (or first row when p_adj absent).
+    # Multi-contrast results may have several rows per gene; pick the most
+    # significant by p_adj (or first row when p_adj absent).
     if "p_adj" in sub.columns and sub["p_adj"].notna().any():
         row = sub.sort_values("p_adj").iloc[0]
     else:

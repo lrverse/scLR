@@ -1,26 +1,12 @@
 """Per-cluster BAM coverage tracks.
 
-DESIGN §9.3. Stacks one density panel per cluster above the
-transcript ideogram (:func:`sclr.pl.tracks`), sharing the same x-axis
-via :class:`~sclr.core.coords.GenomicMapper` for intron compression.
+Stacks one density panel per cluster above the transcript ideogram
+(:func:`sclr.pl.tracks`), sharing the same x-axis via
+:class:`~sclr.core.coords.GenomicMapper` for intron compression.
 
-The coverage primitive is BAM-driven:
-
-  1. Open each cluster's BAM (per-cluster file → indexed by cluster
-     label) OR use ``groupby=`` to assign cells from a single BAM to
-     groups via ``ldata.gene.obs[groupby]``.
-  2. For each read passing CB/UMI/MAPQ filters, count it toward the
-     bin (in DISPLAY coordinates) that its 5'-most aligned position
-     falls into. Junction-spanning reads count toward every bin they
-     OVERLAP — this is the trackplot convention; sashimi handles the
-     junctions separately.
-  3. CPM normalize per-cluster by default; ``normalize=None`` to keep
-     raw counts.
-
-Per DESIGN Principle 4 the count is per-UMI majority vote when a UMI
-tag is available; otherwise per-read. (Coverage tracks are visual —
-PCR-duplicate inflation is not as costly here as in per-cell rate
-matrices, but per-UMI is still preferred when possible.)
+Junction-spanning reads count toward every bin they OVERLAP (trackplot
+convention; sashimi handles the junctions separately). Per-UMI dedup is
+applied at the visualization level when a UMI tag is available.
 """
 
 from __future__ import annotations
@@ -138,18 +124,15 @@ def coverage(
             collapse_introns=collapse_introns, pad=pad,
         )
 
-    # Resolve dict-style vs single-path-with-groupby.
     bam_label_to_path, cells_per_label = _resolve_clusters(
         ldata, bam_paths, groupby=groupby,
     )
     labels = list(bam_label_to_path.keys())
 
-    # Gene span in genomic coords.
     gene_row = cat.genes.loc[gene]
     chrom_user = str(gene_row["chrom"])
     g_start, g_end = mapper.genomic_extent
 
-    # Build a single set of display bin edges.
     d_min, d_max = mapper.display_extent
     bin_edges_disp = np.linspace(d_min, d_max, n_bins + 1)
     bin_edges_gen = mapper.to_genomic_array(bin_edges_disp)
@@ -192,7 +175,6 @@ def coverage(
             f"pl.coverage: normalize={normalize!r}; expected 'cpm', 'max', or None."
         )
 
-    # Plot ----------------------------------------------------------------
     n = max(len(labels), 1)
     if fig is None:
         fig, axes = plt.subplots(n, 1, figsize=(8, 0.8 * n + 0.4),
@@ -225,22 +207,13 @@ def coverage(
     return _finalize_fig(fig, show=show, save=save)
 
 
-# ---------------------------------------------------------------------------
-# Internals
-# ---------------------------------------------------------------------------
-
-
 def _resolve_clusters(
     ldata: LongData,
     bam_paths,
     *,
     groupby: Optional[str],
 ) -> tuple[dict[str, Path], dict[str, list[str]]]:
-    """Resolve (bam_paths, groupby) into a uniform per-cluster view.
-
-    Returns ``(label_to_path, label_to_cells_or_None)``. ``cells`` is
-    ``None`` when no cell partition is needed (separate BAM per label).
-    """
+    """Resolve (bam_paths, groupby) into a uniform per-cluster view."""
     if isinstance(bam_paths, dict):
         if groupby is not None:
             raise ValidationError(
@@ -250,9 +223,7 @@ def _resolve_clusters(
             )
         return ({str(k): Path(v) for k, v in bam_paths.items()},
                 {})
-    # Single path with groupby.
     if groupby is None:
-        # Single panel, label = "all".
         return {"all": Path(bam_paths)}, {}
     if groupby not in ldata.gene.obs.columns:
         raise ValidationError(
@@ -276,7 +247,6 @@ def _build_bc_lookup(
 ) -> dict[str, str]:
     """Build a BC lookup constrained to a single cluster's cells (or all)."""
     if cells_or_none is None:
-        # No partition needed — match BAM reads against ALL cells.
         return build_bam_bc_to_cell(
             list(ldata.gene.obs_names), strip_regex=strip_regex
         )
@@ -339,7 +309,6 @@ def _compute_coverage_single_bam(
                     metrics["reads_umi_dup"] += 1
                     continue
                 seen_umis.add(key)
-            # Bin: spread the read's alignment blocks across display bins.
             _accumulate_read_blocks(
                 read=read, mapper=mapper,
                 bin_edges_disp=bin_edges_disp,
@@ -371,7 +340,6 @@ def _accumulate_read_blocks(
         # the same boundary; protect.
         if d1 < d0:
             d0, d1 = d1, d0
-        # Find affected bins.
         lo = int(np.searchsorted(bin_edges_disp, d0, side="right") - 1)
         hi = int(np.searchsorted(bin_edges_disp, d1, side="left"))
         lo = max(lo, 0)

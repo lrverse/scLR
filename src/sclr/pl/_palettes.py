@@ -12,17 +12,7 @@ The single entry point :func:`resolve_palette` accepts any of:
   categories are filled from the named ``default`` so a partial dict is
   always safe.
 
-For continuous coloring, see :func:`resolve_cmap`, which takes a
-``cmap`` spec (``str`` colormap name or :class:`matplotlib.colors.Colormap`)
-and returns a :class:`Colormap`.
-
-Why a dedicated module?
------------------------
-Every plotting function in scLR needs to map categorical labels to
-stable colors. Without a single source of truth, ``composed_stacked_bar``,
-``switch_plot``, and ``spatial`` would each grow their own ad-hoc
-``cmap``/``palette`` logic, drift apart, and surprise users when the
-same cluster label produces different colors across plots.
+For continuous coloring, see :func:`resolve_cmap`.
 """
 
 from __future__ import annotations
@@ -45,12 +35,8 @@ PaletteSpec = Union[str, Sequence[str], Mapping[str, str], None]
 CmapSpec = Union[str, Colormap, None]
 
 
-# ---------------------------------------------------------------------------
-# Curated named palettes
-# ---------------------------------------------------------------------------
-
-# 20-color qualitative palette. Same hues as matplotlib's "tab20" but listed
-# explicitly so the order is stable across matplotlib versions.
+# Same hues as matplotlib's "tab20" but listed explicitly so the order
+# is stable across matplotlib versions.
 DEFAULT_20: tuple[str, ...] = (
     "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
     "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf",
@@ -86,8 +72,7 @@ OMICVERSE_56: tuple[str, ...] = (
 )
 
 # 5-category palette for volcano plots (NS, p_only, effect_only, down, up).
-# Designed to be colorblind-friendly: greys for non-significant, blue/red
-# for biologically meaningful directionality.
+# Colorblind-friendly: greys for non-significant, blue/red for direction.
 VOLCANO_5: tuple[str, ...] = (
     "#bdbdbd",  # NS                — neutral grey
     "#737373",  # p_only            — darker grey (significant by p, small effect)
@@ -105,11 +90,6 @@ NAMED_PALETTES: dict[str, tuple[str, ...]] = {
     "scLR56": OMICVERSE_56,
     "volcano5": VOLCANO_5,
 }
-
-
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 
 def resolve_palette(
@@ -215,11 +195,6 @@ def resolve_cmap(cmap: CmapSpec = None, *, default: str = "viridis") -> Colormap
     )
 
 
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-
 def _resolve_mapping(
     categories: list[str],
     palette: Mapping[str, str],
@@ -256,7 +231,8 @@ def _resolve_string(categories: list[str], palette: str) -> dict[str, str]:
             f"Pass a list of colors or a mapping for full control."
         ) from exc
 
-    # Qualitative (ListedColormap) — use discrete entries.
+    # Qualitative (ListedColormap) — use discrete entries; continuous
+    # falls through to sampled points.
     listed = getattr(cmap, "colors", None)
     if listed is not None:
         return {
@@ -264,7 +240,6 @@ def _resolve_string(categories: list[str], palette: str) -> dict[str, str]:
             for i, c in enumerate(categories)
         }
 
-    # Continuous — sample n distinct points.
     n = len(categories)
     if n == 1:
         samples = np.array([0.5])

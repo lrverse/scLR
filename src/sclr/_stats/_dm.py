@@ -1,26 +1,10 @@
 """Dirichlet-Multinomial likelihoods, Minka fit, LRTs.
 
-The DM model is the workhorse of compositional single-cell long-read
-analyses: it captures cell-to-cell over-dispersion of within-gene
-isoform proportions that a plain Multinomial cannot. Three public
-primitives live here:
-
-- :func:`multinomial_loglik` and :func:`dirichlet_multinomial_loglik`:
-  the multinomial-coefficient-dropped log-likelihoods. The constant
-  cancels in any LRT they participate in, so it is omitted.
-- :func:`fit_dm_minka`: Minka fixed-point fit with **log-likelihood
-  plateau** convergence. This is the only fitter in scLR for the DM —
-  it correctly handles the α→∞ Multinomial boundary, where absolute-α
-  convergence criteria diverge but the log-likelihood does asymptote
-  to ``ll_Multi``.
-- :func:`dm_lrt_overdispersion` and :func:`dm_lrt_pooled_vs_split`: the
-  two LRTs used by ``tl.splicing_variability`` and
-  ``tl.dtu(method='dirichlet_multinomial')`` respectively. They share
-  the fitter so parity between the two public tools is guaranteed.
-
-A tiny convenience, :func:`rho_only`, fits just to extract
-ρ = 1 / (1 + Σα) for ``tl.differential_variability`` where the LRT
-against Multinomial is not needed.
+Multinomial-coefficient terms cancel in every LRT here and are dropped
+from both log-likelihoods. The Minka fitter uses a log-likelihood
+plateau convergence criterion so the α→∞ Multinomial boundary
+(where absolute-α never settles but the likelihood does asymptote)
+is handled correctly.
 """
 
 from __future__ import annotations

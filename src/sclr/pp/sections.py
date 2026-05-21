@@ -1,15 +1,13 @@
 """Multi-section spatial operations.
 
-DESIGN §6.5:
-  - :func:`mirror_obsm` — replicate one modality's obsm[key] across
-    all modalities. (Also exposed as :meth:`LongData.mirror_obsm`.)
-  - :func:`concat_sections` — outer/inner concat of multiple LongData
-    objects with a section batch_key + optional coord offset along an
-    axis so panels don't overlap visually.
-  - :func:`align_sections` — cross-section coord registration. Methods:
-    ``image`` (uses scalefactors), ``min_distance`` (centroid centering),
-    ``paste`` (delegated to ext.paste_align — raises NotImplementedError
-    until that wrapper lands).
+- :func:`mirror_obsm` — replicate one modality's obsm[key] across all
+  modalities. (Also exposed as :meth:`LongData.mirror_obsm`.)
+- :func:`concat_sections` — outer/inner concat of multiple LongData
+  objects with a section batch_key + optional coord offset so panels
+  don't overlap visually.
+- :func:`align_sections` — cross-section coord registration. Methods:
+  ``image`` (uses scalefactors), ``min_distance`` (centroid centering),
+  ``paste`` (delegated to ext.paste_align).
 """
 
 from __future__ import annotations
@@ -105,7 +103,6 @@ def concat_sections(
         raise ValidationError("concat_sections: no sections provided.")
     labels = list(sections_map.keys())
 
-    # Validate modality alignment up-front.
     ref_mods = set(sections_map[labels[0]].mod.keys())
     for lab, sec in sections_map.items():
         if set(sec.mod.keys()) != ref_mods:
@@ -118,7 +115,8 @@ def concat_sections(
                 f"extra: {sorted(extra)!r}. Sections must share modalities."
             )
 
-    # Apply coord offsets BEFORE concat (cheaper than after).
+    # Apply coord offsets BEFORE concat — cheaper than walking the
+    # concatenated obsm afterward.
     if reset_coords:
         sections_map = _apply_coord_offsets(
             sections_map,
@@ -127,8 +125,6 @@ def concat_sections(
             spatial_key=spatial_key,
         )
 
-    # Per-modality concat. We use anndata.concat with the standard
-    # outer/inner join semantics; obs_names disambiguated by label suffix.
     out_mods: dict[str, AnnData] = {}
     for mod_name in ref_mods:
         adatas = []
@@ -142,16 +138,17 @@ def concat_sections(
         import anndata as adlib
 
         merged = adlib.concat(
-            adatas, axis=0, join=join, label=None,  # we already wrote batch_key manually
+            # batch_key was written into each ad.obs manually above,
+            # so pass label=None to anndata.concat.
+            adatas, axis=0, join=join, label=None,
             keys=None, merge="unique", fill_value=0,
         )
         out_mods[mod_name] = merged
 
-    # All modalities must agree on obs_names — anndata.concat gives the
-    # same row order for each, so we just assemble.
+    # anndata.concat yields the same row order per modality, so the
+    # cells line up directly under LongData's alignment contract.
     new_ld = LongData(out_mods)
 
-    # Preserve uns from the first section + a section-roster.
     first = sections_map[labels[0]]
     for k, v in first.uns.items():
         new_ld.uns[k] = v
@@ -205,7 +202,6 @@ def _apply_coord_offsets(
             out[lab] = new_ld
             continue
         coords = np.asarray(coords, dtype=np.float64).copy()
-        # Shift so the minimum on the axis becomes `cursor`.
         ax_min = float(coords[:, axis_idx].min())
         ax_max = float(coords[:, axis_idx].max())
         extent = ax_max - ax_min
@@ -248,10 +244,9 @@ def align_sections(
         ``uns["spatial"]``; raises if not.
 
     ``"paste"``
-        Delegate to PASTE (Zeira et al. Nat Methods 2022) — a true
-        pairwise probabilistic alignment with optional rotation /
-        non-rigid warping. Stub until ``ext.paste_align`` ships;
-        currently raises :class:`NotImplementedError` with a hint.
+        Delegate to PASTE (Zeira et al. Nat Methods 2022) — pairwise
+        probabilistic alignment with optional rotation / non-rigid
+        warping. Currently raises :class:`NotImplementedError`.
 
     Parameters
     ----------

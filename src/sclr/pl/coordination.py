@@ -38,10 +38,8 @@ def _spring_layout(
 ) -> dict[str, tuple[float, float]]:
     """Fruchterman-Reingold layout in pure numpy.
 
-    A tiny implementation — networkx would do this in one line, but
-    networkx is not a hard dependency. The behaviour mirrors a default
-    ``nx.spring_layout(seed=0)`` qualitatively (forces are not
-    normalized identically but the layout is visually reasonable).
+    networkx is not a hard dependency, so this mirrors a default
+    ``nx.spring_layout(seed=0)`` qualitatively.
     """
     if not nodes:
         return {}
@@ -116,7 +114,7 @@ def coordinated_splicing_network(
     if ax is None:
         _, ax = plt.subplots(figsize=figsize)
 
-    # Edges first so nodes sit on top
+    # Edges first so nodes sit on top.
     for _, e in edges.iterrows():
         x = (pos[e["feature1"]][0], pos[e["feature2"]][0])
         y = (pos[e["feature1"]][1], pos[e["feature2"]][1])
@@ -126,7 +124,6 @@ def coordinated_splicing_network(
             linewidth=0.3 + 0.5 * float(e["weight"]),
         )
 
-    # Nodes — colour by module, size by degree
     if not modules.empty:
         mod_map = dict(zip(modules["feature_id"], modules["module"]))
     else:
@@ -144,7 +141,6 @@ def coordinated_splicing_network(
             color=color, edgecolor="black", linewidth=0.3, zorder=3,
         )
 
-    # Label top hubs
     if label_top_hubs > 0:
         top_hubs = deg.sort_values(ascending=False).head(label_top_hubs).index
         for g in top_hubs:

@@ -1,37 +1,31 @@
 """Merge a detection-derived isoform catalog with a quantification-only refit.
 
-DESIGN §6.4. The canonical long-read SC workflow has two complementary
+The canonical long-read SC workflow combines two complementary
 quantifier flavors:
 
-  - **Detection-aware** (IsoQuant, FLAMES, sicelore) — identifies which
-    isoforms are PRESENT in the library, including novel ones, and
-    assigns each read to a single isoform. Output is honest about
-    novel-isoform existence but is *not* the most accurate per-isoform
-    count because each read can only belong to one isoform (no
-    fractional / EM assignment).
-
+  - **Detection-aware** (IsoQuant, FLAMES, sicelore) — finds which
+    isoforms (including novel ones) are present and assigns each read
+    to one isoform. Honest about novel-isoform existence but not the
+    most accurate per-isoform count (no fractional / EM assignment).
   - **Quantification-only refit** (oarfish, lr_kallisto, salmon-LR) —
-    given a FIXED transcript set, refits per-isoform abundances with
-    EM / VBEM and produces inferential replicates for variance. Lossy
-    when novel transcripts exist but more accurate per-isoform.
+    given a fixed transcript set, refits per-isoform abundances with
+    EM / VBEM and produces inferential replicates. Lossy when novel
+    transcripts exist but more accurate per-isoform.
 
-LRGASP [31] and Su et al. [43] benchmarks both use the two-step
-combination: detection catalog + EM refit on its transcripts.
-:func:`refit_quantification` merges them.
+LRGASP and Su et al. benchmarks both use this two-step combination
+(detection catalog + EM refit on its transcripts).
 
 Modes
 -----
 ``"replace"``
     Overwrite ``ldata.tx.X`` with the refit matrix (after aligning
     rows / columns). The previous counts are preserved in
-    ``ldata.tx.layers["counts_detection"]`` so the detection-aware
-    numbers are recoverable.
-
+    ``ldata.tx.layers["counts_detection"]``.
 ``"weighted_avg"``
-    Per-cell, per-transcript weighted average of detection counts and
-    refit counts, weighted by the inverse of the refit's inferential
-    variance when available, else by an equal 50/50 mix.
-    ``layers["counts_detection"]`` + ``layers["em_counts"]`` both
+    Per-(cell, tx) weighted average of detection counts and refit
+    counts, weighted by the inverse of the refit's inferential
+    variance when available, else by an equal 50/50 mix. Both
+    ``layers["counts_detection"]`` and ``layers["em_counts"]`` are
     preserved.
 
 After either mode, ``ldata.tx.layers["em_counts"]`` carries the
@@ -102,9 +96,8 @@ def refit_quantification(
         (default), unknown transcripts raise so the caller decides.
     layer_em, layer_detection
         Layer names to write the refit and the prior counts into.
-        Defaults match DESIGN §4.2 (``"em_counts"`` is the contract
-        column for refit output; ``"counts_detection"`` is our
-        chosen name for the preserved detection-aware counts).
+        Defaults: ``"em_counts"`` for refit output, ``"counts_detection"``
+        for the preserved detection-aware counts.
     copy
         Standard semantics.
 
@@ -127,7 +120,6 @@ def refit_quantification(
     tx_ad = ldata.tx
     quant_X, quant_cells, quant_tx = _coerce_quant(quant)
 
-    # Align cells.
     overlap_cells = [c for c in tx_ad.obs_names if c in set(quant_cells)]
     if not overlap_cells:
         raise ValidationError(
@@ -146,7 +138,6 @@ def refit_quantification(
         [cell_idx_in_quant[c] for c in tx_ad.obs_names], dtype=np.int64
     )
 
-    # Align transcripts.
     catalog_tx = set(tx_ad.var_names)
     unknown = [t for t in quant_tx if t not in catalog_tx]
     if unknown:
@@ -180,27 +171,24 @@ def refit_quantification(
     refit_dense[:, target_col] = qmat[row_perm][:, quant_keep_col]
     refit_sparse = sp.csr_matrix(refit_dense.astype(np.float32))
 
-    # Preserve the detection-aware counts before any overwrite.
+    # Snapshot detection-aware counts before any overwrite.
     detection_X = tx_ad.X
     detection_layer = (
         detection_X.copy() if sp.issparse(detection_X)
         else np.asarray(detection_X).copy()
     )
 
-    # Place layers — refit is always preserved at em_counts.
     tx_ad.layers[layer_em] = refit_sparse
     tx_ad.layers[layer_detection] = detection_layer
 
     if mode == "replace":
         tx_ad.X = refit_sparse
     else:
-        # weighted_avg
         merged_dense = _weighted_average(
             detection=detection_layer, refit=refit_dense, infreps=infreps,
         )
         tx_ad.X = sp.csr_matrix(merged_dense.astype(np.float32))
 
-    # Stash the refit metadata so downstream code can see what happened.
     tx_ad.uns["refit_quantification"] = {
         "mode": mode,
         "n_overlap_cells": int(len(overlap_cells)),
@@ -209,12 +197,10 @@ def refit_quantification(
         "layer_detection": layer_detection,
     }
 
-    # Persist inferential replicates onto the transcript modality.
-    # DESIGN §4.2 wants them under varm["infreps"]. The actual shape
-    # produced upstream is (n_reps, n_cells, n_tx). varm holds per-var
-    # vectors, so we store the PER-TX variance (averaged across cells)
-    # rather than the raw 3-D bootstrap.  Callers who need the full
-    # bootstrap can keep it in `uns["infreps_3d"]`.
+    # Upstream pipelines emit (n_reps, n_cells, n_tx). varm only takes
+    # per-var vectors, so we store the per-tx variance (averaged across
+    # cells) in varm["infreps"]; full 3-D bootstrap goes to
+    # uns["infreps_3d"] for callers that need it.
     if infreps is not None:
         infreps_arr = (
             infreps.toarray() if sp.issparse(infreps) else np.asarray(infreps)
@@ -223,7 +209,7 @@ def refit_quantification(
             per_tx_var = infreps_arr.var(axis=0).mean(axis=0)
             tx_ad.uns["infreps_3d"] = infreps_arr.astype(np.float32)
         elif infreps_arr.ndim == 2:
-            # Already per-(cell, tx) variance — average across cells.
+            # 2-D input is already per-(cell, tx) variance.
             per_tx_var = infreps_arr.mean(axis=0)
         else:
             per_tx_var = None
@@ -301,11 +287,10 @@ def _weighted_average(
         )
     eps = 1e-9
     w_refit = 1.0 / (var + eps)
-    # Detection weight = scaled to refit's median so cells with truly
-    # huge variance fall back to detection rather than a noisy refit.
+    # Detection weight = median(refit weight) so cells with truly huge
+    # refit variance fall back to detection rather than a noisy refit.
     med = float(np.median(w_refit[np.isfinite(w_refit)]))
     w_det = np.full_like(w_refit, fill_value=med, dtype=np.float64)
     w_sum = w_refit + w_det
-    # Guard against any zeros.
     w_sum[w_sum == 0] = 1.0
     return (w_det * det + w_refit * refit) / w_sum
