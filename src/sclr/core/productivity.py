@@ -1,39 +1,56 @@
 """FLAIR-style productivity classification.
 
-DESIGN §4.2 + §5. For each transcript, label its productive status:
+Faithful Python port of FLAIR's ``checkPTC`` algorithm
+(``github.com/BrooksLabUCSC/flair`` ``src/flair/predictProductivity.py``).
+Per-transcript labels:
 
-  PRO  — productive: has a CDS, stop codon is NOT in the NMD-target
-         window (>``ptc_window_nt`` bp upstream of the last
-         exon-exon junction).
-  PTC  — premature termination codon: CDS present, stop codon
-         further than ``ptc_window_nt`` bp upstream of the last EJ
-         → NMD-targeted.
-  NST  — no start codon: ambiguous without reference FASTA; can be
-         emitted only when ``fasta=`` is supplied AND the
-         transcript's reading frame fails to start with ATG.
-  NGO  — no go: no CDS rows in the catalog (e.g. lincRNA / pseudogene).
+  PRO  — productive: stop codon is in the last exon, OR in the
+         second-to-last exon with the stop ≤ ``ptc_window_nt`` nt
+         upstream of the next junction.
+  PTC  — premature termination codon (NMD-targeted): stop codon is
+         in the second-to-last exon and > ``ptc_window_nt`` nt
+         upstream of the next junction, OR the stop is in any
+         earlier exon (third-to-last or further upstream).
+  NST  — no start codon: emitted only when ``fasta=`` is supplied
+         AND the transcript's spliced sequence at the annotated
+         CDS start position does not begin with ATG.
+  NGO  — no go: no CDS rows for this transcript in the catalog
+         (e.g. lincRNA / pseudogene).
 
-Implementation
---------------
-The strict FLAIR algorithm needs a FASTA to do real ORF detection.
-scLR offers two modes:
+The exon-walk rule above matches FLAIR's `checkPTC` exactly,
+including the "always-PTC for 3rd-to-last-or-earlier" cutoff that
+falls out of the loop's ``num < len(exonSizes) - 2`` short-circuit.
+The simpler "distance from stop to last junction > window" heuristic
+that earlier scLR releases shipped was a near-approximation that
+diverged on transcripts with small downstream exons; this module
+no longer uses that shortcut.
 
-1. **catalog-only** (no FASTA) — uses the GTF's CDS records to
-   compute the stop-codon position on mRNA coordinates. Emits
-   only ``{PRO, PTC, NGO}`` (never ``NST``). This is the realistic
-   default when scLR is downstream of a pipeline whose GTF
-   already encodes CDS annotations (Ensembl/GENCODE, FLAMES with
-   ``add_orf=TRUE``).
+Stop-codon offset
+-----------------
+GTF CDS records by convention end at the LAST CODING BASE — they
+do not include the 3 nt of the stop codon. FLAIR's `orfEndPos`,
+in contrast, is the mRNA position immediately AFTER the stop. To
+reproduce FLAIR's semantics from GTF-derived CDS records, we
+shift the CDS end by 3 nt in the 3' direction before converting
+to mRNA coordinates.
 
-2. **fasta-augmented** — pass ``fasta=<path>`` to upgrade to true
-   ORF detection. We use ``pysam.FastaFile`` (lazy import; same
-   ``sclr[bam]`` extra). When the canonical first ATG is missing
-   from the spliced transcript sequence, classify ``NST``.
+Modes
+-----
+
+1. **catalog-only** (no FASTA) — uses GTF CDS records. Emits
+   ``{PRO, PTC, NGO}`` (never ``NST``).
+2. **fasta-augmented** — ``fasta=<path>`` upgrades to ATG-checked
+   classification: emits ``NST`` when the annotated CDS start is
+   not an ATG on the spliced mRNA sequence.
+
+NMD-exception lists and fusion-aware overrides (FLAIR's
+``nmdexcep`` and the ``allExons[-2][3] != allExons[-1][3]`` branch)
+are deliberately out of scope here.
 
 Why ``ptc_window_nt = 55``?
     NMD's "50 nt boundary rule": stop codons more than ~50 nt
-    upstream of the final exon-exon junction trigger NMD via the
-    EJC pathway. FLAIR uses 55; we follow.
+    upstream of the next downstream EJ trigger NMD via the EJC
+    pathway. FLAIR uses 55; we follow.
 """
 
 from __future__ import annotations
@@ -189,54 +206,45 @@ def _classify_one(
     chrom: str,
     ptc_window_nt: int,
 ) -> str:
-    """Classify a single transcript. See module docstring for semantics."""
+    """Classify a single transcript via FLAIR's exon-walk PTC rule."""
     if cds is None or cds.empty:
         return "NGO"
 
-    # Compute the stop-codon position in mRNA (exon-spliced) coordinates.
-    # GTF CDS feature ends at the last coding base (it does NOT include
-    # the stop codon's 3 nt). FLAIR's behavior: treat the CDS end as the
-    # stop codon. The +3 nt offset doesn't change PTC classification at
-    # the 55-nt window.
-    stop_pos_mrna = _stop_codon_mrna_position(
-        strand=strand, exons=exons, cds=cds
-    )
-    if stop_pos_mrna is None:
-        # CDS is annotated but doesn't overlap any exon — corrupt GTF.
-        # Tag as NGO rather than crash; the catalog is honest about it.
-        return "NGO"
-
-    # Find the position of the LAST exon-exon junction on the mRNA. With
-    # a single exon, there is no EJ → automatic PRO (NMD requires an EJ
-    # downstream of the stop).
+    # Single-exon transcripts: FLAIR's checkPTC short-circuits to PRO
+    # on the very first iteration (``num == n - 1``). Mirror that here
+    # without computing positions, which would otherwise have to deal
+    # with the no-3'-UTR edge case where the stop crosses the
+    # transcript boundary.
     if len(exons) == 1:
         label = "PRO"
     else:
-        last_ej_mrna = _last_ej_mrna_position(strand=strand, exons=exons)
-        # PTC rule: stop codon is > ptc_window_nt nucleotides UPSTREAM of
-        # the last EJ. On mRNA coordinates, "upstream" means smaller index
-        # (5' end is mRNA position 0).
-        if (last_ej_mrna - stop_pos_mrna) > ptc_window_nt:
-            label = "PTC"
-        else:
-            label = "PRO"
+        # ``orf_end_mrna``: mRNA position immediately AFTER the stop
+        # codon. GTF CDS records exclude the stop codon's 3 nt, so we
+        # shift the 3'-most CDS base by +3 in mRNA orientation. This
+        # reproduces FLAIR's ``orfEndPos = len(fiveUTR) + i + 3``.
+        orf_end_mrna = _orf_end_mrna_position(
+            strand=strand, exons=exons, cds=cds,
+        )
+        if orf_end_mrna is None:
+            return "NGO"
+        exon_sizes = _mrna_exon_sizes(strand=strand, exons=exons)
+        label = _flair_ptc_rule(
+            orf_end_pos=orf_end_mrna, exon_sizes=exon_sizes,
+            ptc_window_nt=ptc_window_nt,
+        )
 
-    # FASTA-augmented NST detection.
     if fasta is not None:
         try:
             mrna_seq = _splice_mrna_sequence(
-                fasta=fasta, chrom=chrom, strand=strand, exons=exons
+                fasta=fasta, chrom=chrom, strand=strand, exons=exons,
             )
         except (KeyError, ValueError):
-            # Chrom not in FASTA / coords past EOF → can't resolve NST.
-            # Keep the catalog-only label.
             return label
         cds_start_mrna = _cds_start_mrna_position(
-            strand=strand, exons=exons, cds=cds
+            strand=strand, exons=exons, cds=cds,
         )
         if cds_start_mrna is None:
             return label
-        # Read 3 nt at the CDS-start position on mRNA.
         if cds_start_mrna + 3 > len(mrna_seq):
             return "NST"
         codon = mrna_seq[cds_start_mrna : cds_start_mrna + 3].upper()
@@ -245,29 +253,85 @@ def _classify_one(
     return label
 
 
-def _stop_codon_mrna_position(
+def _flair_ptc_rule(
+    *, orf_end_pos: int, exon_sizes: list[int], ptc_window_nt: int,
+) -> str:
+    """FLAIR's `checkPTC` exon-walk decision (faithful port).
+
+    ``orf_end_pos`` is the mRNA position immediately after the stop
+    codon (matches FLAIR's ``orfEndPos``). ``exon_sizes`` is the
+    list of exon lengths in mRNA order (5' → 3'). Returns
+    ``"PRO"`` or ``"PTC"``.
+    """
+    if len(exon_sizes) == 0:
+        return "PRO"
+    n = len(exon_sizes)
+    cumulative = 0
+    for num, e_size in enumerate(exon_sizes):
+        cumulative += int(e_size)
+        # Stop codon in the final exon → never PTC (no downstream EJC).
+        if num == n - 1:
+            return "PRO"
+        if orf_end_pos < cumulative:
+            dist_to_junc = cumulative - orf_end_pos
+            # FLAIR: PTC iff dist_to_junc > window OR there are ≥ 2 exons
+            # downstream of this one (num < n - 2 means num ≤ n-3, i.e.
+            # this is 3rd-to-last or earlier).
+            if dist_to_junc > ptc_window_nt or num < n - 2:
+                return "PTC"
+            return "PRO"
+    # Loop exited without finding the exon containing the stop — the
+    # stop codon sits past the transcript end. Treat as PRO (the same
+    # outer dispatch path that handles single-exon transcripts).
+    return "PRO"
+
+
+def _orf_end_mrna_position(
     *,
     strand: str,
     exons: pd.DataFrame,
     cds: pd.DataFrame,
 ) -> int | None:
-    """Compute the 3'-most CDS position in mRNA (spliced) coordinates.
+    """mRNA position immediately AFTER the stop codon.
 
-    On + strand: the 3'-most CDS end = the rightmost genomic ``end``.
-    On - strand: the 3'-most CDS end = the leftmost genomic ``start``.
-
-    Returns ``None`` if the CDS position cannot be located in any exon
-    (corrupt annotation).
+    The +3 stop-codon shift must happen in mRNA space, NOT genomic
+    space — when the stop codon crosses an exon-exon junction (CDS
+    ends at an internal exon's last base) the shift in genomic
+    coordinates lands in the intron and would map to ``None``. By
+    locating the last coding base on mRNA first and then adding 4
+    (1 past the last coding base + 3 for the stop codon length), we
+    get the correct mRNA position regardless of whether the stop is
+    same-exon or crosses a junction.
     """
     if strand == "+":
-        stop_genomic = int(cds["end"].max())
+        last_coding_genomic = int(cds["end"].max())
     elif strand == "-":
-        stop_genomic = int(cds["start"].min())
+        last_coding_genomic = int(cds["start"].min())
     else:
         raise ValidationError(
-            f"_stop_codon_mrna_position: strand={strand!r}; expected '+' or '-'."
+            f"_orf_end_mrna_position: strand={strand!r}; expected '+' or '-'."
         )
-    return _genomic_to_mrna(strand=strand, exons=exons, genomic_pos=stop_genomic)
+    last_coding_mrna = _genomic_to_mrna(
+        strand=strand, exons=exons, genomic_pos=last_coding_genomic,
+    )
+    if last_coding_mrna is None:
+        return None
+    return last_coding_mrna + 4
+
+
+def _mrna_exon_sizes(*, strand: str, exons: pd.DataFrame) -> list[int]:
+    """Exon sizes in mRNA order (5' → 3'). On - strand the genomic
+    order is reversed."""
+    starts = exons["start"].astype(int).to_numpy()
+    ends = exons["end"].astype(int).to_numpy()
+    sizes = (ends - starts + 1).astype(int)
+    if strand == "+":
+        return sizes.tolist()
+    if strand == "-":
+        return sizes[::-1].tolist()
+    raise ValidationError(
+        f"_mrna_exon_sizes: strand={strand!r}; expected '+' or '-'."
+    )
 
 
 def _cds_start_mrna_position(
@@ -286,32 +350,6 @@ def _cds_start_mrna_position(
             f"_cds_start_mrna_position: strand={strand!r}; expected '+' or '-'."
         )
     return _genomic_to_mrna(strand=strand, exons=exons, genomic_pos=start_genomic)
-
-
-def _last_ej_mrna_position(*, strand: str, exons: pd.DataFrame) -> int:
-    """Position (in mRNA coordinates) of the last exon-exon junction.
-
-    On + strand mRNA, this is the cumulative length of exons #1 ..
-    #(n-1). On - strand mRNA, the mRNA's 5' end is the rightmost genomic
-    exon, so the last EJ is the cumulative length of exons #n .. #2
-    (reversed) up to and including #2.
-    """
-    starts = exons["start"].astype(int).to_numpy()
-    ends = exons["end"].astype(int).to_numpy()
-    lengths = (ends - starts + 1)
-    if strand == "+":
-        # On + strand mRNA, the last EJ is after exon n-1 → sum of all
-        # lengths except the LAST exon.
-        return int(lengths[:-1].sum())
-    elif strand == "-":
-        # On - strand mRNA, exons are in reverse genomic order. The last
-        # EJ in mRNA order is after the FIRST genomic exon (i.e. between
-        # the leftmost two exons).
-        return int(lengths[:0:-1].sum())  # = sum of lengths[n-1:0:-1]
-    else:
-        raise ValidationError(
-            f"_last_ej_mrna_position: strand={strand!r}; expected '+' or '-'."
-        )
 
 
 def _genomic_to_mrna(
