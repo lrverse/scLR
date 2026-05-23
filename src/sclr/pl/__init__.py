@@ -37,6 +37,10 @@ from sclr.pl.dtu import dtu_volcano
 from sclr.pl.embed import umap
 from sclr.pl.gene_body_coverage import gene_body_coverage
 from sclr.pl.intra_read_coupling import intra_read_coupling_heatmap
+from sclr.pl.isoform_diversity import (
+    isoform_diversity_violin,
+    isoform_diversity_volcano,
+)
 from sclr.pl.isoform_heatmap_percell import isoform_heatmap_percell
 from sclr.pl.isoform_summary import (
     isoform_dotplot,
@@ -51,6 +55,7 @@ from sclr.pl.rbp import rbp_association_dotplot
 from sclr.pl.read_stack import read_stack
 from sclr.pl.spatial import spatial
 from sclr.pl.spatial_isoform import spatial_isoform, spatial_isoform_pie
+from sclr.pl.splicing_order import splicing_order_arrows
 from sclr.pl.switch import switch_plot
 from sclr.pl.switch_grid import switch_grid
 from sclr.pl.tracks import tracks
@@ -66,6 +71,8 @@ __all__ = [
     "dtu_volcano",
     "gene_body_coverage",
     "intra_read_coupling_heatmap",
+    "isoform_diversity_violin",
+    "isoform_diversity_volcano",
     "isoform_dotplot",
     "isoform_heatmap",
     "isoform_heatmap_percell",
@@ -81,6 +88,7 @@ __all__ = [
     "spatial",
     "spatial_isoform",
     "spatial_isoform_pie",
+    "splicing_order_arrows",
     "splicing_variability_landscape",
     "switch_grid",
     "switch_plot",

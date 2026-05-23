@@ -314,6 +314,15 @@ UNS_TOOL_KEYS: Final[tuple[str, ...]] = (
     # 5'/3'-end usage; addon §2.7 payload written to mod[tss/tes].uns.
     "alt_tss",
     "alt_tes",
+    # bam.splicing_order — co-transcriptional splicing order between
+    # intron pairs of the same gene. Lives at ldata.uns[key].
+    "splicing_order",
+    # bam.assign_reads_to_transcripts — per-read transcript identity
+    # table (long-form). Lives at ldata.uns[key] when write=True.
+    "read_tx_assignment",
+    # tl.isoform_diversity — per-cell Shannon entropy of isoform
+    # usage. Lives at ldata.gene.uns[key].
+    "isoform_diversity",
 )
 
 UNS_KEYS: Final[tuple[str, ...]] = UNS_META_KEYS + UNS_TOOL_KEYS

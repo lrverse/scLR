@@ -25,6 +25,7 @@ from sclr.tl.dtu import dtu
 from sclr.tl.dtu_vs_dge import classify_dtu_vs_dge
 from sclr.tl.embed import joint_embedding
 from sclr.tl.intron_retention import intron_retention
+from sclr.tl.isoform_diversity import isoform_diversity
 from sclr.tl.markers import markers
 from sclr.tl.rbp_association import rbp_association
 from sclr.tl.region import celltype_isoform_matrix, region_isoform_marker
@@ -47,6 +48,7 @@ __all__ = [
     "dsplice",
     "dtu",
     "intron_retention",
+    "isoform_diversity",
     "joint_embedding",
     "markers",
     "rbp_association",

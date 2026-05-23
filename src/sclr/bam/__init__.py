@@ -39,12 +39,15 @@ from sclr.bam.editing import recover_editing_from_bam
 from sclr.bam.intra_read_coupling import intra_read_coupling
 from sclr.bam.junction import derive_junction_matrix
 from sclr.bam.pileup import SitePileup, pileup
+from sclr.bam.read_assignment import assign_reads_to_transcripts
+from sclr.bam.splicing_order import splicing_order
 from sclr.bam.tss_tes import recover_tss_tes_from_bam
 
 __all__ = [
     "BamHandle",
     "SitePileup",
     "UmiVoteResult",
+    "assign_reads_to_transcripts",
     "build_bam_bc_to_cell",
     "build_chrom_map",
     "collect_umi_evidence",
@@ -56,5 +59,6 @@ __all__ = [
     "recover_apa_from_bam",
     "recover_editing_from_bam",
     "recover_tss_tes_from_bam",
+    "splicing_order",
     "umi_majority_vote",
 ]
