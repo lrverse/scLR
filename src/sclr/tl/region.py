@@ -245,8 +245,10 @@ def region_isoform_marker(
     key_added
         Where the result lands. For ``method="die"``, the
         DIE-results DataFrame is stored at
-        ``ldata.tx.uns[key_added]``. For wilcoxon / binom, the scanpy
-        result is in ``ldata.tx.uns[key_added]`` (scanpy convention).
+        ``ldata.gene.uns[key_added]`` (the gene-feature-axis contract
+        used by :func:`sclr.tl.die`). For wilcoxon / binom, the scanpy
+        result is in ``ldata.mod[modality].uns[key_added]``
+        (scanpy convention).
     copy
         Standard semantics.
     """
