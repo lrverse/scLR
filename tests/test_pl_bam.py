@@ -9,7 +9,6 @@ We check:
     correctly per transcript
   - ``pl.protein_domains`` renders without error on a synthetic
     catalog + domain table
-  - ``pl.gene_report`` assembles all four panels
 """
 
 from __future__ import annotations
@@ -364,41 +363,3 @@ class TestProteinDomains:
             )
 
 
-# ---------------------------------------------------------------------------
-# pl.gene_report composite
-# ---------------------------------------------------------------------------
-
-
-class TestGeneReport:
-    def test_all_four_panels(self, ldata_gene1, bam_two_clusters):
-        # Provide an embedding for the umap panel.
-        ldata_gene1.gene.obsm["X_umap"] = np.random.default_rng(0).normal(size=(3, 2))
-        fig = pl.gene_report(
-            ldata_gene1, "GENE1", "cluster",
-            bam_paths=str(bam_two_clusters),
-            show=False,
-        )
-        assert fig is not None
-        # Four panels.
-        assert len(fig.axes) >= 4
-        plt.close(fig)
-
-    def test_panel_subset(self, ldata_gene1, bam_two_clusters):
-        ldata_gene1.gene.obsm["X_umap"] = np.random.default_rng(0).normal(size=(3, 2))
-        fig = pl.gene_report(
-            ldata_gene1, "GENE1", "cluster",
-            panels=("tracks", "heatmap"),
-            show=False,
-        )
-        # 2 user-visible panels; the heatmap adds a colorbar axis as a 3rd.
-        panel_axes = fig._sclr_gene_report
-        assert set(panel_axes.keys()) == {"tracks", "heatmap"}
-        plt.close(fig)
-
-    def test_unknown_panel_raises(self, ldata_gene1):
-        from sclr._exceptions import ValidationError
-        with pytest.raises(ValidationError, match="unknown panels"):
-            pl.gene_report(
-                ldata_gene1, "GENE1", "cluster",
-                panels=("tracks", "nonsense"), show=False,
-            )

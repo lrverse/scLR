@@ -12,9 +12,9 @@ Verified against scanpy ``normalize_total`` / ``log1p`` and muon's
 - :func:`normalize_proportion` is the one intentional deviation: it
   uses separate ``from_layer`` / ``to_layer`` and defaults to
   ``to_layer="proportion"`` (not ``.X``). Proportions and counts are
-  different semantic objects — ``tl.dtu`` consumes counts and
-  ``pl.composed_*`` consumes proportions, so they must coexist; we
-  refuse to destroy ``.X``.
+  different semantic objects — ``tl.dtu`` consumes counts and the
+  atomic ``pl.isoform_*`` plots consume proportions, so they must
+  coexist; we refuse to destroy ``.X``.
 - All four accept ``Union[AnnData, LongData]``. Plain
   :class:`mudata.MuData` is rejected (no scLR modality contract to
   dispatch on).

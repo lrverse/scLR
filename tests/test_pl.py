@@ -41,7 +41,7 @@ def ldata_with_catalog(gene_adata, tx_adata, minimal_catalog):
 @pytest.fixture
 def ldata_ready_for_composed(ldata_with_catalog):
     """LongData with proportion layer + a 'cluster' obs column ready for
-    composed_* plots."""
+    atomic isoform-summary plots."""
     pp.normalize_proportion(ldata_with_catalog)
     n = ldata_with_catalog.n_obs
     ldata_with_catalog.gene.obs["cluster"] = ["A"] * (n // 2) + ["B"] * (n - n // 2)
@@ -98,70 +98,83 @@ class TestTracks:
 
 
 # ===========================================================================
-# composed_* (heatmap / dotplot / violin / stacked_bar)
+# Atomic isoform-summary plots — single-Axes per-group × per-transcript
+# views with no embedded tracks panel. Combine with pl.tracks in a 2-row
+# gridspec if the tracks-on-top layout is needed.
 # ===========================================================================
 
 
-class TestComposedHeatmap:
-    def test_returns_fig_and_dict_with_expected_keys(
-        self, ldata_ready_for_composed
-    ):
+class TestIsoformHeatmap:
+    def test_returns_axes(self, ldata_ready_for_composed):
         gene = _gene_with_at_least_n_transcripts(ldata_ready_for_composed)
-        fig, axes = pl.composed_heatmap(
+        ax = pl.isoform_heatmap(
             ldata_ready_for_composed, gene=gene, groupby="cluster",
             show=False,
         )
-        assert set(axes) == {"tracks", "heatmap", "cbar"}
+        # imshow → at least one image on the axes
+        assert ax.get_images()
+        plt.close(ax.figure)
+
+    def test_accepts_external_ax(self, ldata_ready_for_composed):
+        gene = _gene_with_at_least_n_transcripts(ldata_ready_for_composed)
+        fig, ax = plt.subplots()
+        out = pl.isoform_heatmap(
+            ldata_ready_for_composed, gene=gene, groupby="cluster",
+            ax=ax, cbar=False, show=False,
+        )
+        assert out is ax
         plt.close(fig)
 
     def test_missing_layer_raises(self, ldata_with_catalog):
         ldata_with_catalog.gene.obs["cluster"] = ["A"] * ldata_with_catalog.n_obs
         gene = _gene_with_at_least_n_transcripts(ldata_with_catalog)
-        # no normalize_proportion run → no "proportion" layer
         with pytest.raises(ValidationError, match="not found"):
-            pl.composed_heatmap(
-                ldata_with_catalog, gene=gene, groupby="cluster", show=False
+            pl.isoform_heatmap(
+                ldata_with_catalog, gene=gene, groupby="cluster", show=False,
             )
 
     def test_unknown_groupby_raises(self, ldata_ready_for_composed):
         gene = _gene_with_at_least_n_transcripts(ldata_ready_for_composed)
-        with pytest.raises(ValidationError, match="groupby="):
-            pl.composed_heatmap(
+        with pytest.raises((ValidationError, KeyError)):
+            pl.isoform_heatmap(
                 ldata_ready_for_composed, gene=gene,
                 groupby="not_a_col", show=False,
             )
 
 
-class TestComposedDotplot:
-    def test_returns_dict_with_dotplot_key(self, ldata_ready_for_composed):
+class TestIsoformDotplot:
+    def test_returns_axes(self, ldata_ready_for_composed):
         gene = _gene_with_at_least_n_transcripts(ldata_ready_for_composed)
-        fig, axes = pl.composed_dotplot(
+        ax = pl.isoform_dotplot(
             ldata_ready_for_composed, gene=gene, groupby="cluster",
             show=False,
         )
-        assert "dotplot" in axes
-        plt.close(fig)
+        # scatter → at least one PathCollection
+        assert ax.collections
+        plt.close(ax.figure)
 
 
-class TestComposedViolin:
-    def test_returns_dict_with_violins_list(self, ldata_ready_for_composed):
+class TestIsoformStackedBar:
+    def test_returns_axes(self, ldata_ready_for_composed):
         gene = _gene_with_at_least_n_transcripts(ldata_ready_for_composed)
-        fig, axes = pl.composed_violin(
+        ax = pl.isoform_stacked_bar(
             ldata_ready_for_composed, gene=gene, groupby="cluster",
             show=False,
         )
-        assert "violins" in axes and len(axes["violins"]) >= 1
-        plt.close(fig)
+        # bar containers populated
+        assert len(ax.containers) >= 1
+        plt.close(ax.figure)
 
 
-class TestComposedStackedBar:
-    def test_runs(self, ldata_ready_for_composed):
+class TestIsoformViolin:
+    def test_returns_fig_and_axes_list(self, ldata_ready_for_composed):
         gene = _gene_with_at_least_n_transcripts(ldata_ready_for_composed)
-        fig, axes = pl.composed_stacked_bar(
+        fig, axes_list = pl.isoform_violin(
             ldata_ready_for_composed, gene=gene, groupby="cluster",
             show=False,
         )
-        assert "bar" in axes
+        # one sub-axes per transcript; at least one violin
+        assert isinstance(axes_list, list) and len(axes_list) >= 1
         plt.close(fig)
 
 

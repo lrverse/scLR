@@ -17,15 +17,16 @@ dependencies (lazy-imported): ``scanpy`` (for :func:`umap`),
 
 Functions follow scanpy-style organization: one ``tl`` result type
 gets one ``pl`` companion (``tl.dtu`` → ``pl.dtu_volcano``,
-``tl.switch`` → ``pl.switch_plot``), keeping the API discoverable.
+``tl.switch`` → ``pl.switch_plot``). The IGV-style multi-track view
+is :func:`browser`; the four atomic isoform-summary plots
+(:func:`isoform_heatmap`, :func:`isoform_dotplot`,
+:func:`isoform_stacked_bar`, :func:`isoform_violin`) cover the
+per-group composition use cases as single-Axes plots — compose them
+with :func:`tracks` via :mod:`matplotlib.gridspec` when a
+tracks-on-top layout is wanted.
 """
 
-from sclr.pl.composed import (
-    composed_dotplot,
-    composed_heatmap,
-    composed_stacked_bar,
-    composed_violin,
-)
+from sclr.pl.browser import browser
 from sclr.pl.coordination import coordinated_splicing_network, module_activity
 from sclr.pl.coverage import coverage
 from sclr.pl.differential import (
@@ -35,9 +36,14 @@ from sclr.pl.differential import (
 from sclr.pl.dtu import dtu_volcano
 from sclr.pl.embed import umap
 from sclr.pl.gene_body_coverage import gene_body_coverage
-from sclr.pl.gene_report import gene_report
 from sclr.pl.intra_read_coupling import intra_read_coupling_heatmap
 from sclr.pl.isoform_heatmap_percell import isoform_heatmap_percell
+from sclr.pl.isoform_summary import (
+    isoform_dotplot,
+    isoform_heatmap,
+    isoform_stacked_bar,
+    isoform_violin,
+)
 from sclr.pl.junction import junction_arc, sashimi
 from sclr.pl.protein_domains import protein_domains
 from sclr.pl.psi import psi_matrix
@@ -51,19 +57,19 @@ from sclr.pl.tracks import tracks
 from sclr.pl.variability import splicing_variability_landscape, variability_heatmap
 
 __all__ = [
-    "composed_dotplot",
-    "composed_heatmap",
-    "composed_stacked_bar",
-    "composed_violin",
+    "browser",
     "coordinated_splicing_network",
     "coverage",
     "differential_coordination_networks",
     "differential_variability_volcano",
     "dtu_volcano",
     "gene_body_coverage",
-    "gene_report",
     "intra_read_coupling_heatmap",
+    "isoform_dotplot",
+    "isoform_heatmap",
     "isoform_heatmap_percell",
+    "isoform_stacked_bar",
+    "isoform_violin",
     "junction_arc",
     "module_activity",
     "protein_domains",
