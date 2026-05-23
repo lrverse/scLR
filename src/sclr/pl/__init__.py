@@ -54,6 +54,7 @@ from sclr.pl.spatial_isoform import spatial_isoform, spatial_isoform_pie
 from sclr.pl.switch import switch_plot
 from sclr.pl.switch_grid import switch_grid
 from sclr.pl.tracks import tracks
+from sclr.pl.tss import tss_arch
 from sclr.pl.variability import splicing_variability_landscape, variability_heatmap
 
 __all__ = [
@@ -84,6 +85,7 @@ __all__ = [
     "switch_grid",
     "switch_plot",
     "tracks",
+    "tss_arch",
     "umap",
     "variability_heatmap",
 ]

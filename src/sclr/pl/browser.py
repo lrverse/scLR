@@ -10,6 +10,8 @@ The available panels are (in default top→bottom order):
                            on one axes (when ``groupby`` or a
                            ``{label: bam_path}`` dict is provided)
   ``"apa_peaks"``       — polyA-site lollipops from ``mod['apa']``
+  ``"tss_peaks"``       — alt-TSS lollipops from ``mod['tss']``
+  ``"tes_peaks"``       — alt-TES lollipops from ``mod['tes']``
   ``"editing_dots"``    — dot track of A-to-I sites from ``mod['editing']``
   ``"m6a_dots"``        — dot track of m6A sites from ``mod['m6a']``
                            (the modality is not yet a part of v0.1; the
@@ -26,6 +28,8 @@ Every requested panel must have its data dependency satisfied:
 * ``"coverage"`` requires ``bam_paths``;
 * ``"sashimi"`` requires ``mod['junction']``;
 * ``"apa_peaks"`` requires ``mod[apa_modality]``;
+* ``"tss_peaks"`` requires ``mod[tss_modality]``;
+* ``"tes_peaks"`` requires ``mod[tes_modality]``;
 * ``"editing_dots"`` requires ``mod[editing_modality]``;
 * ``"m6a_dots"`` requires ``mod[m6a_modality]``;
 * ``"rbp_bed"`` requires ``rbp_bed=`` path argument;
@@ -58,16 +62,16 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.gridspec import GridSpec
 
-from sclr._constants import EDITING, JUNCTION
+from sclr._constants import EDITING, JUNCTION, TES, TSS
 from sclr._exceptions import CatalogError, ValidationError
 from sclr.core.coords import GenomicMapper
 from sclr.core.longdata import LongData
 from sclr.pl._browser_helpers import (
-    draw_apa_peaks_panel,
     draw_arcs_panel,
     draw_bed_panel,
     draw_coverage_panel,
     draw_site_dots_panel,
+    draw_site_peaks_panel,
 )
 from sclr.pl._utils import _finalize_fig, require_catalog
 
@@ -77,13 +81,15 @@ __all__ = ["browser"]
 
 _PanelKey = Literal[
     "sashimi", "coverage", "tracks",
-    "apa_peaks", "editing_dots", "m6a_dots",
+    "apa_peaks", "tss_peaks", "tes_peaks",
+    "editing_dots", "m6a_dots",
     "protein_domains", "rbp_bed",
 ]
 _DEFAULT_PANELS: tuple[_PanelKey, ...] = ("sashimi", "coverage", "tracks")
 _VALID_PANELS = {
     "sashimi", "coverage", "tracks",
-    "apa_peaks", "editing_dots", "m6a_dots",
+    "apa_peaks", "tss_peaks", "tes_peaks",
+    "editing_dots", "m6a_dots",
     "protein_domains", "rbp_bed",
 }
 
@@ -105,6 +111,8 @@ def browser(
     apa_modality: str = "apa",
     editing_modality: str = EDITING,
     m6a_modality: str = "m6a",
+    tss_modality: str = TSS,
+    tes_modality: str = TES,
     rbp_bed: Optional[Union[str, Path]] = None,
     rbp_label: str = "RBP",
     domains_df: Optional[pd.DataFrame] = None,
@@ -220,7 +228,9 @@ def browser(
         panel_list,
         ldata=ldata, bam_paths=bam_paths,
         apa_modality=apa_modality, editing_modality=editing_modality,
-        m6a_modality=m6a_modality, rbp_bed=rbp_bed, domains_df=domains_df,
+        m6a_modality=m6a_modality,
+        tss_modality=tss_modality, tes_modality=tes_modality,
+        rbp_bed=rbp_bed, domains_df=domains_df,
     )
 
     # Build the shared mapper once.
@@ -273,9 +283,25 @@ def browser(
                 bc_strip_regex=bc_strip_regex, min_mapq=min_mapq,
             )
         elif panel == "apa_peaks":
-            draw_apa_peaks_panel(
+            draw_site_peaks_panel(
                 ax, ldata=ldata, gene=gene_id, mapper=mapper,
                 modality=apa_modality,
+                position_col="polya_position",
+                label="APA", color="darkorange",
+            )
+        elif panel == "tss_peaks":
+            draw_site_peaks_panel(
+                ax, ldata=ldata, gene=gene_id, mapper=mapper,
+                modality=tss_modality,
+                position_col="tss_position",
+                label="TSS", color="seagreen",
+            )
+        elif panel == "tes_peaks":
+            draw_site_peaks_panel(
+                ax, ldata=ldata, gene=gene_id, mapper=mapper,
+                modality=tes_modality,
+                position_col="tes_position",
+                label="TES", color="indianred",
             )
         elif panel == "editing_dots":
             draw_site_dots_panel(
@@ -360,6 +386,8 @@ def _default_heights(
         "sashimi": 1.6,
         "coverage": 1.4,
         "apa_peaks": 0.7,
+        "tss_peaks": 0.7,
+        "tes_peaks": 0.7,
         "editing_dots": 0.6,
         "m6a_dots": 0.6,
         "tracks": max(0.32 * n_transcripts + 0.5, 1.2),
@@ -380,6 +408,8 @@ def _validate_panels_have_data(
     apa_modality: str,
     editing_modality: str,
     m6a_modality: str,
+    tss_modality: str,
+    tes_modality: str,
     rbp_bed: Optional[Union[str, Path]],
     domains_df: Optional[pd.DataFrame],
 ) -> None:
@@ -405,6 +435,18 @@ def _validate_panels_have_data(
             f"pl.browser: panel 'apa_peaks' requires mod[{apa_modality!r}]. "
             "Build it via lr.bam.recover_apa_from_bam(ldata, bam_paths, sites) "
             "or lr.read_scalpel(...)."
+        )
+    if "tss_peaks" in panel_list and tss_modality not in ldata.mod:
+        raise ValidationError(
+            f"pl.browser: panel 'tss_peaks' requires mod[{tss_modality!r}]. "
+            "Build it via lr.bam.recover_tss_tes_from_bam(ldata, bam_paths, "
+            "end='5p')."
+        )
+    if "tes_peaks" in panel_list and tes_modality not in ldata.mod:
+        raise ValidationError(
+            f"pl.browser: panel 'tes_peaks' requires mod[{tes_modality!r}]. "
+            "Build it via lr.bam.recover_tss_tes_from_bam(ldata, bam_paths, "
+            "end='3p')."
         )
     if "editing_dots" in panel_list and editing_modality not in ldata.mod:
         raise ValidationError(

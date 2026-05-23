@@ -25,7 +25,9 @@ from sclr._constants import (
     GENE_SR,
     JUNCTION,
     REQUIRED_MODALITIES,
+    TES,
     TRANSCRIPT,
+    TSS,
 )
 from sclr._exceptions import (
     CatalogError,
@@ -180,6 +182,25 @@ class LongData(MuData):
         self.require(APA, _caller="LongData.apa")
         return self.mod[APA]
 
+    @property
+    def tss(self) -> AnnData:
+        """Per-site alternative transcription start site (TSS) AnnData.
+
+        X is cells × TSS-peaks sparse int counts; var carries per-peak
+        genomic coordinates, host gene_id, peak-cluster bounds, and the
+        distance to the nearest annotated TSS. Raises if absent.
+        """
+        self.require(TSS, _caller="LongData.tss")
+        return self.mod[TSS]
+
+    @property
+    def tes(self) -> AnnData:
+        """Per-site alternative transcription end site (TES / polyA-cleavage)
+        AnnData. Symmetric with :attr:`tss` on the 3' end. Raises if absent.
+        """
+        self.require(TES, _caller="LongData.tes")
+        return self.mod[TES]
+
     # ------------------------------------------------------------------
     # Presence queries
     # ------------------------------------------------------------------
@@ -203,6 +224,14 @@ class LongData(MuData):
     @property
     def has_apa(self) -> bool:
         return APA in self.mod
+
+    @property
+    def has_tss(self) -> bool:
+        return TSS in self.mod
+
+    @property
+    def has_tes(self) -> bool:
+        return TES in self.mod
 
     @property
     def has_catalog(self) -> bool:
@@ -292,6 +321,22 @@ class LongData(MuData):
                 "`ldata.mod['apa'] = apa_adata` "
                 "(see DESIGN §4.7 for the var-column contract)"
             ),
+            TSS: (
+                "tss is the per-site alternative-TSS modality (X = cells × "
+                "TSS-peaks, sparse int counts). Build it from the upstream "
+                "BAM via `lr.bam.recover_tss_tes_from_bam(ldata, bam_paths, "
+                "end='5p')`. Each read's 5' aligned position is a candidate "
+                "TSS for that molecule; per-(cell, UMI) consensus + per-gene "
+                "greedy clustering builds peaks. Supply `sites=<DataFrame>` "
+                "to assign to annotated TSS instead of de-novo clustering. "
+                "If you already have an AnnData, attach directly: "
+                "`ldata.mod['tss'] = tss_adata`"
+            ),
+            TES: (
+                "tes is the per-site alternative-TES / polyA-cleavage "
+                "modality. Symmetric with `tss` on the 3' end: "
+                "`lr.bam.recover_tss_tes_from_bam(ldata, bam_paths, end='3p')`"
+            ),
         }
         parts = ", ".join(repr(m) for m in missing)
         hint = "; ".join(hints.get(m, "") for m in missing if hints.get(m))
@@ -357,7 +402,9 @@ class LongData(MuData):
             VAR_GENE_COLS,
             VAR_GENE_SR_COLS,
             VAR_JUNCTION_COLS,
+            VAR_TES_COLS,
             VAR_TRANSCRIPT_COLS,
+            VAR_TSS_COLS,
         )
 
         schema: dict[str, tuple[str, ...]] = {
@@ -368,6 +415,8 @@ class LongData(MuData):
             GENE_SR: VAR_GENE_SR_COLS,
             EDITING: VAR_EDITING_COLS,
             APA: VAR_APA_COLS,
+            TSS: VAR_TSS_COLS,
+            TES: VAR_TES_COLS,
         }
         issues: list[str] = []
         for name, cols in schema.items():
@@ -395,7 +444,7 @@ class LongData(MuData):
         import numpy as np
         import scipy.sparse as sp
 
-        sparse_count_like = {GENE, TRANSCRIPT, JUNCTION, GENE_SR, APA}
+        sparse_count_like = {GENE, TRANSCRIPT, JUNCTION, GENE_SR, APA, TSS, TES}
         dense_ratio_nan = {EVENT, EDITING}
         issues: list[str] = []
 

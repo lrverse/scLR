@@ -39,6 +39,7 @@ from sclr.bam.editing import recover_editing_from_bam
 from sclr.bam.intra_read_coupling import intra_read_coupling
 from sclr.bam.junction import derive_junction_matrix
 from sclr.bam.pileup import SitePileup, pileup
+from sclr.bam.tss_tes import recover_tss_tes_from_bam
 
 __all__ = [
     "BamHandle",
@@ -54,5 +55,6 @@ __all__ = [
     "pileup",
     "recover_apa_from_bam",
     "recover_editing_from_bam",
+    "recover_tss_tes_from_bam",
     "umi_majority_vote",
 ]

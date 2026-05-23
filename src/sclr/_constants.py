@@ -45,9 +45,19 @@ EDITING:    Final[str] = "editing"
 # gene, the resulting 3'UTR length, and an internal-priming-motif flag.
 APA:        Final[str] = "apa"
 
+# Per-site alternative TSS / TES usage — long-read-only signals.
+# Each read's 5' aligned position is a candidate TSS for that molecule;
+# the 3' end is a candidate TES / polyA cleavage site. Both are
+# recovered per-(cell, UMI) molecule from the upstream BAM. Cells ×
+# sites sparse int counts; var carries per-site genomic coordinates,
+# host gene, distance to the nearest annotated site, and peak-cluster
+# bookkeeping.
+TSS:        Final[str] = "tss"
+TES:        Final[str] = "tes"
+
 REQUIRED_MODALITIES: Final[frozenset[str]] = frozenset({GENE, TRANSCRIPT})
 OPTIONAL_MODALITIES: Final[frozenset[str]] = frozenset(
-    {JUNCTION, EVENT, GENE_SR, EDITING, APA}
+    {JUNCTION, EVENT, GENE_SR, EDITING, APA, TSS, TES}
 )
 ALL_MODALITIES:      Final[frozenset[str]] = REQUIRED_MODALITIES | OPTIONAL_MODALITIES
 
@@ -79,6 +89,9 @@ LAYERS_GENE_SR:     Final[tuple[str, ...]] = LAYERS_COUNT_LIKE
 LAYERS_EDITING:     Final[tuple[str, ...]] = ("edited", "unedited")
 # mod["apa"] uses the count-like trio plus a per-gene proportion layer.
 LAYERS_APA:         Final[tuple[str, ...]] = LAYERS_COUNT_LIKE + ("proportion",)
+# mod["tss"] / mod["tes"] follow the same count-like + proportion contract.
+LAYERS_TSS:         Final[tuple[str, ...]] = LAYERS_COUNT_LIKE + ("proportion",)
+LAYERS_TES:         Final[tuple[str, ...]] = LAYERS_COUNT_LIKE + ("proportion",)
 
 # ---------------------------------------------------------------------------
 # Reserved obs columns (filled by pp.compute_qc)
@@ -217,6 +230,38 @@ VAR_APA_COLS: Final[tuple[str, ...]] = (
     "ip_motif",
 )
 
+# TSS-site var columns. tss_position is the 1-based genomic coordinate
+# of the peak centre (median of supporting molecule consensus positions).
+# peak_start / peak_end bound the cluster of consensus positions assigned
+# to this peak. n_supporting_reads is the molecule count behind the peak
+# at recovery time. distance_to_annotated_tss is the signed distance
+# (bp) from the peak centre to the nearest annotated TSS in the
+# catalog's transcripts table (NaN when no annotation was supplied at
+# recovery time).
+VAR_TSS_COLS: Final[tuple[str, ...]] = (
+    "gene_id",
+    "chrom",
+    "tss_position",
+    "strand",
+    "peak_start",
+    "peak_end",
+    "n_supporting_reads",
+    "distance_to_annotated_tss",
+)
+
+# TES-site var columns. Symmetric with VAR_TSS_COLS — same semantics
+# applied to the 3' end of each molecule.
+VAR_TES_COLS: Final[tuple[str, ...]] = (
+    "gene_id",
+    "chrom",
+    "tes_position",
+    "strand",
+    "peak_start",
+    "peak_end",
+    "n_supporting_reads",
+    "distance_to_annotated_tes",
+)
+
 # ---------------------------------------------------------------------------
 # Reserved uns keys
 # ---------------------------------------------------------------------------
@@ -265,6 +310,10 @@ UNS_TOOL_KEYS: Final[tuple[str, ...]] = (
     # Lives at ldata.uns[key] (LongData-level, since it combines
     # catalog + raw BAM evidence, not any single modality).
     "intra_read_coupling",
+    # tl.alt_tss_test / tl.alt_tes_test — differential alternative
+    # 5'/3'-end usage; addon §2.7 payload written to mod[tss/tes].uns.
+    "alt_tss",
+    "alt_tes",
 )
 
 UNS_KEYS: Final[tuple[str, ...]] = UNS_META_KEYS + UNS_TOOL_KEYS

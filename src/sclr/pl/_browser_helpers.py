@@ -16,7 +16,8 @@ Helpers are organised by panel family:
   arcs on a single axes (browser-friendly; not per-group multi-panel).
 - **Coverage panel** (``_draw_coverage_panel``): per-cluster BAM
   coverage overlaid on a single axes.
-- **APA peaks** (``_draw_apa_peaks_panel``): polyA site lollipops.
+- **Site peaks** (``draw_site_peaks_panel``): per-site lollipops for
+  APA / TSS / TES modalities (all share the same per-site contract).
 - **Editing / m6A dots** (``_draw_site_dots_panel``): per-site dots
   coloured by mean ratio; used for both ``editing`` and ``m6a``
   modalities (they share the same per-site contract).
@@ -588,41 +589,46 @@ def draw_site_dots_panel(
 
 
 # ---------------------------------------------------------------------------
-# APA peaks (lollipops)
+# Site-peak lollipops (APA / TSS / TES — same per-site contract)
 # ---------------------------------------------------------------------------
 
 
-def draw_apa_peaks_panel(
+def draw_site_peaks_panel(
     ax: Axes,
     *,
     ldata: LongData,
     gene: str,
     mapper: GenomicMapper,
-    modality: str = "apa",
-    polya_position_col: str = "polya_position",
+    modality: str,
+    position_col: str,
     gene_id_col: str = "gene_id",
     color: str = "darkorange",
+    label: Optional[str] = None,
 ) -> None:
-    """Draw polyA sites as lollipops (vertical line + dot) with height ∝
-    total read count across cells."""
+    """Draw per-site lollipops (vertical line + dot) with height ∝ total
+    read count across cells. Used by the ``apa_peaks`` / ``tss_peaks`` /
+    ``tes_peaks`` panels of :func:`sclr.pl.browser` — same data shape
+    across the three modalities, only the position column changes.
+    """
     if modality not in ldata.mod:
         raise ValidationError(
-            f"_draw_apa_peaks_panel: modality {modality!r} not present."
+            f"_draw_site_peaks_panel: modality {modality!r} not present."
         )
     mod = ldata.mod[modality]
     var = mod.var
-    if polya_position_col not in var.columns:
+    if position_col not in var.columns:
         raise ValidationError(
-            f"_draw_apa_peaks_panel: modality {modality!r} var has no "
-            f"{polya_position_col!r} column."
+            f"_draw_site_peaks_panel: modality {modality!r} var has no "
+            f"{position_col!r} column."
         )
 
     if gene_id_col in var.columns:
         sub = var[var[gene_id_col].astype(str) == gene]
     else:
         sub = var.iloc[[]]
+    label_text = label or modality.upper()
     if sub.empty:
-        ax.text(0.5, 0.5, "(no APA sites in gene)",
+        ax.text(0.5, 0.5, f"(no {label_text} sites in gene)",
                 ha="center", va="center", transform=ax.transAxes,
                 fontsize=8, color="gray")
         ax.set_yticks([])
@@ -643,9 +649,9 @@ def draw_apa_peaks_panel(
         if col is None:
             continue
         heights.append(float(totals[col]))
-        disp_positions.append(mapper.to_display(float(row[polya_position_col])))
+        disp_positions.append(mapper.to_display(float(row[position_col])))
     if not disp_positions:
-        ax.text(0.5, 0.5, "(no APA sites with read support)",
+        ax.text(0.5, 0.5, f"(no {label_text} sites with read support)",
                 ha="center", va="center", transform=ax.transAxes,
                 fontsize=8, color="gray")
         ax.set_yticks([])
@@ -666,7 +672,7 @@ def draw_apa_peaks_panel(
     ax.set_yticks([])
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
-    ax.set_ylabel("APA", fontsize=7, rotation=0, ha="right", va="center")
+    ax.set_ylabel(label_text, fontsize=7, rotation=0, ha="right", va="center")
 
 
 # ---------------------------------------------------------------------------

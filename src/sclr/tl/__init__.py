@@ -3,6 +3,8 @@
 - :func:`dtu` — differential transcript usage (4 methods)
 - :func:`die` — Joglekar/Tilgner DIE (top-K isoforms + Fisher/χ²)
 - :func:`apa_test` — differential polyA-site usage on ``mod["apa"]``
+- :func:`alt_tss_test` / :func:`alt_tes_test` — differential alt-TSS /
+  alt-TES usage on ``mod["tss"]`` / ``mod["tes"]``
 - :func:`dsplice` — event-level differential splicing
 - :func:`intron_retention` — RI subset of dsplice + IR-specific flags
 - :func:`switch` — isoform switch along a covariate (pseudotime / categorical)
@@ -11,6 +13,7 @@
 - :func:`wnn` — Weighted Nearest Neighbors graph across k ≥ 2 modalities
 """
 
+from sclr.tl.alt_tss import alt_tes_test, alt_tss_test
 from sclr.tl.apa import apa_test
 from sclr.tl.cluster_by_splicing import cluster_by_splicing
 from sclr.tl.coordinated_splicing import coordinated_splicing
@@ -31,6 +34,8 @@ from sclr.tl.switch import switch
 from sclr.tl.wnn import wnn
 
 __all__ = [
+    "alt_tes_test",
+    "alt_tss_test",
     "apa_test",
     "celltype_isoform_matrix",
     "classify_dtu_vs_dge",
