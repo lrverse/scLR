@@ -40,6 +40,10 @@ def read_stack(
     groupby: Optional[str] = None,
     cluster_by: ClusterBy = "intron_chain",
     max_reads_per_cluster: int = 75,
+    max_clusters_per_group: Optional[int] = None,
+    min_reads_per_group: int = 1,
+    max_groups: Optional[int] = None,
+    row_height_per_read: float = 0.04,
     mapper: Optional[GenomicMapper] = None,
     intron_scale: float = 0.15,
     collapse_introns: bool = True,
@@ -50,6 +54,7 @@ def read_stack(
     min_mapq: int = 0,
     color: Optional[dict[str, str]] = None,
     cluster_palette: str = "tab10",
+    figsize: Optional[tuple[float, float]] = None,
     show: bool = True,
     save: str | Path | None = None,
     fig: Optional[Figure] = None,
@@ -79,6 +84,30 @@ def read_stack(
         None and clustering is by chain). Reads are sampled WITHOUT
         replacement; we keep the first N in encounter order for
         reproducibility.
+    max_clusters_per_group
+        Per panel (group), cap the number of distinct intron-chain
+        clusters drawn. Top clusters are kept by size. ``None``
+        (default) draws every cluster. Use this on full-length cDNA
+        data where a single cell type can spawn hundreds of singleton
+        intron chains — pruning to e.g. ``5`` keeps the panel readable.
+        Ignored when ``cluster_by='none'``.
+    min_reads_per_group
+        Drop groups whose total read count (after de-duplication and
+        per-cluster capping) is below this threshold. Default 1
+        — i.e., empty groups are silently dropped but otherwise all
+        groups are kept. Raise to e.g. ``10`` to suppress sparse
+        groups whose panels would be almost blank.
+    max_groups
+        Optional cap on the total number of group panels rendered;
+        the largest ``max_groups`` groups (by surviving read count)
+        are kept. ``None`` (default) keeps every group that passes
+        ``min_reads_per_group``.
+    row_height_per_read
+        Vertical inches contributed per read row to the auto-computed
+        figure height. Default ``0.04``. Lower values (e.g. ``0.025``)
+        produce a more compact figure when many groups are present;
+        higher values produce a more spacious view per read. Ignored
+        when an explicit ``figsize`` (or ``fig=``) is supplied.
     mapper, intron_scale, collapse_introns, pad
         Coordinate-mapping options.
     color
@@ -86,11 +115,36 @@ def read_stack(
         ``cluster_palette`` is sampled.
     cluster_palette
         matplotlib palette name for auto-coloring intron-chain clusters.
+    figsize
+        Explicit ``(width, height)`` in inches. ``None`` (default)
+        auto-computes height from the surviving per-group row counts
+        — pass ``figsize`` to override (avoid ``fig.set_size_inches``
+        after the function returns; that resizes the laid-out
+        gridspec and squashes the rows into illegible bands).
 
     Returns
     -------
     matplotlib.figure.Figure
     """
+    if min_reads_per_group < 1:
+        raise ValidationError(
+            f"pl.read_stack: min_reads_per_group={min_reads_per_group}; "
+            "must be ≥ 1."
+        )
+    if max_groups is not None and max_groups < 1:
+        raise ValidationError(
+            f"pl.read_stack: max_groups={max_groups}; must be ≥ 1 or None."
+        )
+    if row_height_per_read <= 0:
+        raise ValidationError(
+            f"pl.read_stack: row_height_per_read={row_height_per_read}; "
+            "must be > 0."
+        )
+    if max_clusters_per_group is not None and max_clusters_per_group < 1:
+        raise ValidationError(
+            f"pl.read_stack: max_clusters_per_group={max_clusters_per_group}; "
+            "must be ≥ 1 or None."
+        )
     require_pysam()
     require_catalog(ldata, "pl.read_stack")
     cat = ldata.catalog
@@ -131,8 +185,34 @@ def read_stack(
             cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq,
         )
         clustered = _cluster_reads(reads, by=cluster_by)
+        if max_clusters_per_group is not None and cluster_by != "none":
+            clustered = _keep_top_clusters(
+                clustered, max_clusters_per_group,
+            )
         capped = _cap_per_cluster(clustered, max_reads_per_cluster)
         rows_per_label[label] = capped
+
+    # Filter sparse / empty groups (post-dedup, post-cap counts).
+    surviving = [
+        label for label in labels
+        if len(rows_per_label[label]) >= min_reads_per_group
+    ]
+    # When max_groups is set, keep the largest by surviving-read count.
+    if max_groups is not None and len(surviving) > max_groups:
+        surviving = sorted(
+            surviving, key=lambda l: -len(rows_per_label[l]),
+        )[:max_groups]
+        # Preserve original ordering across the survivors for stable
+        # panel layout.
+        original_order = {l: i for i, l in enumerate(labels)}
+        surviving.sort(key=lambda l: original_order[l])
+    labels = surviving
+    if not labels:
+        raise ValidationError(
+            f"pl.read_stack: no group reached min_reads_per_group="
+            f"{min_reads_per_group} at gene {gene!r}. Lower the threshold "
+            "or drop groupby."
+        )
 
     n = max(len(labels), 1)
     rows_total = sum(len(rows_per_label[l]) for l in labels)
@@ -140,11 +220,17 @@ def read_stack(
         raise ValidationError(
             f"pl.read_stack: no reads found at {gene!r} across all groups."
         )
-    panel_heights = [max(0.04 * len(rows_per_label[l]) + 0.3, 0.5) for l in labels]
+    panel_heights = [
+        max(row_height_per_read * len(rows_per_label[l]) + 0.3, 0.5)
+        for l in labels
+    ]
     fig_height = sum(panel_heights) + 0.3
+    fig_width = 8.0
+    if figsize is not None:
+        fig_width, fig_height = float(figsize[0]), float(figsize[1])
     if fig is None:
         fig, axes = plt.subplots(
-            n, 1, figsize=(8, fig_height),
+            n, 1, figsize=(fig_width, fig_height),
             sharex=True,
             gridspec_kw={"height_ratios": panel_heights},
         )
@@ -325,6 +411,21 @@ def _cluster_reads(
                        r["blocks"][0][0])
     )
     return reads
+
+
+def _keep_top_clusters(reads: list[dict], k: int) -> list[dict]:
+    """Drop reads whose cluster_id is not among the top-``k`` largest."""
+    if not reads:
+        return reads
+    sizes: dict = defaultdict(int)
+    for r in reads:
+        sizes[r["cluster_id"]] += 1
+    top = set(
+        cid for cid, _ in sorted(
+            sizes.items(), key=lambda kv: -kv[1],
+        )[:k]
+    )
+    return [r for r in reads if r["cluster_id"] in top]
 
 
 def _cap_per_cluster(reads: list[dict], n_max: int) -> list[dict]:
