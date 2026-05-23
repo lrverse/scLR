@@ -26,7 +26,6 @@ def intron_retention(
     reference: Optional[str] = None,
     min_coverage: int = 10,
     min_cells_per_group: int = 5,
-    assume_tx_derived_ok: bool = False,
     key_added: str = "intron_retention",
     copy: bool = False,
 ) -> Optional[LongData]:
@@ -44,7 +43,7 @@ def intron_retention(
         ldata, groupby,
         method=method, reference=reference,
         min_coverage=min_coverage, min_cells_per_group=min_cells_per_group,
-        event_types=["RI"], assume_tx_derived_ok=assume_tx_derived_ok,
+        event_types=["RI"],
         key_added=key_added, copy=False,
     )
 

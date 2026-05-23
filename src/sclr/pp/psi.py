@@ -75,14 +75,6 @@ def compute_psi(
         Junction modality not present.
     CatalogError
         Catalog not attached.
-
-    Warnings
-    --------
-    Emits :class:`RuntimeWarning` when the junction modality is
-    ``derivation_method == "tx_derived"`` — see
-    :func:`pp.derive_junctions_from_transcripts` for the gap analysis.
-    The resulting ψ values are approximate and should NOT be compared
-    directly with SUPPA2 / rMATS measurements.
     """
     if copy:
         ldata = ldata.copy()
@@ -116,17 +108,6 @@ def compute_psi(
     events_sub = events[events["event_type"].isin(requested_types)]
 
     jc_ad = ldata.jc
-    if "derivation_method" in jc_ad.var.columns:
-        methods = set(jc_ad.var["derivation_method"].astype(str).unique())
-        if "tx_derived" in methods:
-            warnings.warn(
-                "pp.compute_psi: junction modality is tx_derived (an "
-                "approximation; see pp.derive_junctions_from_transcripts). "
-                "Resulting ψ values are approximate and not directly "
-                "comparable to SUPPA2 / rMATS measurements.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
 
     if len(events_sub) == 0:
         _attach_empty_event_modality(ldata, requested_types)

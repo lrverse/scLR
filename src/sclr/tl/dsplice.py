@@ -12,12 +12,6 @@ NaN ψ values (cells where coverage < ``min_coverage``) are dropped from
 the per-event sample before testing. Cells where the (cell, event)
 total coverage falls below ``min_coverage`` are also dropped from the
 beta-binomial path.
-
-When the input junction modality is tagged ``derivation_method='tx_derived'``
-(via :func:`pp.derive_junctions_from_transcripts`), this function raises
-by default (downstream-aware refuse-by-default protocol). Pass
-``assume_tx_derived_ok=True`` to override; the result table is then
-flagged with ``tx_derived_warning=True`` and a column note.
 """
 
 from __future__ import annotations
@@ -31,7 +25,7 @@ from scipy.optimize import minimize
 from scipy.special import gammaln
 from scipy.stats import chi2, mannwhitneyu, ttest_ind
 
-from sclr._constants import EVENT, JUNCTION
+from sclr._constants import EVENT
 from sclr._exceptions import ValidationError
 from sclr.core.longdata import LongData
 from sclr.tl._utils import apply_bh_per_pair, resolve_group_pairs
@@ -48,7 +42,6 @@ def dsplice(
     min_coverage: int = 10,
     min_cells_per_group: int = 5,
     event_types: Optional[list[str]] = None,
-    assume_tx_derived_ok: bool = False,
     key_added: str = "dsplice",
     copy: bool = False,
 ) -> Optional[LongData]:
@@ -71,9 +64,6 @@ def dsplice(
         cells.
     event_types
         Optional subset; default: all events present.
-    assume_tx_derived_ok
-        Required to bypass the refuse-by-default behavior on tx_derived
-        junction inputs.
     key_added
         ``ldata.event.uns[key_added]``.
 
@@ -82,8 +72,7 @@ def dsplice(
     ModalityMissingError
         Event modality not present.
     ValidationError
-        Method unknown; or input is tx_derived and the override flag
-        is not set; or no event passes coverage filters.
+        Method unknown, or no event passes coverage filters.
     """
     if copy:
         ldata = ldata.copy()
@@ -95,19 +84,6 @@ def dsplice(
         raise ValidationError(
             f"tl.dsplice: groupby={groupby!r} not in gene.obs.columns."
         )
-
-    if ldata.has_junctions:
-        jc_var = ldata.jc.var
-        if "derivation_method" in jc_var.columns:
-            methods = set(jc_var["derivation_method"].astype(str).unique())
-            if "tx_derived" in methods and not assume_tx_derived_ok:
-                raise ValidationError(
-                    "tl.dsplice: junction modality is tx_derived (see "
-                    "pp.derive_junctions_from_transcripts). PSI p-values are "
-                    "not calibrated when reads aren't real junction-spanning "
-                    "evidence. Pass `assume_tx_derived_ok=True` to override; "
-                    "the result table will be flagged."
-                )
 
     psi = np.asarray(ev.X)  # cells × events, NaN under coverage
     if event_types is not None and "event_type" in ev.var.columns:
@@ -196,13 +172,6 @@ def dsplice(
             "min_coverage": min_coverage,
             "min_cells_per_group": min_cells_per_group,
             "event_types": event_types,
-            "tx_derived_warning": (
-                ldata.has_junctions
-                and "derivation_method" in ldata.jc.var.columns
-                and "tx_derived" in set(
-                    ldata.jc.var["derivation_method"].astype(str).unique()
-                )
-            ),
         },
         tables={"results": df},
         source_modality="event",

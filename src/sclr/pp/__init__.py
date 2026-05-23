@@ -9,7 +9,6 @@ from sclr.pp.aggregate import aggregate_tx_to_gene
 from sclr.pp.attach import attach_junction_confidence, attach_tcc
 from sclr.pp.backup import backup_counts
 from sclr.pp.coverage_profile import coverage_profile
-from sclr.pp.derive_junctions import derive_junctions_from_transcripts
 from sclr.pp.filter import (
     filter_cells,
     filter_genes,
@@ -43,7 +42,6 @@ __all__ = [
     "compute_qc",
     "concat_sections",
     "coverage_profile",
-    "derive_junctions_from_transcripts",
     "filter_cells",
     "filter_genes",
     "filter_junctions",

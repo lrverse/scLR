@@ -30,10 +30,18 @@ chr1\tt\texon\t800\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_B"; exon_numb
 
 @pytest.fixture
 def ldata_with_junction(tmp_path):
-    """Synthetic LongData with junction modality (derived) + event modality."""
+    """Synthetic LongData with junction modality + event modality.
+
+    Junction matrix is built from ``tx_counts @ catalog.tx2junctions``
+    and attached directly (stands in for sicelore-native or
+    :func:`sclr.bam.derive_junction_matrix`-built output).
+    """
+    import mudata
     import pandas as pd
     from anndata import AnnData
     import scipy.sparse as sp
+
+    from sclr._constants import JUNCTION
 
     gtf = tmp_path / "se.gtf"
     gtf.write_text(_SE_GTF)
@@ -48,17 +56,26 @@ def ldata_with_junction(tmp_path):
         obs=pd.DataFrame(index=cell_names),
         var=pd.DataFrame(index=["G1"]),
     )
+    tx_X = sp.csr_matrix(np.random.default_rng(1).poisson(8, size=(n_cells, len(tx_ids))).astype(np.float32))
     tx_ad = AnnData(
-        X=sp.csr_matrix(np.random.default_rng(1).poisson(8, size=(n_cells, len(tx_ids))).astype(np.float32)),
+        X=tx_X,
         obs=pd.DataFrame(index=cell_names),
         var=pd.DataFrame({"gene_id": ["G1"] * len(tx_ids)}, index=tx_ids),
     )
     ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat)
     ld.gene.obs["cluster"] = ["A"] * (n_cells // 2) + ["B"] * (n_cells - n_cells // 2)
-    with pytest.warns(UserWarning):
-        pp.derive_junctions_from_transcripts(ld)
-    with pytest.warns(RuntimeWarning):
-        pp.compute_psi(ld, min_total=0)
+
+    JC = sp.csr_matrix(tx_X @ cat.tx2junctions.astype(np.float32))
+    jc_ad = AnnData(
+        X=JC,
+        obs=pd.DataFrame(index=cell_names),
+        var=cat.junctions.copy(),
+    )
+    with mudata.set_options(pull_on_update=False):
+        ld.mod[JUNCTION] = jc_ad
+        ld.update()
+
+    pp.compute_psi(ld, min_total=0)
     return ld
 
 

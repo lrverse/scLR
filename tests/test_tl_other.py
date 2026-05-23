@@ -3,9 +3,6 @@
 
 from __future__ import annotations
 
-import gzip
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -15,6 +12,7 @@ from anndata import AnnData
 import sclr.pp as pp
 import sclr.tl as tl
 from sclr import LongData, TranscriptCatalog
+from sclr._constants import JUNCTION
 from sclr._exceptions import ModalityMissingError, ValidationError
 
 
@@ -29,9 +27,30 @@ chr1\tt\texon\t800\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_B"; exon_numb
 """
 
 
+def _attach_synthetic_junctions(ld: LongData) -> None:
+    """Build cells × junctions from ``tx_X @ catalog.tx2junctions`` and
+    attach directly. For the SE fixture (no novel transcripts, every read
+    fully spans its transcript's intron chain) this matches a sicelore-
+    native or BAM-derived matrix.
+    """
+    import mudata
+
+    tx_X = ld.tx.X if sp.issparse(ld.tx.X) else sp.csr_matrix(ld.tx.X)
+    tx2j = ld.catalog.tx2junctions.astype(np.float32)
+    JC = sp.csr_matrix(tx_X @ tx2j)
+    jc_ad = AnnData(
+        X=JC,
+        obs=pd.DataFrame(index=ld.tx.obs_names.copy()),
+        var=ld.catalog.junctions.copy(),
+    )
+    with mudata.set_options(pull_on_update=False):
+        ld.mod[JUNCTION] = jc_ad
+        ld.update()
+
+
 @pytest.fixture
 def ldata_event(tmp_path):
-    """LongData with junction (tx-derived) + event modalities + 2 clusters."""
+    """LongData with junction + event modalities + 2 clusters."""
     gtf = tmp_path / "se.gtf"
     gtf.write_text(_SE_GTF)
     cat = TranscriptCatalog.from_gtf(gtf)
@@ -64,10 +83,8 @@ def ldata_event(tmp_path):
         var=pd.DataFrame({"gene_id": ["G1", "G1"]}, index=tx_ids),
     )
     ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat)
-    with pytest.warns(UserWarning):
-        pp.derive_junctions_from_transcripts(ld)
-    with pytest.warns(RuntimeWarning):
-        pp.compute_psi(ld, min_total=0)
+    _attach_synthetic_junctions(ld)
+    pp.compute_psi(ld, min_total=0)
     return ld
 
 
@@ -77,25 +94,18 @@ def ldata_event(tmp_path):
 
 
 class TestDsplice:
-    def test_refuses_tx_derived_by_default(self, ldata_event):
-        with pytest.raises(ValidationError, match="tx_derived"):
-            tl.dsplice(ldata_event, groupby="cluster")
-
-    def test_runs_with_override(self, ldata_event):
+    def test_t_test_method(self, ldata_event):
         tl.dsplice(
             ldata_event, groupby="cluster", method="t_test",
             min_coverage=0, min_cells_per_group=3,
-            assume_tx_derived_ok=True,
         )
         res = ldata_event.event.uns["dsplice"]["results"]
-        assert ldata_event.event.uns["dsplice"]["params"]["tx_derived_warning"] is True
         assert len(res) >= 1
 
     def test_wilcoxon_method(self, ldata_event):
         tl.dsplice(
             ldata_event, groupby="cluster", method="wilcoxon",
             min_coverage=0, min_cells_per_group=3,
-            assume_tx_derived_ok=True,
         )
         res = ldata_event.event.uns["dsplice"]["results"]
         assert "statistic" in res.columns
@@ -104,10 +114,17 @@ class TestDsplice:
         tl.dsplice(
             ldata_event, groupby="cluster", method="beta_binomial",
             min_coverage=0, min_cells_per_group=3,
-            assume_tx_derived_ok=True,
         )
         res = ldata_event.event.uns["dsplice"]["results"]
         assert len(res) >= 1
+
+    def test_payload_has_no_tx_derived_flag(self, ldata_event):
+        tl.dsplice(
+            ldata_event, groupby="cluster", method="t_test",
+            min_coverage=0, min_cells_per_group=3,
+        )
+        params = ldata_event.event.uns["dsplice"]["params"]
+        assert "tx_derived_warning" not in params
 
     def test_no_event_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
@@ -127,7 +144,6 @@ class TestIntronRetention:
         tl.intron_retention(
             ldata_event, groupby="cluster",
             min_coverage=0, min_cells_per_group=3,
-            assume_tx_derived_ok=True,
         )
         res = ldata_event.event.uns["intron_retention"]["results"]
         # 0 events passed the RI filter

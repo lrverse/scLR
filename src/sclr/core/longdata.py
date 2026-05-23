@@ -250,8 +250,8 @@ class LongData(MuData):
             JUNCTION: (
                 "only `read_sicelore(...)` currently loads junctions natively; "
                 "FLAMES, IsoQuant, wf-single-cell, and Scywalker do not emit a "
-                "cells × junctions matrix. Derive an approximate one via "
-                "`pp.derive_junctions_from_transcripts(ldata)`, or assign a "
+                "cells × junctions matrix. Build one from the upstream BAM via "
+                "`lr.bam.derive_junction_matrix(ldata, bam_paths)`, or assign a "
                 "junction AnnData directly via `ldata.mod['junction'] = adata`"
             ),
             EVENT: (

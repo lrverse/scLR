@@ -157,8 +157,8 @@ class TestRequire:
         assert "read_sicelore" in msg
         # hint must NOT advertise a kwarg that doesn't exist on read_flames
         assert "load_junctions=True" not in msg
-        # hint should point at the derive helper as the typical escape
-        assert "derive_junctions_from_transcripts" in msg
+        # hint should point at the BAM-derived path as the typical escape
+        assert "bam.derive_junction_matrix" in msg
 
     def test_transcript_hint_does_not_advertise_dead_kwarg(
         self, gene_adata, tx_adata

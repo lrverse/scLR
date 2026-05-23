@@ -2,10 +2,8 @@
 plain junction-arc plots (no tracks; useful for non-gene regions).
 
 Both consume ``mod['junction']`` + the catalog. They render unchanged
-whether the junction matrix is BAM-derived (sicelore-native, future
-``pp.quantify_junctions_from_bam``) or :func:`pp.derive_junctions_from_transcripts`-
-derived. Provenance lives on ``mod['junction'].var['derivation_method']``
-and is the caller's responsibility to surface in captions if relevant.
+whether the junction matrix is sicelore-native or built from the
+upstream BAM by :func:`sclr.bam.derive_junction_matrix`.
 """
 
 from __future__ import annotations
