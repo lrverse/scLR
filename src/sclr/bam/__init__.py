@@ -17,12 +17,15 @@ Public surface
 - :func:`recover_editing_from_bam`
 - :func:`recover_apa_from_bam`
 - :func:`derive_junction_matrix`
+- :func:`intra_read_coupling`
 
-All four ``recover_*`` / ``derive_*`` entry points share the same
-options: ``bam_paths`` (single, iterable, or dict — summed), ``cb_tag``
-/ ``ub_tag``, ``bc_strip_regex``, ``min_mapq``, ``min_reads_per_umi``,
+The ``recover_*`` / ``derive_*`` entry points share the same options:
+``bam_paths`` (single, iterable, or dict — summed), ``cb_tag`` /
+``ub_tag``, ``bc_strip_regex``, ``min_mapq``, ``min_reads_per_umi``,
 and ``write=True`` (in-place attach). They return the produced AnnData
-either way.
+either way. :func:`intra_read_coupling` shares the BAM-walk plumbing
+but returns a DataFrame (per event-pair coupling stats) and writes the
+addon §2.7 payload to ``ldata.uns``.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from sclr.bam._io import BamHandle, iter_reads, open_bam
 from sclr.bam._umi import UmiVoteResult, collect_umi_evidence, umi_majority_vote
 from sclr.bam.apa import recover_apa_from_bam
 from sclr.bam.editing import recover_editing_from_bam
+from sclr.bam.intra_read_coupling import intra_read_coupling
 from sclr.bam.junction import derive_junction_matrix
 from sclr.bam.pileup import SitePileup, pileup
 
@@ -44,6 +48,7 @@ __all__ = [
     "build_chrom_map",
     "collect_umi_evidence",
     "derive_junction_matrix",
+    "intra_read_coupling",
     "iter_reads",
     "open_bam",
     "pileup",

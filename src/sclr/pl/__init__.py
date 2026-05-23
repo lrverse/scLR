@@ -36,6 +36,7 @@ from sclr.pl.dtu import dtu_volcano
 from sclr.pl.embed import umap
 from sclr.pl.gene_body_coverage import gene_body_coverage
 from sclr.pl.gene_report import gene_report
+from sclr.pl.intra_read_coupling import intra_read_coupling_heatmap
 from sclr.pl.isoform_heatmap_percell import isoform_heatmap_percell
 from sclr.pl.junction import junction_arc, sashimi
 from sclr.pl.protein_domains import protein_domains
@@ -61,6 +62,7 @@ __all__ = [
     "dtu_volcano",
     "gene_body_coverage",
     "gene_report",
+    "intra_read_coupling_heatmap",
     "isoform_heatmap_percell",
     "junction_arc",
     "module_activity",

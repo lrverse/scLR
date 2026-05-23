@@ -261,6 +261,10 @@ UNS_TOOL_KEYS: Final[tuple[str, ...]] = (
     "differential_variability",
     "differential_coordination",
     "rbp_association",
+    # bam.intra_read_coupling — within-molecule event-pair coupling.
+    # Lives at ldata.uns[key] (LongData-level, since it combines
+    # catalog + raw BAM evidence, not any single modality).
+    "intra_read_coupling",
 )
 
 UNS_KEYS: Final[tuple[str, ...]] = UNS_META_KEYS + UNS_TOOL_KEYS
