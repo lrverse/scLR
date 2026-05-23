@@ -3,8 +3,13 @@
 For each editing site, reads are pileup-collected, grouped by
 ``(cell, UMI)``, and majority-voted A vs G (or T vs C on the minus
 strand) — one molecule, one vote — then summed per (cell, site).
-Validated to Pearson r 0.745–0.967 against the SiT MOB / CBS1 / CBS2
-reference at ``SiT_demo_data/scripts/extract_editing_ratios.py``.
+
+Mirrors SiT's ``extract_editing_ratios.py::process_one_site`` (default
+per-UMI path) byte-for-byte: the vote is restricted to the target
+``(u_base, e_base)`` pair, so noise bases (N, sequencing-error C/T on a
++ strand A→G site, etc.) do NOT participate in the vote and do NOT
+create artificial ties with the target bases. The RN filter still
+counts all BC/MAPQ-passed reads (matching sicelore-2).
 """
 
 from __future__ import annotations
@@ -281,7 +286,16 @@ def _accumulate_site(
     min_reads_per_umi: int,
     metrics: dict[str, int],
 ) -> None:
-    """Per-site: majority-vote over UMIs and write into the (cell, site) matrices."""
+    """Per-site: majority-vote over UMIs and write into the (cell, site) matrices.
+
+    To match SiT's ``process_one_site`` semantics, the per-UMI evidence
+    is restricted to the strand-appropriate target pair
+    ``(u_base, e_base)`` BEFORE voting. Bases outside the pair (e.g. N
+    on a + strand A→G site, sequencing errors) are dropped and do not
+    create artificial ties with the target bases. ``umi_read_totals``
+    is untouched — the RN filter still counts every read that passed
+    BC / MAPQ / flag filters (sicelore-2 convention).
+    """
     if sp_pileup.strand not in _AG_STRAND_TO_BASES:
         # _normalize_sites already validates strand membership, but the
         # pileup primitive can yield empty results for unmapped chroms.
@@ -290,9 +304,20 @@ def _accumulate_site(
         return
     u_base, e_base = _AG_STRAND_TO_BASES[sp_pileup.strand]
     site_col = sp_pileup.site_idx
+    target_bases = {u_base, e_base}
+
+    # Filter evidence to only target-pair bases. Empty (cell, umi)
+    # entries are kept so umi_majority_vote can tally them as
+    # "umi_empty" — the RN filter still counts the original read
+    # support via umi_read_totals.
+    filtered_evidence: dict[tuple[str, str], dict[str, int]] = {}
+    for key, outcomes in sp_pileup.umi_evidence.items():
+        filtered_evidence[key] = {
+            b: n for b, n in outcomes.items() if b in target_bases
+        }
 
     vote = umi_majority_vote(
-        sp_pileup.umi_evidence,
+        filtered_evidence,
         min_reads_per_umi=min_reads_per_umi,
         umi_read_totals=sp_pileup.umi_read_totals,
     )
@@ -305,10 +330,15 @@ def _accumulate_site(
             unedited[idx, site_col] += n
         elif base == e_base:
             edited[idx, site_col] += n
-        # Bases other than the strand-appropriate (A,G) / (T,C) pair are
-        # uninformative for A-to-I editing — they were either sequencing
-        # noise or non-target nucleotides. Drop silently per SiT methods;
-        # the metric is still tallied in vote.metrics for QC.
+        else:
+            # umi_majority_vote was given only target-pair outcomes;
+            # this branch is unreachable. Raise loudly so a future
+            # refactor that broadens the filter does not silently
+            # land non-target counts in the matrix.
+            raise AssertionError(
+                f"_accumulate_site: vote winner {base!r} is not in "
+                f"target pair {target_bases!r}; caller bug."
+            )
     for k, v in vote.metrics.items():
         metrics[k] = metrics.get(k, 0) + v
     for k, v in sp_pileup.metrics.items():

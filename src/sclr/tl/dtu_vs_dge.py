@@ -1,4 +1,4 @@
-"""Cross-classify DTU vs DGE per (gene, group_a, group_b) — MARVEL 4-class.
+"""Cross-classify DTU vs DGE per (gene, group_a, group_b) — MARVEL-inspired 4-class.
 
 For every gene that's been DTU-tested between a pair of groups, also
 look at its gene-level differential expression in the same comparison
@@ -12,13 +12,28 @@ and emit one of four labels:
     isoform is in the LOSING group of DGE).
   - **switch_only** — DTU is significant but the gene's *total*
     expression isn't. True isoform-usage shift — the field's prize
-    finding.
-  - **complex** — DGE is significant but DTU isn't. The gene goes up
+    finding. Matches MARVEL's "Iso-Switch" category.
+  - **dge_only** — DGE is significant but DTU isn't. The gene goes up
     or down, but the isoform mix stays the same. This is "boring
     DGE" from an isoform-biology standpoint.
 
 Genes failing BOTH tests are filtered out by default (controlled
 by ``include_nonsignificant``).
+
+Divergence from MARVEL
+----------------------
+MARVEL's PLATE / DROPLET ``IsoSwitch`` function (Wen et al.,
+``R/Script_PLATE_09_DE_5_1_IsoSwitch.R``) defines four labels:
+``Coordinated`` / ``Opposing`` / ``Iso-Switch`` / ``Complex``. The
+first three match 1:1 (modulo the renaming ``Iso-Switch →
+switch_only``). MARVEL's ``Complex`` means **a gene whose per-junction
+PSI tests disagree internally** (some junctions coordinated, others
+opposing) — i.e., within-gene heterogeneity across multiple SJ tests.
+scLR's DTU is already per-gene aggregated (one test per gene), so the
+within-gene-heterogeneity case cannot arise and the ``Complex`` label
+is repurposed as ``dge_only`` — "DGE significant, DTU not". This is
+the same set of genes MARVEL drops from its IsoSwitch output (which
+starts from differentially-spliced junctions only).
 
 Inputs
 ------
@@ -56,7 +71,7 @@ from sclr._exceptions import ValidationError
 from sclr.core.longdata import LongData
 
 
-_LABELS = ("coordinated", "opposing", "switch_only", "complex")
+_LABELS = ("coordinated", "opposing", "switch_only", "dge_only")
 
 
 def classify_dtu_vs_dge(
@@ -427,11 +442,15 @@ def _classify(
             return "coordinated"
         if direction_match is False:
             return "opposing"
-        # Both significant but direction undefined — shouldn't happen,
-        # but defensively return complex.
-        return "complex"
+        # Both significant but direction undefined is impossible: the
+        # caller computes direction_match exactly when both are sig.
+        # Raise loudly if a future refactor breaks that invariant.
+        raise ValueError(
+            "_classify: dtu_sig and dge_sig are both True but "
+            "direction_match is None; this is a caller bug."
+        )
     if dtu_sig and not dge_sig:
         return "switch_only"
     if dge_sig and not dtu_sig:
-        return "complex"
+        return "dge_only"
     return ""

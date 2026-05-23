@@ -1,6 +1,12 @@
-"""Per-gene splice graph + bubble detection (Allos-style).
+"""Per-gene splice graph + bubble detection.
 
-DESIGN §2.2 / §5. For a gene, build a directed graph where:
+Builds a classical splicing-graph representation (Heber et al. 2002,
+"Splicing graphs and EST assembly problem", Bioinformatics 18) and
+walks paths between (source, sink) pairs to enumerate alternative-
+splicing bubbles, classifying each by the local geometry of its two
+canonical paths. DESIGN §2.2 / §5.
+
+For a gene, build a directed graph where:
 
   - **Nodes** are splice sites (donor and acceptor positions, plus
     transcript start sites (TSS) and polyadenylation sites (PAS)

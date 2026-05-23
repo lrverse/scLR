@@ -275,7 +275,7 @@ class TestCoverageProfile:
         seen = set(df["tx_id"].unique())
         assert "Tx_A" in seen
         assert "Tx_B" in seen
-        for col in ("tx_id", "bin", "count", "length_quartile"):
+        for col in ("tx_id", "bin", "depth", "length_quartile"):
             assert col in df.columns
         # Written to uns.
         assert "coverage_profile" in ldata_gene1.uns

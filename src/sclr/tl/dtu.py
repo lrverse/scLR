@@ -9,7 +9,10 @@ Methods
 -------
 ``"chi2"``
     Pearson χ² on the (groups × transcripts) contingency table.
-    Allos's fast-screen choice. No dispersion correction.
+    Fast first-pass screen; no dispersion correction. Use this when
+    you need a quick test across thousands of genes and plan to
+    follow up the top hits with one of the dispersion-aware methods
+    below.
 
 ``"beta_binomial"``
     Per-transcript one-vs-rest beta-binomial. For each transcript in a

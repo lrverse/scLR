@@ -1,13 +1,27 @@
-"""Per-transcript gene-body coverage profile (FLAMESv2-equivalent).
+"""Per-transcript gene-body coverage profile (FLAMES base-depth-equivalent).
 
-For every transcript with ``>= min_counts`` reads in the BAM, bin
-reads along the transcript's 5'→3' axis into ``n_bins`` (default
-100) bins. Reads are binned along mRNA coordinates (not genomic),
-so the resulting curve is sensitive to 3'-bias of poly-A primed
-protocols. Reads outside any known exon do not contribute.
+Mirrors FLAMES :R:`get_coverage` + :R:`sample_coverage`
+(``mritchielab/FLAMES`` ``R/model_decay.R``) on the math:
 
-Optional ``remove_UTR=True`` excludes 5' and 3' UTR positions,
-leaving only the CDS — useful when comparing across genes of
+  1. For every transcript with ``>= min_counts`` reads in the BAM,
+     accumulate per-base read depth along the transcript's 5'→3' mRNA
+     axis. Each CIGAR-block / exon overlap contributes ``+1`` to every
+     mRNA position it covers (NOT a midpoint).
+  2. Sample the depth vector at ``n_bins`` equally-spaced mRNA
+     positions: ``round(linspace(0, mrna_len - 1, n_bins))``. This
+     matches FLAMES ``round(seq(1, length(x), length.out = 100), 0)``
+     up to the 0- vs 1-based axis.
+  3. Divide sampled depth by per-transcript read count (matches
+     FLAMES ``cover / read_counts``), producing values in ``[0, 1]``.
+
+The scLR-specific adaptation over FLAMES: per-``(tx, cell, UMI)``
+deduplication, since scLR consumes the raw single-cell BAM (with CB
+/ UB tags) rather than the pre-deduped transcriptome BAM FLAMES uses.
+Each unique molecule contributes ``+1`` to depth across the positions
+it spans, regardless of PCR duplicates.
+
+Optional ``remove_UTR=True`` excludes 5' and 3' UTR positions from the
+mRNA axis, leaving only CDS — useful when comparing across genes of
 different lengths.
 """
 
@@ -50,17 +64,21 @@ def coverage_profile(
         (required) and optionally a CDS table (for ``remove_UTR``).
     bam_paths
         Single BAM path or iterable of paths. When multiple, the
-        per-transcript bin counts are SUMMED.
+        per-transcript depth contributions are SUMMED (and the read
+        count totals are summed in lockstep, so normalized depth stays
+        comparable across multi-BAM samples).
     transcripts
         Subset of transcript IDs to profile. ``None`` (default) =
         every transcript in the catalog. With large catalogs you'll
-        want to restrict — even 100 bins × 50k transcripts is plenty
+        want to restrict — 100 bins × 50k transcripts is plenty
         of memory.
     n_bins
-        Bins per transcript. Default 100 matches FLAMESv2 / Allos.
+        Number of equally-spaced mRNA positions to sample. Default 100
+        matches FLAMES :R:`sample_coverage` (``length.out = 100``).
     min_counts
-        Skip transcripts with fewer than this many reads. Default 10
-        — below this the curve is too noisy to interpret.
+        Skip transcripts with fewer than this many unique
+        ``(cell, UMI)`` molecules. Default 10 — below this the curve
+        is too noisy to interpret.
     remove_UTR
         When True, exclude UTR-only bins from the curve. Requires
         ``catalog.cds``; raises if absent.
@@ -74,8 +92,10 @@ def coverage_profile(
     -------
     pandas.DataFrame
         Long-form with columns ``tx_id``, ``bin`` (0..n_bins-1),
-        ``count``, ``length_quartile`` (1..4 by transcript length).
-        Use :func:`sclr.pl.gene_body_coverage` to plot.
+        ``depth`` (float32 in ``[0, 1]``: sampled per-base depth divided
+        by per-tx molecule count), ``length_quartile`` (1..4 by
+        transcript length). Use :func:`sclr.pl.gene_body_coverage` to
+        plot.
     """
     require_pysam()
     if "catalog" not in ldata.uns:
@@ -100,12 +120,18 @@ def coverage_profile(
             "pp.coverage_profile: remove_UTR=True needs catalog.cds, "
             "but the catalog has no CDS table."
         )
+    if n_bins < 2:
+        raise ValidationError(
+            f"pp.coverage_profile: n_bins={n_bins}; expected ≥ 2."
+        )
 
     geo = _build_tx_geometry(cat, tx_subset, remove_UTR=remove_UTR)
 
-    counts_per_tx: dict[str, np.ndarray] = {
-        tx: np.zeros(n_bins, dtype=np.int64) for tx in tx_subset
+    depth_per_tx: dict[str, np.ndarray] = {
+        tx: np.zeros(g["mrna_len"], dtype=np.int32)
+        for tx, g in geo.items()
     }
+    reads_per_tx: dict[str, int] = {tx: 0 for tx in geo}
     paths = _coerce_bam_paths(bam_paths)
 
     bam_bc_to_cell = build_bam_bc_to_cell(
@@ -123,24 +149,23 @@ def coverage_profile(
                 bam_bc_to_cell=bam_bc_to_cell,
                 cb_tag=cb_tag, ub_tag=ub_tag,
                 min_mapq=min_mapq,
-                n_bins=n_bins,
-                counts_per_tx=counts_per_tx,
+                depth_per_tx=depth_per_tx,
+                reads_per_tx=reads_per_tx,
             )
 
+    # Sample at n_bins equally-spaced mRNA positions (FLAMES sample_coverage).
     keep_rows: list[dict] = []
     lengths = {
-        tx: g["mrna_len"] for tx, g in geo.items() if counts_per_tx[tx].sum() >= min_counts
+        tx: g["mrna_len"]
+        for tx, g in geo.items()
+        if reads_per_tx[tx] >= min_counts
     }
     if not lengths:
-        empty = pd.DataFrame(columns=["tx_id", "bin", "count", "length_quartile"])
+        empty = pd.DataFrame(columns=["tx_id", "bin", "depth", "length_quartile"])
         if write:
             ldata.uns[key_added] = empty
         return empty
-    # pd.qcut with custom integer labels requires the number of labels
-    # to match the number of resulting bins AFTER duplicates="drop";
-    # with very few transcripts (typical in tests / on small genes) the
-    # 4 default quantile edges collapse to fewer unique edges. Drop the
-    # custom labels and re-label by integer rank afterward.
+
     lens_series = pd.Series(lengths)
     if len(lens_series) <= 1 or lens_series.nunique() <= 1:
         qs = pd.Series(1, index=lens_series.index, dtype=int)
@@ -149,18 +174,23 @@ def coverage_profile(
         unique_intervals = cut.cat.categories
         rank = {iv: i + 1 for i, iv in enumerate(unique_intervals)}
         qs = cut.map(rank).astype(int)
-    for tx, arr in counts_per_tx.items():
-        total = int(arr.sum())
-        if total < min_counts:
+
+    for tx, depth in depth_per_tx.items():
+        n_reads = reads_per_tx[tx]
+        if n_reads < min_counts:
             continue
+        mrna_len = geo[tx]["mrna_len"]
+        positions = np.round(np.linspace(0, mrna_len - 1, n_bins)).astype(np.int64)
+        sampled = depth[positions].astype(np.float32) / float(n_reads)
         q = int(qs.loc[tx]) if tx in qs.index else 0
-        for bin_idx, c in enumerate(arr):
+        for bin_idx, val in enumerate(sampled):
             keep_rows.append({
                 "tx_id": tx,
                 "bin": bin_idx,
-                "count": int(c),
+                "depth": float(val),
                 "length_quartile": q,
             })
+
     df = pd.DataFrame(keep_rows)
     if write:
         ldata.uns[key_added] = df
@@ -182,7 +212,12 @@ def _coerce_bam_paths(bam_paths) -> list[Path]:
 
 
 def _build_tx_geometry(catalog, tx_ids: list[str], *, remove_UTR: bool) -> dict[str, dict]:
-    """Per-tx: chrom / strand / sorted exon segments (CDS-only if remove_UTR) / mrna_len."""
+    """Per-tx: chrom / strand / sorted exon segments (CDS-only if remove_UTR) / mrna_len.
+
+    ``segments`` are stored in mRNA order (5'→3'): ascending by genomic
+    start on the + strand, reversed on the - strand. Coordinates are
+    GTF 1-based inclusive.
+    """
     out: dict[str, dict] = {}
     exons_by_tx = {
         str(k): v.sort_values("start")
@@ -208,7 +243,7 @@ def _build_tx_geometry(catalog, tx_ids: list[str], *, remove_UTR: bool) -> dict[
         segments = list(zip(starts.tolist(), ends.tolist()))
         if strand == "-":
             segments = list(reversed(segments))
-        # 1-based GTF inclusive coords
+        # GTF 1-based inclusive coords
         mrna_len = sum(e - s + 1 for s, e in segments)
         if mrna_len <= 0:
             continue
@@ -229,22 +264,39 @@ def _walk_one_bam(
     bam_bc_to_cell: dict[str, str],
     cb_tag: str, ub_tag: str,
     min_mapq: int,
-    n_bins: int,
-    counts_per_tx: dict[str, np.ndarray],
+    depth_per_tx: dict[str, np.ndarray],
+    reads_per_tx: dict[str, int],
 ) -> None:
-    """Per-tx, count reads spanning the transcript's exons; bin by mRNA midpoint."""
+    """Per-tx: accumulate per-base read depth from CIGAR blocks.
+
+    Each unique ``(tx, cell, UMI)`` molecule contributes ``+1`` to depth
+    at every mRNA position covered by its CIGAR blocks. Reads outside
+    the transcript's exons (within the fetch window) contribute 0.
+    """
     af = bh.af
-    seen_umi: set[tuple[str, str, str]] = set()  # (tx_id, cell, umi)
-    # Process per-tx to keep memory bounded for large catalogs.
     for tx, g in geometry.items():
         bam_chrom = chrom_map.get(g["chrom"])
         if bam_chrom is None:
             continue
-        seg_starts = [s for s, _ in g["segments"]]
-        seg_ends = [e for _, e in g["segments"]]
-        # GTF 1-based inclusive → pysam 0-based half-open fetch
-        fetch_start = min(seg_starts) - 1
-        fetch_end = max(seg_ends)
+        segments = g["segments"]
+        strand = g["strand"]
+        depth = depth_per_tx[tx]
+        # Pre-compute per-segment 0-based-half-open genomic range + the
+        # cumulative mRNA offset of the segment's 5' end (in mRNA order).
+        segs_for_overlap: list[tuple[int, int, int, str, int, int]] = []
+        cum = 0
+        for s_gtf, e_gtf in segments:
+            seg_g_lo = s_gtf - 1            # 0-based start
+            seg_g_hi = e_gtf                 # 0-based exclusive end
+            seg_len = e_gtf - s_gtf + 1
+            # For - strand we still iterate segments in mRNA order, but
+            # mRNA-position math flips.
+            segs_for_overlap.append((seg_g_lo, seg_g_hi, cum, strand, s_gtf, e_gtf))
+            cum += seg_len
+
+        fetch_start = min(s for s, _ in segments) - 1
+        fetch_end = max(e for _, e in segments)
+        seen_umi: set[tuple[str, str]] = set()
         for read in af.fetch(bam_chrom, max(0, fetch_start), fetch_end):
             if read.is_unmapped or read.is_secondary or read.is_supplementary:
                 continue
@@ -262,36 +314,37 @@ def _walk_one_bam(
             except KeyError:
                 umi = ""
             if umi:
-                key = (tx, cell, umi)
+                key = (cell, umi)
                 if key in seen_umi:
                     continue
                 seen_umi.add(key)
             blocks = read.get_blocks()
             if not blocks:
                 continue
-            read_start = min(b[0] for b in blocks)
-            read_end = max(b[1] for b in blocks)
-            mid = (read_start + read_end - 1) // 2
-            mrna_pos = _genomic_to_mrna(mid, g["segments"], g["strand"])
-            if mrna_pos is None:
-                continue
-            bin_idx = int(mrna_pos / g["mrna_len"] * n_bins)
-            if bin_idx >= n_bins:
-                bin_idx = n_bins - 1
-            counts_per_tx[tx][bin_idx] += 1
-
-
-def _genomic_to_mrna(pos: int, segments, strand: str) -> Optional[int]:
-    """Convert a genomic position to mRNA-relative position (0 = 5' end).
-
-    Returns None if the position is not within any exon segment.
-    """
-    cum = 0
-    for s, e in segments:
-        if s <= pos <= e:
-            if strand == "+":
-                return cum + (pos - s)
-            else:
-                return cum + (e - pos)
-        cum += (e - s + 1)
-    return None
+            molecule_contributed = False
+            for b_start, b_end in blocks:
+                # b is 0-based half-open
+                for seg_g_lo, seg_g_hi, cum_mrna, st, s_gtf, e_gtf in segs_for_overlap:
+                    lo = max(b_start, seg_g_lo)
+                    hi = min(b_end, seg_g_hi)
+                    if lo >= hi:
+                        continue
+                    # Overlap [lo, hi) in 0-based half-open genomic.
+                    if st == "+":
+                        # mRNA pos for genomic position p (0-based) =
+                        #   cum_mrna + (p - seg_g_lo)
+                        m_lo = cum_mrna + (lo - seg_g_lo)
+                        m_hi = cum_mrna + (hi - seg_g_lo)  # exclusive
+                        depth[m_lo:m_hi] += 1
+                    else:
+                        # - strand: segments are in mRNA order (5' first
+                        # = largest genomic start). For genomic position
+                        # p, mRNA pos = cum_mrna + (seg_g_hi - 1 - p).
+                        # Overlap genomic [lo, hi) reverses to mRNA
+                        # [cum_mrna + (seg_g_hi - hi), cum_mrna + (seg_g_hi - lo)).
+                        m_lo = cum_mrna + (seg_g_hi - hi)
+                        m_hi = cum_mrna + (seg_g_hi - lo)
+                        depth[m_lo:m_hi] += 1
+                    molecule_contributed = True
+            if molecule_contributed:
+                reads_per_tx[tx] += 1

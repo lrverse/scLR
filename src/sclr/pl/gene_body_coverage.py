@@ -1,4 +1,4 @@
-"""5'→3' gene-body coverage plot — the FLAMESv2 / Allos QC.
+"""5'→3' gene-body coverage plot — FLAMES-equivalent QC.
 
 Aggregates a per-transcript binned coverage table (produced by
 :func:`sclr.pp.coverage_profile`) into a single curve (or one curve
@@ -96,7 +96,7 @@ def gene_body_coverage(
             "pp.coverage_profile yield any transcripts above `min_counts`?"
         )
 
-    required = ("tx_id", "bin", "count")
+    required = ("tx_id", "bin", "depth")
     missing = [c for c in required if c not in coverage_df.columns]
     if missing:
         raise ValidationError(
@@ -116,13 +116,13 @@ def gene_body_coverage(
 
     if normalize == "per_tx":
         per_tx = coverage_df.pivot_table(
-            index="tx_id", columns="bin", values="count", fill_value=0,
+            index="tx_id", columns="bin", values="depth", fill_value=0,
         )
         row_sums = per_tx.sum(axis=1).replace(0, np.nan)
         per_tx_n = per_tx.div(row_sums, axis=0).fillna(0.0)
     else:
         per_tx_n = coverage_df.pivot_table(
-            index="tx_id", columns="bin", values="count", fill_value=0,
+            index="tx_id", columns="bin", values="depth", fill_value=0,
         )
 
     if detailed:
@@ -149,7 +149,7 @@ def gene_body_coverage(
     ax.set_xlabel("Position along transcript (5' → 3')")
     ax.set_ylabel(
         "Mean per-tx normalized coverage" if normalize == "per_tx"
-        else "Raw counts per bin"
+        else "Mean per-molecule depth"
     )
     ax.set_xlim(0, n_bins - 1)
     ax.spines["top"].set_visible(False)

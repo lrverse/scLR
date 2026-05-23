@@ -1,4 +1,4 @@
-"""Tests for ``sclr.tl.classify_dtu_vs_dge`` (MARVEL 4-class).
+"""Tests for ``sclr.tl.classify_dtu_vs_dge`` (MARVEL-inspired 4-class).
 
 We hand-roll DTU + DGE result blocks rather than running the full
 upstream tests in every test — it keeps the test fast and isolates
@@ -23,7 +23,7 @@ from sclr._exceptions import ValidationError
 # ---------------------------------------------------------------------------
 
 
-def _make_ld(genes=("G_coord", "G_oppose", "G_switch", "G_complex", "G_neither")):
+def _make_ld(genes=("G_coord", "G_oppose", "G_switch", "G_dge_only", "G_neither")):
     """LongData with 3 cells, gene/tx modalities."""
     n_genes = len(genes)
     cells = ["c1", "c2", "c3"]
@@ -75,8 +75,8 @@ class TestFourLabels:
             # switch_only: DTU sig, DGE not sig
             {"gene_id": "G_switch", "group_a": "A", "group_b": "B",
              "p_adj": 1e-6, "delta_pi": 0.5},
-            # complex: DTU NOT sig, DGE sig
-            {"gene_id": "G_complex", "group_a": "A", "group_b": "B",
+            # dge_only: DTU NOT sig, DGE sig
+            {"gene_id": "G_dge_only", "group_a": "A", "group_b": "B",
              "p_adj": 0.9, "delta_pi": 0.0},
             # neither: DTU not sig, DGE not sig → not in output
             {"gene_id": "G_neither", "group_a": "A", "group_b": "B",
@@ -89,7 +89,7 @@ class TestFourLabels:
              "logfc": -2.0, "p_adj": 1e-6},  # gene up in A, DTU says B
             {"gene_id": "G_switch", "group_a": "A", "group_b": "B",
              "logfc": 0.05, "p_adj": 0.8},  # not sig
-            {"gene_id": "G_complex", "group_a": "A", "group_b": "B",
+            {"gene_id": "G_dge_only", "group_a": "A", "group_b": "B",
              "logfc": 2.0, "p_adj": 1e-6},  # DGE sig, DTU not
             {"gene_id": "G_neither", "group_a": "A", "group_b": "B",
              "logfc": 0.05, "p_adj": 0.8},
@@ -103,7 +103,7 @@ class TestFourLabels:
         assert str(res.xs("G_coord", level="gene_id")["label"].iloc[0]) == "coordinated"
         assert str(res.xs("G_oppose", level="gene_id")["label"].iloc[0]) == "opposing"
         assert str(res.xs("G_switch", level="gene_id")["label"].iloc[0]) == "switch_only"
-        assert str(res.xs("G_complex", level="gene_id")["label"].iloc[0]) == "complex"
+        assert str(res.xs("G_dge_only", level="gene_id")["label"].iloc[0]) == "dge_only"
         # G_neither is dropped by default.
         assert "G_neither" not in res.index.get_level_values("gene_id")
 
@@ -142,10 +142,10 @@ class TestEffectSizeGuardrails:
              "logfc": 2.0, "p_adj": 1e-6},
         ])
         # p-value sig BUT |delta_pi|=0.05 < 0.10 → DTU not "sig"
-        # → DGE sig only → complex
+        # → DGE sig only → dge_only
         tl.classify_dtu_vs_dge(ld, dge_df=dge_df, min_abs_delta_pi=0.10)
         res = ld.gene.uns["dtu_vs_dge"]["results"]
-        assert str(res.iloc[0]["label"]) == "complex"
+        assert str(res.iloc[0]["label"]) == "dge_only"
 
     def test_min_abs_logfc(self):
         ld = _make_ld(genes=("G_tiny",))

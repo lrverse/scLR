@@ -366,7 +366,7 @@ class TranscriptCatalog:
         )
 
     # ------------------------------------------------------------------
-    # Splice graph + bubble detection (Allos)
+    # Splice graph + bubble detection
     # ------------------------------------------------------------------
 
     def build_splice_graph(
@@ -388,19 +388,19 @@ class TranscriptCatalog:
         )
 
     # ------------------------------------------------------------------
-    # Per-process transcript-geometry cache (Allos `register_transcripts`)
+    # Per-process transcript-geometry cache
     # ------------------------------------------------------------------
 
     def register(self, tx_id: str, data=None):
         """Cache or fetch parsed transcript geometry on the catalog.
 
-        DESIGN §5: Allos-style ``register_transcripts``. Plotting loops
-        (``pl.tracks`` / ``pl.read_stack`` / ``pl.coverage``) call this
-        with ``tx_id`` only to fetch a memoized geometry record
-        (exons, CDS, UTR coords + mRNA length). The first call for a
-        given ``tx_id`` builds the record from ``self.exons`` / ``cds``
-        / ``utr`` and stores it; subsequent calls return it without
-        re-walking the catalog tables.
+        DESIGN §5. Plotting loops (``pl.tracks`` / ``pl.read_stack`` /
+        ``pl.coverage``) call this with ``tx_id`` only to fetch a
+        memoized geometry record (exons, CDS, UTR coords + mRNA
+        length). The first call for a given ``tx_id`` builds the
+        record from ``self.exons`` / ``cds`` / ``utr`` and stores it;
+        subsequent calls return it without re-walking the catalog
+        tables.
 
         Parameters
         ----------
