@@ -4,40 +4,37 @@ Consumes ``ldata.gene.uns[key]['results']`` written by :func:`sclr.tl.dtu`.
 The result table is multi-indexed by ``(gene_id, group_a, group_b)``;
 this function plots **one pair** at a time. When the table contains
 exactly one pair, ``group_a`` / ``group_b`` are auto-detected.
+
+The volcano drawing primitives (categorization, scatter, legend,
+threshold lines, label selection) live in :mod:`sclr.pl._volcano` and
+are shared with :func:`sclr.pl.apa_volcano`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal, Optional, Sequence, Union
+from typing import Optional, Sequence, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
-from matplotlib.lines import Line2D
 
-from sclr._constants import TRANSCRIPT
 from sclr._exceptions import ValidationError
 from sclr.core.longdata import LongData
-from sclr.pl._palettes import PaletteSpec, resolve_palette
-from sclr.pl._utils import (
-    _finalize_ax,
-    draw_threshold_lines,
-    place_labels,
-    prepare_ax,
-)
-
-# Drawing order = list order, so NS is drawn first (bottom) and
-# "up"/"down" last (on top). The legend reverses this so the
-# meaningful categories appear first.
-DEFAULT_CATEGORY_ORDER: tuple[str, ...] = (
-    "NS",
-    "p_only",
-    "effect_only",
-    "down",
-    "up",
+from sclr.pl._palettes import PaletteSpec
+from sclr.pl._utils import _finalize_ax, place_labels, prepare_ax
+from sclr.pl._volcano import (
+    DEFAULT_CATEGORY_ORDER,
+    LabelBy,
+    attach_volcano_legend,
+    categorize,
+    draw_scatter_by_category,
+    draw_threshold_overlay,
+    neg_log10_safe,
+    select_top_for_labels,
+    validate_category_order,
 )
 
 
@@ -52,7 +49,7 @@ def dtu_volcano(
     pvalue_thresh: float = 0.05,
     effect_thresh: float = 0.1,
     label_top: int = 10,
-    label_by: Literal["combined", "p", "effect"] = "combined",
+    label_by: LabelBy = "combined",
     label_col: Optional[str] = None,
     label_kwargs: Optional[Mapping] = None,
     arrow_kwargs: Optional[Mapping] = None,
@@ -103,11 +100,13 @@ def dtu_volcano(
         Number of points to annotate with text labels (0 disables).
     label_by
         Ranking metric for label selection:
-        - ``"combined"`` → ``|effect| * -log10(p)`` (the EnhancedVolcano
+
+        - ``"combined"`` → ``|effect| * -log10(p)`` (EnhancedVolcano
           convention; balances effect-size and significance).
         - ``"p"`` → smallest p first.
         - ``"effect"`` → largest ``|effect|`` first.
-        Labels are drawn only for points that pass BOTH thresholds.
+
+        Labels are drawn only for points categorized as ``up`` or ``down``.
     label_col
         Column in ``ldata.gene.var`` used as the label text. ``None``
         (default) labels with the raw gene_id. Typical use:
@@ -121,12 +120,10 @@ def dtu_volcano(
         Order of the 5 categories. Determines z-order (later = on top)
         and legend order (legend reverses; see ``legend_kwargs`` to
         override). Must be a permutation of
-        :data:`DEFAULT_CATEGORY_ORDER`.
+        :data:`~sclr.pl._volcano.DEFAULT_CATEGORY_ORDER`.
     point_size, point_alpha, point_edge_color, point_edge_width,
     scatter_kwargs
         Forwarded to :meth:`matplotlib.axes.Axes.scatter`.
-        ``scatter_kwargs`` overrides individual kwargs and gives full
-        access to ``marker``, ``linewidths``, etc.
     threshold_lines, threshold_line_kwargs
         Draw dashed cutoff lines at ``±effect_thresh`` (vertical) and
         ``-log10(pvalue_thresh)`` (horizontal). ``threshold_line_kwargs``
@@ -153,13 +150,14 @@ def dtu_volcano(
     df = _fetch_results(ldata, key)
     sub, ga, gb = _select_pair(df, group_a, group_b)
     _validate_columns(sub, pvalue_col, effect_col)
-    _validate_category_order(category_order)
+    validate_category_order(category_order, caller="pl.dtu_volcano")
 
     eff = sub[effect_col].to_numpy(dtype=float)
     p = sub[pvalue_col].to_numpy(dtype=float)
-    neglog_p = _neg_log10(p)
-    categories = _categorize(eff, p, pvalue_thresh=pvalue_thresh, effect_thresh=effect_thresh)
-    color_map = resolve_palette(category_order, palette)
+    neglog_p = neg_log10_safe(p)
+    categories = categorize(
+        eff, p, pvalue_thresh=pvalue_thresh, effect_thresh=effect_thresh,
+    )
 
     ax = prepare_ax(
         ax,
@@ -170,66 +168,45 @@ def dtu_volcano(
         ylabel=ylabel if ylabel is not None else f"−log10({pvalue_col})",
     )
 
-    scatter_base: dict = {
-        "s": point_size,
-        "alpha": point_alpha,
-        "edgecolor": point_edge_color,
-        "linewidths": point_edge_width,
-    }
-    if scatter_kwargs:
-        scatter_base.update(scatter_kwargs)
-
-    handles: list[Line2D] = []
-    for cat in category_order:
-        mask = categories == cat
-        n_cat = int(mask.sum())
-        if mask.any():
-            ax.scatter(
-                eff[mask], neglog_p[mask],
-                color=color_map[cat],
-                label=_category_label(cat, n=n_cat),
-                **scatter_base,
-            )
-        # Always emit a legend handle (with count, including 0) so legends
-        # are stable across pairs that differ in which categories are populated.
-        handles.append(
-            _legend_proxy(cat, color_map[cat], point_size, point_alpha, n=n_cat)
-        )
+    handles, _ = draw_scatter_by_category(
+        ax=ax,
+        eff=eff, neglog_p=neglog_p, categories=categories,
+        palette=palette, category_order=category_order,
+        point_size=point_size, point_alpha=point_alpha,
+        point_edge_color=point_edge_color, point_edge_width=point_edge_width,
+        scatter_kwargs=scatter_kwargs,
+    )
 
     if threshold_lines:
-        draw_threshold_lines(
-            ax,
-            vlines=(-effect_thresh, effect_thresh),
-            hlines=(-np.log10(pvalue_thresh),),
-            line_kwargs=threshold_line_kwargs,
+        draw_threshold_overlay(
+            ax=ax,
+            pvalue_thresh=pvalue_thresh, effect_thresh=effect_thresh,
+            threshold_line_kwargs=threshold_line_kwargs,
         )
 
     if label_top > 0:
-        _draw_labels(
-            ax=ax,
-            ldata=ldata,
-            gene_ids=sub.index.get_level_values("gene_id").to_numpy()
-                     if "gene_id" in sub.index.names
-                     else sub["gene_id"].to_numpy(),
-            eff=eff,
-            neglog_p=neglog_p,
-            p=p,
-            categories=categories,
-            pvalue_thresh=pvalue_thresh,
-            effect_thresh=effect_thresh,
-            label_top=label_top,
-            label_by=label_by,
-            label_col=label_col,
-            text_kwargs=label_kwargs,
-            arrow_kwargs=arrow_kwargs,
-            use_adjusttext=use_adjusttext,
+        order = select_top_for_labels(
+            eff=eff, p=p, neglog_p=neglog_p, categories=categories,
+            label_top=label_top, label_by=label_by,
+            caller="pl.dtu_volcano",
         )
+        if order.size:
+            gene_ids = (
+                sub.index.get_level_values("gene_id").to_numpy()
+                if "gene_id" in sub.index.names
+                else sub["gene_id"].to_numpy()
+            )
+            labels = _resolve_label_text(ldata, gene_ids[order], label_col)
+            place_labels(
+                ax,
+                eff[order], neglog_p[order], labels,
+                text_kwargs=label_kwargs,
+                arrow_kwargs=arrow_kwargs,
+                use_adjusttext=use_adjusttext,
+            )
 
     if legend:
-        lkw: dict = {"loc": "best", "fontsize": 8, "frameon": False}
-        if legend_kwargs:
-            lkw.update(legend_kwargs)
-        ax.legend(handles=list(reversed(handles)), **lkw)
+        attach_volcano_legend(ax=ax, handles=handles, legend_kwargs=legend_kwargs)
 
     if xlim is not None:
         ax.set_xlim(*xlim)
@@ -318,130 +295,6 @@ def _validate_columns(sub: pd.DataFrame, pvalue_col: str, effect_col: str) -> No
             f"pl.dtu_volcano: result columns missing: {missing!r}; "
             f"available: {sorted(sub.columns)}."
         )
-
-
-def _validate_category_order(category_order: Sequence[str]) -> None:
-    seen = set(category_order)
-    expected = set(DEFAULT_CATEGORY_ORDER)
-    if seen != expected:
-        raise ValidationError(
-            f"pl.dtu_volcano: category_order must be a permutation of "
-            f"{sorted(expected)}; got {sorted(seen)}."
-        )
-
-
-def _neg_log10(p: np.ndarray) -> np.ndarray:
-    """``-log10(p)`` with safe handling of zeros / NaNs.
-
-    Exact zeros are mapped to the smallest non-zero p value among the
-    input so they remain finite and plot at the top of the panel.
-    """
-    p_safe = np.asarray(p, dtype=float).copy()
-    with np.errstate(invalid="ignore"):
-        nz = p_safe > 0
-    if not nz.any():
-        p_floor = np.finfo(float).tiny
-    else:
-        p_floor = p_safe[nz].min()
-    p_safe = np.where(p_safe > 0, p_safe, p_floor)
-    return -np.log10(p_safe)
-
-
-def _categorize(
-    eff: np.ndarray,
-    p: np.ndarray,
-    *,
-    pvalue_thresh: float,
-    effect_thresh: float,
-) -> np.ndarray:
-    """Return per-row category labels (string array)."""
-    abs_eff = np.abs(eff)
-    sig_p = p < pvalue_thresh
-    big_eff = abs_eff >= effect_thresh
-
-    cats = np.full(eff.shape, "NS", dtype=object)
-    cats[sig_p & ~big_eff] = "p_only"
-    cats[~sig_p & big_eff] = "effect_only"
-    cats[sig_p & big_eff & (eff > 0)] = "up"
-    cats[sig_p & big_eff & (eff < 0)] = "down"
-    return cats
-
-
-def _category_label(cat: str, *, n: int) -> str:
-    pretty = {
-        "NS":          "NS",
-        "p_only":      "p < α only",
-        "effect_only": "|Δπ| only",
-        "down":        "down",
-        "up":          "up",
-    }[cat]
-    return f"{pretty} (n={n})"
-
-
-def _legend_proxy(
-    cat: str,
-    color: str,
-    point_size: float,
-    point_alpha: float,
-    *,
-    n: Optional[int] = None,
-) -> Line2D:
-    """Build a proxy artist for the legend (size-normalized marker)."""
-    label = _category_label(cat, n=n) if n is not None else cat
-    return Line2D(
-        [0], [0], marker="o", linestyle="none",
-        markerfacecolor=color, markeredgecolor="none",
-        markersize=max(4.0, np.sqrt(point_size)),
-        alpha=point_alpha, label=label,
-    )
-
-
-def _draw_labels(
-    *,
-    ax: Axes,
-    ldata: LongData,
-    gene_ids: np.ndarray,
-    eff: np.ndarray,
-    neglog_p: np.ndarray,
-    p: np.ndarray,
-    categories: np.ndarray,
-    pvalue_thresh: float,
-    effect_thresh: float,
-    label_top: int,
-    label_by: str,
-    label_col: Optional[str],
-    text_kwargs: Optional[Mapping],
-    arrow_kwargs: Optional[Mapping],
-    use_adjusttext: Optional[bool],
-) -> None:
-    sig_mask = np.isin(categories, ("up", "down"))
-    if not sig_mask.any():
-        return
-
-    if label_by == "combined":
-        score = np.abs(eff) * neglog_p
-    elif label_by == "p":
-        score = -np.log10(np.where(p > 0, p, np.finfo(float).tiny))
-    elif label_by == "effect":
-        score = np.abs(eff)
-    else:
-        raise ValidationError(
-            f"label_by must be 'combined', 'p', or 'effect'; got {label_by!r}."
-        )
-    score = np.where(sig_mask, score, -np.inf)
-
-    n_to_label = min(label_top, int(sig_mask.sum()))
-    if n_to_label <= 0:
-        return
-    order = np.argpartition(-score, n_to_label - 1)[:n_to_label]
-    labels = _resolve_label_text(ldata, gene_ids[order], label_col)
-    place_labels(
-        ax,
-        eff[order], neglog_p[order], labels,
-        text_kwargs=text_kwargs,
-        arrow_kwargs=arrow_kwargs,
-        use_adjusttext=use_adjusttext,
-    )
 
 
 def _resolve_label_text(

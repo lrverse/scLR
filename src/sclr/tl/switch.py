@@ -1,4 +1,19 @@
-"""Isoform switch detection along a covariate.
+"""Isoform switch detection between cell sub-groups.
+
+``along`` must be a **categorical / string** column on
+``ldata.gene.obs`` — typically a cell-type, cluster, region, or
+condition label. The function picks unordered pairs of states (via
+``contrasts=...``) and, for each pair and each gene, tests whether the
+dominant transcript's per-cell proportion differs between the two
+sub-groups.
+
+For **continuous** trajectories (pseudotime, Slingshot lineages,
+Palantir fate weights) use :func:`sclr.tl.traj_switch` instead — it
+handles the per-lineage spline fits, branch-aware testing, and
+switch-point estimation that quantile-binning a numeric ``along`` cannot
+do honestly. ``tl.switch`` raises :class:`ValidationError` if ``along``
+points at a numeric column, pointing the caller at the right entry
+point.
 
 Method-aware dispatcher between two switch tests:
 
@@ -62,45 +77,37 @@ _RESULT_COLS = [
 def _resolve_states(
     col: pd.Series,
     *,
-    ref_state, alt_state, n_bins: int,
+    ref_state, alt_state,
 ) -> tuple[np.ndarray, list, object, object]:
     """Return (per-cell state array, ordered unique states, ref, alt).
 
-    Numeric covariate ⇒ qcut into ``n_bins`` quantile bins; default ref/alt
-    are the extreme bins. Categorical/string covariate ⇒ default ref/alt
-    are the first and last observed states (sorted).
+    ``col`` must be categorical / string. Categorical dtype preserves
+    its declared ``categories`` order; plain object / string columns
+    sort their observed unique values. Default ref/alt are the first
+    and last entries of that ordered set. Numeric ``col`` is rejected
+    upstream in :func:`switch` with a hint pointing at
+    :func:`tl.traj_switch`.
     """
-    if pd.api.types.is_numeric_dtype(col):
-        bins = pd.qcut(col, q=n_bins, labels=False, duplicates="drop")
-        states = bins.astype("Int64").to_numpy()
-        unique_states = sorted([int(s) for s in pd.unique(bins.dropna())])
-        if ref_state is None:
-            ref_state = unique_states[0]
-        if alt_state is None:
-            alt_state = unique_states[-1]
-        ref_state = int(ref_state)
-        alt_state = int(alt_state)
+    valid = col.notna().to_numpy()
+    states = np.full(len(col), None, dtype=object)
+    states[valid] = col.loc[valid].astype(str).to_numpy()
+    if isinstance(col.dtype, pd.CategoricalDtype):
+        observed = set(states[valid].tolist())
+        unique_states = [
+            str(cat) for cat in col.cat.categories if str(cat) in observed
+        ]
     else:
-        valid = col.notna().to_numpy()
-        states = np.full(len(col), None, dtype=object)
-        states[valid] = col.loc[valid].astype(str).to_numpy()
-        if isinstance(col.dtype, pd.CategoricalDtype):
-            observed = set(states[valid].tolist())
-            unique_states = [
-                str(cat) for cat in col.cat.categories if str(cat) in observed
-            ]
-        else:
-            unique_states = sorted(pd.unique(pd.Series(states[valid])).tolist())
-        if len(unique_states) < 2:
-            raise ValidationError(
-                "tl.switch: along has fewer than 2 distinct states."
-            )
-        if ref_state is None:
-            ref_state = unique_states[0]
-        if alt_state is None:
-            alt_state = unique_states[-1]
-        ref_state = str(ref_state)
-        alt_state = str(alt_state)
+        unique_states = sorted(pd.unique(pd.Series(states[valid])).tolist())
+    if len(unique_states) < 2:
+        raise ValidationError(
+            "tl.switch: along has fewer than 2 distinct states."
+        )
+    if ref_state is None:
+        ref_state = unique_states[0]
+    if alt_state is None:
+        alt_state = unique_states[-1]
+    ref_state = str(ref_state)
+    alt_state = str(alt_state)
     return states, unique_states, ref_state, alt_state
 
 
@@ -311,26 +318,25 @@ def switch(
     *,
     method: SwitchMethod = "delta_pi_ttest",
     contrasts: SwitchContrasts = "auto",
-    ref_state: Optional[Union[str, float]] = None,
-    alt_state: Optional[Union[str, float]] = None,
+    ref_state: Optional[str] = None,
+    alt_state: Optional[str] = None,
     layer: str = "proportion",
     counts_layer: Optional[str] = None,
-    n_bins: int = 10,
     min_delta_pi: float = 0.2,
     fdr_threshold: float = 0.05,
     key_added: str = "switch",
     copy: bool = False,
 ) -> Optional[LongData]:
-    """Detect per-gene isoform switching along ``along``.
+    """Detect per-gene isoform switching between cell sub-groups.
 
     Parameters
     ----------
     along
-        Column resolved on ``ldata.gene.obs`` carrying the covariate.
-        Numeric ⇒ qcut into ``n_bins`` quantile bins (extremes compared
-        by default); categorical / string ⇒ first vs last unique state
-        by default. Pass ``ref_state`` / ``alt_state`` to override the
-        single-pair default.
+        **Categorical / string** column on ``ldata.gene.obs`` carrying
+        the sub-group label (cell type, cluster, region, condition,
+        …). Numeric columns are rejected — use
+        :func:`sclr.tl.traj_switch` for continuous trajectories
+        (pseudotime, Slingshot / Palantir lineages).
     method
         ``"delta_pi_ttest"`` (default) — Welch t-test on dominant-tx
         per-cell proportion, consumes the proportion ``layer``.
@@ -350,14 +356,13 @@ def switch(
         results DataFrame; BH-FDR is applied **per-(group_a, group_b)
         stratum** (consistent with :func:`sclr.tl.dtu`).
     ref_state, alt_state
-        Specific values. Default: extremes (numeric ⇒ first / last bin;
-        categorical ⇒ first / last observed state).
+        Specific values. Default: first / last entry of the ordered
+        unique state set (ordered categoricals preserve their declared
+        order; plain strings sort).
     layer
         Proportion layer name for ``delta_pi_ttest`` (default ``"proportion"``).
     counts_layer
         Count source for ``jsd_chi2`` (``None`` ⇒ ``.X``).
-    n_bins
-        Quantile-bin count for a numeric ``along``.
     min_delta_pi
         ``delta_pi_ttest`` only — drop genes whose ``|delta_pi_max|``
         is below this in each contrast.
@@ -372,6 +377,12 @@ def switch(
     (gene-axis storage). Long-form: one row per
     ``(gene_id, group_a, group_b)`` triple, with method-specific
     columns (``jsd``/``is_switched`` populated only for ``jsd_chi2``).
+
+    Raises
+    ------
+    ValidationError
+        ``along`` is numeric; ``along`` is not on ``gene.obs``;
+        ``method`` unknown; ``along`` has fewer than 2 distinct states.
     """
     if copy:
         ldata = ldata.copy()
@@ -392,8 +403,20 @@ def switch(
         )
 
     col = ldata.gene.obs[along]
+    if pd.api.types.is_numeric_dtype(col):
+        raise ValidationError(
+            f"tl.switch: along={along!r} is numeric. tl.switch only "
+            "handles categorical along (cell-subgroup switches). For "
+            "continuous trajectories (pseudotime, Slingshot / Palantir "
+            "lineages) use sclr.tl.traj_switch — it supports per-lineage "
+            "spline fits, branch-aware testing, and switch-point "
+            "estimation. If you really want a quick categorical proxy, "
+            "manually bin the column first, e.g. "
+            f"ldata.gene.obs['{along}_bin'] = pd.qcut("
+            f"ldata.gene.obs['{along}'], q=5, labels=False).astype('category')."
+        )
     states, unique_states, ref_state, alt_state = _resolve_states(
-        col, ref_state=ref_state, alt_state=alt_state, n_bins=n_bins,
+        col, ref_state=ref_state, alt_state=alt_state,
     )
     pair_list = _resolve_contrasts(
         contrasts,
@@ -467,7 +490,7 @@ def switch(
                           else "<custom_pair_list>"),
             "ref_state": ref_state, "alt_state": alt_state,
             "layer": layer, "counts_layer": counts_layer,
-            "n_bins": n_bins, "min_delta_pi": min_delta_pi,
+            "min_delta_pi": min_delta_pi,
             "fdr_threshold": fdr_threshold,
         },
         tables={"results": df},

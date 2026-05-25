@@ -38,6 +38,7 @@ from sclr.bam.apa import recover_apa_from_bam
 from sclr.bam.editing import recover_editing_from_bam
 from sclr.bam.intra_read_coupling import intra_read_coupling
 from sclr.bam.junction import derive_junction_matrix
+from sclr.bam.nascent_mature import classify_nascent_mature
 from sclr.bam.pileup import SitePileup, pileup
 from sclr.bam.read_assignment import assign_reads_to_transcripts
 from sclr.bam.splicing_order import splicing_order
@@ -50,6 +51,7 @@ __all__ = [
     "assign_reads_to_transcripts",
     "build_bam_bc_to_cell",
     "build_chrom_map",
+    "classify_nascent_mature",
     "collect_umi_evidence",
     "derive_junction_matrix",
     "intra_read_coupling",

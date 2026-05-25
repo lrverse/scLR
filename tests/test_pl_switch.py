@@ -71,7 +71,19 @@ def _make_switch_ldata(*, along_dtype: str = "continuous") -> LongData:
 
     obs = pd.DataFrame(index=cells)
     if along_dtype == "continuous":
+        # Keep the raw pseudotime column for plot-side continuous tests
+        # (pl.switch_plot is continuous-capable on its own). Also derive
+        # a categorical proxy so tl.switch — categorical-only since v0.2,
+        # see tl.traj_switch for proper trajectory tests — has something
+        # to run on, populating the uns block the plot reads defaults
+        # from.
         obs["pseudotime"] = pt
+        stage_labels = pd.qcut(
+            pt, q=3, labels=["early", "mid", "late"],
+        )
+        obs["stage"] = pd.Categorical(
+            stage_labels, categories=["early", "mid", "late"], ordered=True,
+        )
     elif along_dtype == "categorical":
         labels = (
             ["early"] * (n_cells // 3)
@@ -88,8 +100,7 @@ def _make_switch_ldata(*, along_dtype: str = "continuous") -> LongData:
         var=pd.DataFrame(index=gene_ids),
     )
     ld = LongData({"gene": gene_ad, "transcript": tx_ad})
-    along = "pseudotime" if along_dtype == "continuous" else "stage"
-    tl.switch(ld, along=along, min_delta_pi=0.1, n_bins=5, layer="proportion")
+    tl.switch(ld, along="stage", min_delta_pi=0.1, layer="proportion")
     return ld
 
 
@@ -141,11 +152,13 @@ class TestSmoke:
 
 class TestAlongResolution:
     def test_pulls_along_from_params(self, ldata_switch_continuous):
-        # User omits along=; comes from tl.switch params
+        # User omits along=; the default flows through from tl.switch
+        # params, which now point at the categorical 'stage' proxy
+        # (numeric along is reserved for tl.traj_switch).
         ax = pl.switch_plot(ldata_switch_continuous, gene="G0", show=False)
-        # Drawing was over 5 bins (n_bins from params); we expect at
-        # least one stack collection for the area style
-        assert len(ax.collections) > 0
+        # Either area collections or bar patches are valid evidence that
+        # the default-along path drew something.
+        assert len(ax.collections) > 0 or len(ax.patches) > 0
         plt.close(ax.figure)
 
     def test_explicit_along_overrides(self, ldata_switch_continuous):
@@ -215,8 +228,12 @@ class TestOrdering:
 
 class TestStyle:
     def test_explicit_area_continuous(self, ldata_switch_continuous):
+        # Continuous plotting is decoupled from tl.switch; pass the
+        # numeric 'pseudotime' column explicitly to exercise the area
+        # path of pl.switch_plot.
         ax = pl.switch_plot(
-            ldata_switch_continuous, gene="G0", style="area", show=False,
+            ldata_switch_continuous, gene="G0",
+            along="pseudotime", style="area", show=False,
         )
         # stackplot creates PolyCollection objects in ax.collections
         assert len(ax.collections) >= 1
@@ -224,7 +241,8 @@ class TestStyle:
 
     def test_explicit_bar_continuous(self, ldata_switch_continuous):
         ax = pl.switch_plot(
-            ldata_switch_continuous, gene="G0", style="bar", show=False,
+            ldata_switch_continuous, gene="G0",
+            along="pseudotime", style="bar", show=False,
         )
         # bar plots create Rectangle patches
         assert len(ax.patches) > 0

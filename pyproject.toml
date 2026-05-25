@@ -53,6 +53,13 @@ spatial = ["splisosm>=0.1"]
 # Argelaguet et al. MOFA+ Bayesian group factor analysis. Without this
 # extras the call-time import raises ImportError pointing here.
 mofa = ["mofapy2>=0.7"]
+# Optional dependency family for sclr.tl.gene_velocity /
+# sclr.tl.isoform_velocity / pl.velocity_*. scVelo (Bergen et al.,
+# Nat Biotechnol 2020) supplies the kinetic model + transition graph;
+# scLR contributes the long-read-native unspliced/spliced layers via
+# bam.classify_nascent_mature. Without this extras the velocity entry
+# points raise ImportError pointing here.
+velocity = ["scvelo>=0.3"]
 
 [project.urls]
 Repository = "https://github.com/jefferyUstc/scLR"

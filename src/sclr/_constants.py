@@ -70,12 +70,20 @@ LAYERS_COUNT_LIKE:  Final[tuple[str, ...]] = ("counts", "normalized", "log1p")
 # Transcript layers extend count-like trio with isoform-specific transforms:
 #   em_counts : post-EM / oarfish refit ([31] LRGASP)
 #   tcc       : transcript-compatibility-class counts ([34] Isosceles)
+#   unspliced / spliced : long-read derived nascent / mature molecule
+#                         counts from bam.classify_nascent_mature
+#                         (scVelo-compatible layer names)
+#   velocity  : per-cell per-transcript velocity vector written by
+#               tl.isoform_velocity
 LAYERS_TRANSCRIPT:  Final[tuple[str, ...]] = LAYERS_COUNT_LIKE + (
     "proportion",
     "clr",
     "full_length_ratio",
     "em_counts",
     "tcc",
+    "unspliced",
+    "spliced",
+    "velocity",
 )
 LAYERS_JUNCTION:    Final[tuple[str, ...]] = LAYERS_COUNT_LIKE + ("clr",)
 # mod["event"].X is the ψ matrix (dense float32 with NaN). Inclusion/exclusion
@@ -290,6 +298,9 @@ UNS_TOOL_KEYS: Final[tuple[str, ...]] = (
     "dtu",
     "dsplice",
     "switch",
+    "traj_switch",
+    "gene_velocity",
+    "isoform_velocity",
     "intron_retention",
     "markers",
     "coverage_profile",

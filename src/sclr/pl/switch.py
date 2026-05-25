@@ -115,9 +115,11 @@ def switch_plot(
         - ``"explicit"`` — preserve the order of ``transcripts=``;
           requires ``transcripts`` to be supplied.
     bins
-        Number of bins for continuous ``along``. ``None`` uses
-        ``params['n_bins']`` from tl.switch, falling back to 10 when
-        params are missing.
+        Number of bins for continuous ``along``. ``None`` falls back to
+        10 — the plot's binning is independent of any prior
+        :func:`sclr.tl.switch` call (which is categorical-only as of
+        v0.2; for proper continuous-trajectory testing see
+        :func:`sclr.tl.traj_switch`).
     bin_strategy
         Forwarded to :func:`sclr.pl._utils.bin_continuous`. Ignored for
         categorical ``along``.
@@ -297,20 +299,20 @@ def _resolve_along(along: Optional[str], params: Mapping) -> str:
 
 
 def _resolve_bins(bins: Optional[int], params: Mapping) -> int:
+    """Pick a bin count for the continuous-along path.
+
+    pl.switch_plot owns its own binning; tl.switch no longer carries
+    ``n_bins`` (the numeric-along path was removed — see
+    :func:`sclr.tl.traj_switch` for proper trajectory tests). For
+    categorical ``along`` the value returned here is irrelevant —
+    :func:`_bin_along` discards it and uses the unique-category count.
+    """
     if bins is not None:
         if bins < 2:
             raise ValidationError(
                 f"pl.switch_plot: bins must be ≥ 2 (got {bins})."
             )
         return bins
-    if "n_bins" in params:
-        return int(params["n_bins"])
-    if params:
-        raise ValidationError(
-            "pl.switch_plot: switch result params are present but missing "
-            "'n_bins'. Pass bins= explicitly or rerun tl.switch with a "
-            "current scLR version."
-        )
     return 10
 
 

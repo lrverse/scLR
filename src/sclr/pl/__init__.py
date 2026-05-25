@@ -26,6 +26,7 @@ with :func:`tracks` via :mod:`matplotlib.gridspec` when a
 tracks-on-top layout is wanted.
 """
 
+from sclr.pl.apa import apa_pie, apa_volcano
 from sclr.pl.browser import browser
 from sclr.pl.coordination import coordinated_splicing_network, module_activity
 from sclr.pl.coverage import coverage
@@ -34,9 +35,11 @@ from sclr.pl.differential import (
     differential_variability_volcano,
 )
 from sclr.pl.dtu import dtu_volcano
+from sclr.pl.editing import editing_pie, editing_track
 from sclr.pl.embed import umap
 from sclr.pl.gene_body_coverage import gene_body_coverage
 from sclr.pl.intra_read_coupling import intra_read_coupling_heatmap
+from sclr.pl.ir_kinetics import ir_kinetics
 from sclr.pl.isoform_diversity import (
     isoform_diversity_violin,
     isoform_diversity_volcano,
@@ -53,24 +56,32 @@ from sclr.pl.protein_domains import protein_domains
 from sclr.pl.psi import psi_matrix
 from sclr.pl.rbp import rbp_association_dotplot
 from sclr.pl.read_stack import read_stack
+from sclr.pl.region_marker import region_marker_grid
 from sclr.pl.spatial import spatial
 from sclr.pl.spatial_isoform import spatial_isoform, spatial_isoform_pie
 from sclr.pl.splicing_order import splicing_order_arrows
 from sclr.pl.switch import switch_plot
 from sclr.pl.switch_grid import switch_grid
 from sclr.pl.tracks import tracks
+from sclr.pl.traj_switch import traj_switch_curves, traj_switch_heatmap
+from sclr.pl.velocity import velocity_phase, velocity_stream
 from sclr.pl.tss import tss_arch
 from sclr.pl.variability import splicing_variability_landscape, variability_heatmap
 
 __all__ = [
+    "apa_pie",
+    "apa_volcano",
     "browser",
     "coordinated_splicing_network",
     "coverage",
     "differential_coordination_networks",
     "differential_variability_volcano",
     "dtu_volcano",
+    "editing_pie",
+    "editing_track",
     "gene_body_coverage",
     "intra_read_coupling_heatmap",
+    "ir_kinetics",
     "isoform_diversity_violin",
     "isoform_diversity_volcano",
     "isoform_dotplot",
@@ -84,6 +95,7 @@ __all__ = [
     "psi_matrix",
     "rbp_association_dotplot",
     "read_stack",
+    "region_marker_grid",
     "sashimi",
     "spatial",
     "spatial_isoform",
@@ -93,6 +105,10 @@ __all__ = [
     "switch_grid",
     "switch_plot",
     "tracks",
+    "traj_switch_curves",
+    "traj_switch_heatmap",
+    "velocity_phase",
+    "velocity_stream",
     "tss_arch",
     "umap",
     "variability_heatmap",

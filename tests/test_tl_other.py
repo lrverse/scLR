@@ -166,14 +166,24 @@ class TestSwitch:
         # G1 should appear (strong switch between A and B)
         assert "G1" in res.index
 
-    def test_continuous_binned(self, ldata_event):
+    def test_numeric_along_raises_pointing_to_traj_switch(self, ldata_event):
+        # tl.switch is categorical-only since v0.2; numeric along must be
+        # rejected with a hint pointing at tl.traj_switch.
         pp.normalize_proportion(ldata_event)
-        # add a pseudotime
         ldata_event.gene.obs["pt"] = np.linspace(0, 1, ldata_event.n_obs)
-        tl.switch(ldata_event, along="pt", min_delta_pi=0.1, n_bins=5)
-        res = ldata_event.gene.uns["switch"]["results"]
-        # G1 should still show the switch from low- to high-pt cells
-        assert "G1" in res.index
+        with pytest.raises(ValidationError, match="traj_switch"):
+            tl.switch(ldata_event, along="pt", min_delta_pi=0.1)
+
+    def test_n_bins_kwarg_removed(self, ldata_event):
+        # n_bins was the qcut bin count for the numeric path. It's gone
+        # along with that path; passing it should now be a TypeError.
+        pp.normalize_proportion(ldata_event)
+        with pytest.raises(TypeError):
+            tl.switch(
+                ldata_event, along="cluster",
+                ref_state="A", alt_state="B",
+                n_bins=5,  # type: ignore[call-arg]
+            )
 
     def test_missing_along_raises(self, ldata_event):
         pp.normalize_proportion(ldata_event)

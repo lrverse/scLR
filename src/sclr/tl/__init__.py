@@ -32,6 +32,8 @@ from sclr.tl.region import celltype_isoform_matrix, region_isoform_marker
 from sclr.tl.spatial_isoform_test import spatial_isoform_test
 from sclr.tl.splicing_variability import splicing_variability
 from sclr.tl.switch import switch
+from sclr.tl.traj_switch import traj_switch
+from sclr.tl.velocity import gene_velocity, isoform_velocity
 from sclr.tl.wnn import wnn
 
 __all__ = [
@@ -55,6 +57,9 @@ __all__ = [
     "region_isoform_marker",
     "spatial_isoform_test",
     "splicing_variability",
+    "gene_velocity",
+    "isoform_velocity",
     "switch",
+    "traj_switch",
     "wnn",
 ]
