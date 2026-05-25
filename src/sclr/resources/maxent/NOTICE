@@ -1,0 +1,23 @@
+MaxEntScan score matrices
+=========================
+
+Source:
+    Yeo G, Burge C. Maximum entropy modeling of short sequence motifs
+    with applications to RNA splicing signals.
+    J Comput Biol. 2004;11(2-3):377-94.
+
+    Original Perl scripts: http://hollywood.mit.edu/burgelab/maxent/
+
+Python port these score matrices were taken from:
+    maxentpy v0.0.3 (https://github.com/kepbod/maxentpy)
+    License: MIT
+
+Files:
+    score5_matrix.txt   — 7-mer score table used by score5
+                          (5' splice site / donor; Yeo & Burge §2.2)
+    score3_matrix.txt   — 9 sub-matrix lookup for score3
+                          (3' splice site / acceptor; Yeo & Burge §2.4)
+
+The scoring algorithm itself is reimplemented in
+sclr._stats._maxent (also MIT-licensed under scLR's umbrella, with
+attribution to the maxentpy port that informed the implementation).

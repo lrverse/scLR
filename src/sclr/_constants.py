@@ -190,6 +190,15 @@ VAR_JUNCTION_COLS: Final[tuple[str, ...]] = (
     # Per-junction confidence (e.g., NanoSplicer best-vs-second probability).
     # NaN where unavailable.
     "confidence",
+    # Splice-site motif scores written by catalog.score_motifs / sclr.core
+    # .junction_motif.score_motifs. ``maxent_*`` are log2 scores (canonical
+    # range 8-12); ``spliceai_*`` are probabilities in [0, 1]. NaN where
+    # the flanking sequence couldn't be assembled (chrom edge / non-ACGT
+    # base / chrom-naming mismatch).
+    "maxent_5p",
+    "maxent_3p",
+    "spliceai_donor",
+    "spliceai_acceptor",
 )
 
 VAR_EVENT_COLS: Final[tuple[str, ...]] = (

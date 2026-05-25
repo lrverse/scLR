@@ -60,6 +60,15 @@ mofa = ["mofapy2>=0.7"]
 # bam.classify_nascent_mature. Without this extras the velocity entry
 # points raise ImportError pointing here.
 velocity = ["scvelo>=0.3"]
+# Optional dependency family for sclr.core.catalog.score_motifs(method=
+# 'spliceai'). SpliceAI (Jaganathan et al. Cell 2019) provides a
+# deep-learning splice-site scorer with 10 kb of context. NOTE: the
+# pretrained SpliceAI model weights are CC BY-NC 4.0 (non-commercial)
+# and the SpliceAI source code is PolyForm Strict 1.0.0. By installing
+# this extras and running spliceai-backed scoring you accept those
+# terms. The default MaxEntScan path (catalog.score_motifs(method=
+# 'maxent')) has no such restrictions and requires no extras.
+spliceai = ["spliceai>=1.3", "tensorflow>=2", "pyfaidx>=0.5", "pysam>=0.22"]
 
 [project.urls]
 Repository = "https://github.com/jefferyUstc/scLR"
@@ -83,6 +92,7 @@ packages = ["src/sclr"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "src/sclr/resources/rbp" = "sclr/resources/rbp"
+"src/sclr/resources/maxent" = "sclr/resources/maxent"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -366,6 +366,39 @@ class TranscriptCatalog:
         )
 
     # ------------------------------------------------------------------
+    # Splice-site motif scoring (MaxEntScan / SpliceAI)
+    # ------------------------------------------------------------------
+
+    def score_motifs(
+        self,
+        fasta: "str | Path",
+        *,
+        method: str = "maxent",
+        write: bool = True,
+        spliceai_batch_size: int = 16,
+        spliceai_n_jobs_models: int = 5,
+    ) -> pd.DataFrame:
+        """Annotate every junction with donor + acceptor motif strength.
+
+        Thin wrapper over
+        :func:`sclr.core.junction_motif.score_motifs`. See that
+        function's docstring for full semantics, output column names,
+        and the SpliceAI license caveat.
+
+        ``method="maxent"`` (default) uses the inline MaxEntScan
+        implementation and writes columns ``maxent_5p`` / ``maxent_3p``.
+        ``method="spliceai"`` requires ``pip install sclr[spliceai]``
+        and writes ``spliceai_donor`` / ``spliceai_acceptor``.
+        """
+        from sclr.core.junction_motif import score_motifs as _impl
+        return _impl(
+            self, fasta,
+            method=method, write=write,
+            spliceai_batch_size=spliceai_batch_size,
+            spliceai_n_jobs_models=spliceai_n_jobs_models,
+        )
+
+    # ------------------------------------------------------------------
     # Splice graph + bubble detection
     # ------------------------------------------------------------------
 
