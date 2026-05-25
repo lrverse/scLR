@@ -90,7 +90,14 @@ def velocity_stream(
         Forwarded to scvelo when ``color`` is continuous.
     density, smooth, arrow_length, arrow_size, arrow_color
         Forwarded to the underlying scvelo function (default values
-        chosen to match scvelo's own defaults).
+        chosen to match scvelo's own defaults). Note: each ``kind``
+        only forwards the kwargs that the corresponding scvelo function
+        accepts — ``kind="stream"`` does NOT use ``arrow_length`` (no
+        such param on :func:`scvelo.pl.velocity_embedding_stream`), and
+        ``kind="arrow"`` does NOT use ``smooth`` or ``arrow_color``.
+        See :func:`scvelo.pl.velocity_embedding_stream`,
+        :func:`scvelo.pl.velocity_embedding_grid`, and
+        :func:`scvelo.pl.velocity_embedding` (scvelo>=0.3).
     legend_loc
         Forwarded to scvelo. ``None`` hides the legend.
     title
@@ -301,6 +308,7 @@ def _import_scvelo():
 def _resolve_modality(
     ldata: LongData, *, level: VelocityLevel, caller: str,
 ):
+    """Return ``ldata.gene`` or ``ldata.tx`` based on ``level``."""
     if level == GENE:
         if GENE not in ldata.mod:
             raise ValidationError(

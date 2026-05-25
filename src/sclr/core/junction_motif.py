@@ -130,13 +130,27 @@ def score_motifs(
     Raises
     ------
     CatalogError
-        ``catalog.junctions`` is empty or missing required columns.
+        ``catalog.junctions`` is empty or missing required columns
+        (``chrom``, ``start``, ``end``, ``strand``).
     ImportError
         ``method="spliceai"`` requested but ``spliceai`` not installed.
     FileNotFoundError
         FASTA path doesn't exist.
     ValidationError
-        ``method`` unknown.
+        ``method`` is neither ``"maxent"`` nor ``"spliceai"``;
+        ``spliceai_n_jobs_models`` not in ``1..5`` or
+        ``spliceai_batch_size < 1`` (SpliceAI branch only).
+
+    Warns
+    -----
+    UserWarning
+        - One or more junctions have a chromosome not present in the
+          FASTA (chrom-naming mismatch) — affected scores are NaN.
+        - One or more junction windows fell off the chromosome edge —
+          affected scores are NaN.
+        - On the first call with ``method="spliceai"`` per process,
+          a notice about SpliceAI's CC BY-NC 4.0 (non-commercial)
+          model-weight license.
     """
     _validate_catalog(catalog)
     if method == "maxent":
@@ -158,6 +172,12 @@ def score_motifs(
 
 
 def _validate_catalog(catalog) -> None:
+    """Raise :class:`CatalogError` if ``catalog.junctions`` is unusable.
+
+    The junctions table must be non-empty and carry the four columns
+    needed for sequence extraction: ``chrom``, ``start``, ``end``,
+    ``strand``.
+    """
     jc = catalog.junctions
     if jc is None or jc.empty:
         raise CatalogError(
@@ -175,6 +195,7 @@ _COMPLEMENT_TABLE = str.maketrans("ACGTacgtNn", "TGCAtgcaNn")
 
 
 def _revcomp(seq: str) -> str:
+    """Reverse-complement an ACGTN string (preserves case for N/n)."""
     return seq.translate(_COMPLEMENT_TABLE)[::-1]
 
 
@@ -218,6 +239,16 @@ def _fetch_window(
 
 
 def _score_maxent(catalog, fasta, *, write: bool) -> pd.DataFrame:
+    """MaxEntScan branch of :func:`score_motifs`.
+
+    Extracts the 9-nt donor + 23-nt acceptor flanking windows for
+    every junction, calls :func:`score5_batch` / :func:`score3_batch`,
+    and writes the ``maxent_5p`` / ``maxent_3p`` columns onto
+    ``catalog.junctions`` when ``write=True``. Per-junction NaN where
+    the chrom is missing, the chromosome edge truncates the window,
+    or the strand is neither ``'+'`` nor ``'-'``; each surfaces its
+    own :class:`UserWarning`.
+    """
     jc = catalog.junctions
     fa = _open_fasta(fasta)
     chrom_set = set(fa.references)
@@ -234,12 +265,14 @@ def _score_maxent(catalog, fasta, *, write: bool) -> pd.DataFrame:
     valid_3p = np.zeros(n, dtype=bool)
     n_chrom_missing = 0
     n_edge_truncated = 0
+    n_bad_strand = 0
 
     for i in range(n):
         chrom = chroms[i]
         s = strands[i]
         intron_s = starts[i]
         intron_e = ends[i]
+        bad_strand = False
 
         if s == "+":
             s5 = _fetch_window(fa, chrom, intron_s - 3, intron_s + 5, chrom_set)
@@ -250,16 +283,22 @@ def _score_maxent(catalog, fasta, *, write: bool) -> pd.DataFrame:
             s5 = _revcomp(raw5) if raw5 is not None else None
             s3 = _revcomp(raw3) if raw3 is not None else None
         else:
-            # Strand neither + nor -. Treat as un-scoreable.
+            # Strand neither '+' nor '-' (commonly '.' from GTFs with
+            # unresolved strand). MaxEntScan is strand-specific, so
+            # the score is genuinely undefined here — emit NaN and
+            # report the count via the bad-strand warning below.
             s5 = None
             s3 = None
+            bad_strand = True
+            n_bad_strand += 1
 
         if s5 is None:
             seqs_5p.append("N" * 9)
-            if chrom not in chrom_set:
-                n_chrom_missing += 1
-            else:
-                n_edge_truncated += 1
+            if not bad_strand:
+                if chrom not in chrom_set:
+                    n_chrom_missing += 1
+                else:
+                    n_edge_truncated += 1
         else:
             seqs_5p.append(s5)
             valid_5p[i] = True
@@ -297,6 +336,15 @@ def _score_maxent(catalog, fasta, *, write: bool) -> pd.DataFrame:
             UserWarning,
             stacklevel=2,
         )
+    if n_bad_strand > 0:
+        warnings.warn(
+            f"score_motifs(method='maxent'): {n_bad_strand} junction(s) "
+            "had a strand that is neither '+' nor '-' (commonly '.' from "
+            "GTFs with unresolved strand). MaxEntScan is strand-specific; "
+            "those scores are NaN.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     if write:
         jc["maxent_5p"] = out["maxent_5p"].to_numpy()
@@ -314,6 +362,7 @@ _SPLICEAI_LICENSE_WARNED = False
 
 
 def _warn_spliceai_license() -> None:
+    """Emit the SpliceAI CC BY-NC 4.0 license notice once per process."""
     global _SPLICEAI_LICENSE_WARNED
     if _SPLICEAI_LICENSE_WARNED:
         return
@@ -381,6 +430,15 @@ def _one_hot_encode(seq: str) -> np.ndarray:
 def _score_spliceai(
     catalog, fasta, *, write: bool, batch_size: int, n_models: int,
 ) -> pd.DataFrame:
+    """SpliceAI branch of :func:`score_motifs`.
+
+    Builds the 10001-nt window around each donor + acceptor site,
+    runs the ``n_models`` SpliceAI ensemble members, averages their
+    per-position probabilities, and writes ``spliceai_donor`` /
+    ``spliceai_acceptor`` onto ``catalog.junctions`` when
+    ``write=True``. Emits NaN with the same diagnostic warnings as
+    the MaxEntScan branch.
+    """
     if not (1 <= n_models <= 5):
         raise ValidationError(
             f"score_motifs: spliceai_n_jobs_models={n_models} must be 1-5."
@@ -413,6 +471,7 @@ def _score_spliceai(
     acceptor_valid = np.zeros(n, dtype=bool)
     n_chrom_missing = 0
     n_edge_truncated = 0
+    n_bad_strand = 0
 
     for i in range(n):
         chrom = chroms[i]
@@ -427,8 +486,12 @@ def _score_spliceai(
             donor_pos_1b = ends[i]
             acceptor_pos_1b = starts[i]
         else:
+            # Strand neither '+' nor '-' — SpliceAI is strand-specific;
+            # emit zero tensors that will be masked to NaN below, and
+            # report the count via the bad-strand warning.
             donor_inputs.append(np.zeros((10001, 4), dtype=np.float32))
             acceptor_inputs.append(np.zeros((10001, 4), dtype=np.float32))
+            n_bad_strand += 1
             continue
 
         # Build the 10001-nt window for each site.
@@ -492,6 +555,15 @@ def _score_spliceai(
             f"score_motifs(method='spliceai'): {n_edge_truncated} "
             "junction-site(s) hit the chromosome edge (10 kb window "
             "truncated); those scores are NaN.",
+            UserWarning,
+            stacklevel=2,
+        )
+    if n_bad_strand > 0:
+        warnings.warn(
+            f"score_motifs(method='spliceai'): {n_bad_strand} junction(s) "
+            "had a strand that is neither '+' nor '-' (commonly '.' from "
+            "GTFs with unresolved strand). SpliceAI is strand-specific; "
+            "those scores are NaN.",
             UserWarning,
             stacklevel=2,
         )

@@ -48,8 +48,6 @@ TX_short: two mature + one retained → majority = mature → spliced += 1
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -398,18 +396,10 @@ class TestValidation:
 # ---------------------------------------------------------------------------
 # scVelo-compatible layer naming
 # ---------------------------------------------------------------------------
-
-
-class TestScveloCompat:
-    def test_layer_names_match_scvelo(self, ld_2cells, classify_bam):
-        bam.classify_nascent_mature(ld_2cells, str(classify_bam))
-        # scvelo's convention is exactly 'unspliced' / 'spliced'.
-        # Our layers must use these names so downstream scvelo wrapping
-        # is a no-op rename.
-        assert "unspliced" in ld_2cells.tx.layers
-        assert "spliced" in ld_2cells.tx.layers
-        assert "unspliced" in ld_2cells.gene.layers
-        assert "spliced" in ld_2cells.gene.layers
+#
+# The exact layer names ``unspliced`` / ``spliced`` (scvelo's convention) are
+# asserted by ``TestSmoke::test_layers_attached`` — kept there to avoid
+# duplicating the same fixture-driven assertion in a second class.
 
 
 # ---------------------------------------------------------------------------

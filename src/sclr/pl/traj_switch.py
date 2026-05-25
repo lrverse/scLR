@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Optional, Sequence, Union
+from typing import Any, Literal, Optional, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -34,7 +34,6 @@ from matplotlib.axes import Axes
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
-from matplotlib.lines import Line2D
 from scipy.signal import savgol_filter
 
 from sclr._constants import TRANSCRIPT
@@ -44,9 +43,11 @@ from sclr.pl._palettes import PaletteSpec, resolve_cmap, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
     _finalize_fig,
-    get_obs_column,
     truncate_labels,
 )
+
+SmoothingMethod = Literal["savgol", "none"]
+LabelWith = Literal["gene_id", "gene_name"]
 
 __all__ = ["traj_switch_curves", "traj_switch_heatmap"]
 
@@ -63,7 +64,7 @@ def traj_switch_curves(
     key: str = "traj_switch",
     lineage: str = "all",
     n_bins: Optional[int] = None,
-    smoothing: Optional[str] = None,
+    smoothing: Optional[SmoothingMethod] = None,
     smoothing_window: Optional[int] = None,
     smoothing_polyorder: Optional[int] = None,
     show_scatter: bool = True,
@@ -115,10 +116,24 @@ def traj_switch_curves(
         plotted curve uses the same cell partitioning as the
         :func:`sclr.tl.traj_switch` test, so the
         ``switch_point_pseudotime`` overlay aligns exactly.
-    smoothing, smoothing_window, smoothing_polyorder
-        Override the smoothing settings; ``None`` inherits from the
-        result payload params. Set ``smoothing="none"`` to draw raw
-        bin means.
+    smoothing
+        Override the smoothing method; ``None`` (default) inherits
+        ``params['smoothing']`` (typically ``"savgol"``). Set
+        ``"none"`` to draw raw bin means without any Savitzky-Golay
+        smoothing.
+    smoothing_window
+        Odd integer window length for the Savitzky-Golay filter; ``None``
+        inherits ``params['smoothing_window']`` (default 7). At the
+        per-transcript column level the effective window is silently
+        clamped down to the number of non-NaN bins available — when a
+        column has fewer finite bins than the smoothing window requires,
+        that column is drawn raw. This is a *best-effort* policy so
+        sparsely-expressed transcripts still render; if you need
+        guaranteed smoothing pick a smaller ``smoothing_window``.
+    smoothing_polyorder
+        Polynomial order for Savitzky-Golay; must be ``<
+        smoothing_window``. ``None`` inherits
+        ``params['smoothing_polyorder']`` (default 2).
     show_scatter
         Overlay per-cell raw proportions as small translucent dots
         underneath the smoothed lines.
@@ -354,7 +369,7 @@ def traj_switch_heatmap(
     cmap: str = "viridis",
     vmin: float = 0.0,
     vmax: float = 1.0,
-    label_with: str = "gene_id",
+    label_with: LabelWith = "gene_id",
     show_switch_point: bool = True,
     switch_point_color: str = "#ffffff",
     switch_point_lw: float = 1.5,
@@ -653,6 +668,7 @@ def _fetch_payload(
 def _select_gene_lineage_row(
     results: pd.DataFrame, *, gene: str, lineage: str, caller: str,
 ) -> pd.Series:
+    """Resolve the (gene_id, lineage) row, raising with actionable hints."""
     if "lineage" not in results.index.names:
         raise ValidationError(
             f"pl.{caller}: results index has no 'lineage' level."
@@ -674,15 +690,23 @@ def _select_gene_lineage_row(
         )
     row = results.loc[(gene, lineage)]
     if isinstance(row, pd.DataFrame):
-        # Shouldn't happen — (gene_id, lineage) is the unique key.
-        row = row.iloc[0]
+        # tl.traj_switch sets (gene_id, lineage) as a unique MultiIndex,
+        # so duplicates here indicate upstream corruption — fail loudly
+        # rather than silently picking the first row.
+        raise ValidationError(
+            f"pl.{caller}: ({gene!r}, {lineage!r}) resolves to "
+            f"{len(row)} rows; the results table's (gene_id, lineage) "
+            "index is supposed to be unique. Did downstream code "
+            "duplicate rows?"
+        )
     return row
 
 
 def _resolve_int_override(
-    name: str, override: Optional[int], from_params, *,
+    name: str, override: Optional[int], from_params: Any, *,
     minimum: int, caller: str,
 ) -> int:
+    """Resolve ``name`` from explicit override or payload params, with floor."""
     if override is not None:
         if int(override) < minimum:
             raise ValidationError(
@@ -700,12 +724,12 @@ def _resolve_int_override(
 
 def _resolve_smoothing_overrides(
     *,
-    smoothing: Optional[str],
+    smoothing: Optional[SmoothingMethod],
     smoothing_window: Optional[int],
     smoothing_polyorder: Optional[int],
     params: Mapping,
     caller: str,
-) -> tuple[str, int, int]:
+) -> tuple[SmoothingMethod, int, int]:
     """Return ``(method, window, polyorder)`` honoring per-call overrides."""
     method = smoothing if smoothing is not None else params.get("smoothing", "savgol")
     window = (
@@ -774,6 +798,7 @@ def _dense_block(tx_ad, tx_in_gene: list[str], *, layer: Optional[str]) -> np.nd
 
 
 def _dense_one_column(tx_ad, j: int, *, layer: Optional[str]) -> np.ndarray:
+    """Return one transcript column as a dense float64 1D array."""
     if layer is None:
         col = tx_ad.X[:, j]
     else:
@@ -844,9 +869,21 @@ def _bin_assign(
 
 
 def _smooth_per_column(
-    bin_means: np.ndarray, *, smoothing: str, window: int, polyorder: int,
+    bin_means: np.ndarray,
+    *,
+    smoothing: SmoothingMethod,
+    window: int,
+    polyorder: int,
 ) -> np.ndarray:
-    """Smooth each transcript column independently, NaN-aware."""
+    """Savitzky-Golay-smooth each transcript column, NaN-aware.
+
+    When ``smoothing != "savgol"`` the input is returned unchanged.
+    Otherwise the smoothing window is silently clamped to the number of
+    rows (and forced odd); when the per-column count of finite values is
+    still below the effective window, that column is returned raw —
+    documented best-effort behaviour for sparsely-expressed transcripts
+    (see :func:`traj_switch_curves` docstring).
+    """
     if smoothing != "savgol":
         return bin_means
     n_bins = bin_means.shape[0]
@@ -905,8 +942,9 @@ def _pick_bin_ticks(n_bins: int, max_ticks: int = 8) -> list[int]:
 
 
 def _resolve_row_labels(
-    ldata: LongData, *, gene_ids: list[str], label_with: str,
+    ldata: LongData, *, gene_ids: list[str], label_with: LabelWith,
 ) -> list[str]:
+    """Map gene IDs to display labels per ``label_with`` (id or name)."""
     if label_with == "gene_id":
         return list(gene_ids)
     if label_with != "gene_name":
@@ -933,6 +971,7 @@ def _compose_title(
     annotate_significance: bool,
     significance_thresh: float,
 ) -> str:
+    """Build the per-(gene, lineage) curve title with optional ``*`` marker."""
     if title_override is not None:
         return title_override
     inc = row.get("incumbent_isoform_id", "?")

@@ -127,17 +127,37 @@ def gene_velocity(
 
     Returns
     -------
-    ``ldata`` (or a copy with ``copy=True``). The velocity layer is
-    written to ``ldata.gene.layers["velocity"]``; the payload at
-    ``ldata.gene.uns[key_added]`` holds parameters + per-gene
-    coefficient table.
+    ``ldata`` (or a copy when ``copy=True``); ``None`` otherwise. The
+    in-place mutations are:
+
+    - ``ldata.gene.layers["velocity"]`` — per-(cell, gene) velocity
+      estimate written by :func:`scvelo.tl.velocity`.
+    - Per-gene ``var`` columns written by scVelo (``velocity_gamma``,
+      ``velocity_r2``, ``velocity_genes``, …) — left in place for
+      direct scVelo-compatible inspection.
+    - ``ldata.gene.uns[key_added]`` — addon §2.7 payload with keys
+      ``params`` (echo of the resolved knob set), ``summary``
+      (``n_features_total``, ``n_features_kept``, ``n_cells``,
+      ``mode``), and ``tables['fits']`` — a per-gene DataFrame indexed
+      by ``gene_id`` carrying the scVelo coefficient columns that
+      were actually computed (``velocity_gamma``, ``velocity_r2``,
+      ``velocity_qreg_ratio``, ``velocity_genes`` mask; for
+      ``mode="dynamical"`` also ``fit_alpha`` / ``fit_beta`` /
+      ``fit_gamma`` / ``fit_t_`` / ``fit_scaling`` / ``fit_std_u`` /
+      ``fit_std_s`` / ``fit_likelihood`` / ``fit_u0`` / ``fit_s0`` /
+      ``fit_pval_steady`` / ``fit_steady_u`` / ``fit_steady_s`` /
+      ``fit_variance`` / ``fit_r2``). Only columns scVelo actually
+      wrote land in the frame — missing columns are omitted rather
+      than NaN-padded.
 
     Raises
     ------
     ImportError
         scVelo not installed — install via ``pip install sclr[velocity]``.
     ValidationError
-        ``mod['gene']`` missing required u/s layers; ``mode`` unknown.
+        ``mod['gene']`` missing required ``unspliced`` / ``spliced``
+        layers; either layer sums to zero; ``mode`` not one of
+        ``{"steady_state", "deterministic", "stochastic", "dynamical"}``.
     """
     if copy:
         ldata = ldata.copy()
@@ -204,13 +224,25 @@ def isoform_velocity(
 
     Returns
     -------
-    ``ldata`` (or a copy with ``copy=True``). Velocity layer at
-    ``ldata.tx.layers["velocity"]``; payload at
-    ``ldata.tx.uns[key_added]``.
+    ``ldata`` (or a copy when ``copy=True``); ``None`` otherwise.
+    Mutations mirror :func:`gene_velocity` exactly, but on
+    ``ldata.tx``:
+
+    - ``ldata.tx.layers["velocity"]`` — per-(cell, transcript) velocity.
+    - Per-transcript ``var`` columns written by scVelo.
+    - ``ldata.tx.uns[key_added]`` — addon §2.7 payload. The fits
+      table is indexed by ``tx_id`` (transcript identifier) — see
+      :func:`gene_velocity` for the full column list (identical, the
+      only difference is the index name).
 
     Raises
     ------
-    Same as :func:`gene_velocity`, applied to the transcript modality.
+    ImportError
+        scVelo not installed — install via ``pip install sclr[velocity]``.
+    ValidationError
+        ``mod['transcript']`` missing required ``unspliced`` /
+        ``spliced`` layers; either layer sums to zero; ``mode``
+        unknown.
     """
     if copy:
         ldata = ldata.copy()
@@ -259,7 +291,7 @@ def _run_velocity(
         )
     scv = _import_scvelo()
     if level == GENE:
-        ldata.require(GENE, _caller=f"tl.gene_velocity")
+        ldata.require(GENE, _caller="tl.gene_velocity")
         ad = ldata.gene
         caller = "tl.gene_velocity"
     elif level == TRANSCRIPT:

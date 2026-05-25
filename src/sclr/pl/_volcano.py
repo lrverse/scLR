@@ -89,6 +89,7 @@ def validate_category_order(
 
 
 def category_label(cat: str, *, n: int) -> str:
+    """Pretty-printed legend label for ``cat`` decorated with point count ``n``."""
     pretty = {
         "NS":          "NS",
         "p_only":      "p < α only",
@@ -105,6 +106,12 @@ def legend_proxy(
     *,
     n: int,
 ) -> Line2D:
+    """Off-axes ``Line2D`` proxy artist used to populate the volcano legend.
+
+    The legend draws one entry per category — including categories whose
+    scatter is empty — so the entry must come from a proxy rather than
+    relying on the scatter call's auto-discovered label.
+    """
     return Line2D(
         [0], [0], marker="o", linestyle="none",
         markerfacecolor=color, markeredgecolor="none",

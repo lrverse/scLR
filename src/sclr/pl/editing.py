@@ -611,8 +611,14 @@ def editing_pie(
 
 
 class _StemColorResolver:
-    """Tiny helper that bundles per-stem colour resolution with what the
-    legend / colorbar needs to know."""
+    """Bundle per-stem colour resolution + the legend/colorbar carriers.
+
+    Exactly one of ``per_panel_colors`` (one colour per group panel),
+    ``per_site_colors`` (one colour per site, categorical), or
+    ``continuous_values`` (per-site scalar fed through ``continuous_cmap``)
+    is non-None — chosen by :func:`_resolve_stem_colors` from the
+    ``color_by`` / ``groupby`` combination.
+    """
 
     def __init__(
         self,
@@ -634,6 +640,7 @@ class _StemColorResolver:
         self.colorbar_norm = colorbar_norm
 
     def dot_color_for(self, *, panel_idx: int, site_idx: int) -> str:
+        """Return the dot colour (hex string) for the requested ``(panel, site)``."""
         if self._per_panel is not None:
             return str(self._per_panel[panel_idx])
         if self._per_site is not None:
@@ -659,6 +666,13 @@ def _resolve_stem_colors(
     vmax: float,
     panel_labels: Optional[list[str]],
 ) -> _StemColorResolver:
+    """Build a :class:`_StemColorResolver` for the chosen colouring scheme.
+
+    Group mode (``panel_labels is not None``) wins over ``color_by``;
+    otherwise ``color_by`` selects between continuous ``"mean_ratio"`` and
+    the categorical ``"region"`` / ``"edit_type"`` palettes. Sites whose
+    region / edit_type is missing fall back to a neutral ``#cccccc``.
+    """
     if panel_labels is not None:
         # Group mode: one colour per panel (group), legend from group palette.
         color_map = resolve_palette(panel_labels, palette)
@@ -719,7 +733,11 @@ def _resolve_stem_colors(
 def _site_layers_dense(
     ed, site_ids: list[str],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return ``(edited, unedited)`` dense float64 arrays restricted to sites."""
+    """Return ``(edited, unedited)`` dense float64 arrays restricted to sites.
+
+    ``ed`` is the editing modality (``ldata.mod['editing']``,
+    :class:`~anndata.AnnData`); densifies sparse layers on demand.
+    """
     idx = [ed.var_names.get_loc(s) for s in site_ids]
     e = ed.layers["edited"][:, idx]
     u = ed.layers["unedited"][:, idx]
@@ -793,6 +811,7 @@ def _draw_empty_track(
     show: bool,
     save: Union[str, Path, None],
 ) -> Axes:
+    """Draw an explicit ``"(no editing sites for <gene>)"`` placeholder axes."""
     if ax is None:
         if figsize is None:
             figsize = (6, 2)
@@ -842,6 +861,7 @@ def _resolve_editing_palette(
 
 
 def _pretty_slice(key: str) -> str:
+    """Identity mapping for the three editing-pie slice keys (placeholder for future I18N)."""
     return {
         "edited":      "edited",
         "unedited":    "unedited",
@@ -863,6 +883,7 @@ def _draw_editing_pie(
     annotate_format: str,
     title: str,
 ) -> None:
+    """Draw one group's editing pie panel; emits a ``"no data"`` placeholder when empty."""
     radius = 1.0
     width = (radius * donut_width) if donut else None
     wedge_kw: dict = {"edgecolor": "white", "linewidth": 0.6}

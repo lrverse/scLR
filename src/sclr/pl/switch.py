@@ -167,7 +167,20 @@ def switch_plot(
     Raises
     ------
     ValidationError
-        Missing layer / results, unknown gene, empty bin, etc.
+        Missing proportion ``layer`` on the transcript modality;
+        unknown gene; empty bins; explicit-ordering without
+        ``transcripts=``; ``along`` cannot be resolved (neither
+        explicitly passed nor present in
+        ``ldata.gene.uns[key]['params']['along']``);
+        ``ldata.gene.uns[key]`` exists but is not a dict-with-results.
+
+    Notes
+    -----
+    The plot is still drawn when no :func:`tl.switch` results exist for
+    ``key`` (the key is simply absent from ``ldata.gene.uns``): the
+    stack is rendered, but no significance star, no dominant trace,
+    and the legend has no "★" marker. To require results, check
+    ``key in ldata.gene.uns`` before calling.
     """
     ldata.require(TRANSCRIPT, _caller="pl.switch_plot")
     tx_ad = ldata.tx
@@ -180,7 +193,7 @@ def switch_plot(
 
     params, results = _fetch_switch_payload(ldata, key)
     along = _resolve_along(along, params)
-    bins = _resolve_bins(bins, params)
+    bins = _resolve_bins(bins)
 
     tx_list = _resolve_tx_list(ldata, gene, transcripts)
     if len(tx_list) < 2:
@@ -265,7 +278,14 @@ def switch_plot(
 
 
 def _fetch_switch_payload(ldata: LongData, key: str) -> tuple[dict, pd.DataFrame]:
-    """Return ``(params, results_df)`` or an empty result table if absent."""
+    """Return ``(params, results_df)`` or an empty result table if absent.
+
+    When ``key`` is missing from ``ldata.gene.uns`` an empty DataFrame is
+    returned so the plot can still draw the stacked proportions (just
+    without the dominant-trace, legend ★, or significance annotation).
+    This is intentional — see :func:`switch_plot`'s ``Notes`` section.
+    When ``key`` IS present but malformed, a ``ValidationError`` is raised.
+    """
     payload = ldata.gene.uns.get(key)
     if payload is None:
         return {}, pd.DataFrame(
@@ -288,6 +308,7 @@ def _fetch_switch_payload(ldata: LongData, key: str) -> tuple[dict, pd.DataFrame
 
 
 def _resolve_along(along: Optional[str], params: Mapping) -> str:
+    """Return explicit ``along`` else the one persisted by ``tl.switch``."""
     if along is not None:
         return along
     if "along" in params and params["along"] is not None:
@@ -298,13 +319,14 @@ def _resolve_along(along: Optional[str], params: Mapping) -> str:
     )
 
 
-def _resolve_bins(bins: Optional[int], params: Mapping) -> int:
+def _resolve_bins(bins: Optional[int]) -> int:
     """Pick a bin count for the continuous-along path.
 
     pl.switch_plot owns its own binning; tl.switch no longer carries
     ``n_bins`` (the numeric-along path was removed — see
-    :func:`sclr.tl.traj_switch` for proper trajectory tests). For
-    categorical ``along`` the value returned here is irrelevant —
+    :func:`sclr.tl.traj_switch` for proper trajectory tests), so this
+    helper no longer consults the payload params. For categorical
+    ``along`` the value returned here is irrelevant —
     :func:`_bin_along` discards it and uses the unique-category count.
     """
     if bins is not None:
@@ -321,6 +343,7 @@ def _resolve_tx_list(
     gene: str,
     transcripts: Optional[Sequence[str]],
 ) -> list[str]:
+    """Resolve transcript IDs for ``gene``, filtered to those in the modality."""
     catalog_tx = resolve_transcripts_for_gene(ldata, gene, transcripts)
     tx_ad = ldata.tx
     return [t for t in catalog_tx if t in tx_ad.var_names]
@@ -392,7 +415,7 @@ def _per_bin_means(
 
 def _order_transcripts(
     *,
-    ordering: str,
+    ordering: OrderingT,
     tx_list: list[str],
     M: np.ndarray,
     dominant_tx_id: Optional[str],
@@ -434,7 +457,8 @@ def _order_transcripts(
     return order_arr, ordered_tx
 
 
-def _resolve_style(style: str, is_cat: bool) -> Literal["area", "bar"]:
+def _resolve_style(style: StyleT, is_cat: bool) -> Literal["area", "bar"]:
+    """Pick a concrete style (``"area"``/``"bar"``); ``"auto"`` resolves by dtype."""
     if style == "auto":
         return "bar" if is_cat else "area"
     if style in ("area", "bar"):
@@ -454,6 +478,7 @@ def _draw_area(
     fill_alpha: float,
     area_kwargs: Optional[Mapping],
 ) -> None:
+    """Stackplot the (bins x transcripts) proportion matrix onto ``ax``."""
     kw: dict = {"alpha": fill_alpha}
     if area_kwargs:
         kw.update(area_kwargs)
@@ -477,6 +502,7 @@ def _draw_bars(
     bar_kwargs: Optional[Mapping],
     is_cat: bool,
 ) -> None:
+    """Draw a stacked bar chart of per-bin transcript proportions on ``ax``."""
     kw: dict = {
         "edgecolor": bar_edge_color,
         "linewidth": bar_edge_width,
@@ -538,6 +564,7 @@ def _draw_legend(
     max_label_len: int,
     legend_kwargs: Optional[Mapping],
 ) -> None:
+    """Build square-marker handles for ``ordered_tx`` and attach as legend."""
     handles = []
     # Reverse so the top of the stack appears first in the legend.
     for tx_id in reversed(ordered_tx):
@@ -582,6 +609,7 @@ def _gene_subframe(results: pd.DataFrame, gene: str) -> Optional[pd.DataFrame]:
 
 
 def _maybe_dominant_tx_id(results: pd.DataFrame, gene: str) -> Optional[str]:
+    """Return ``gene``'s dominant transcript id (most-significant row), else None."""
     sub = _gene_subframe(results, gene)
     if sub is None or "dominant_tx_id" not in sub.columns:
         return None
@@ -603,6 +631,7 @@ def _default_title(
     annotate_significance: bool,
     significance_thresh: float,
 ) -> str:
+    """Compose the default plot title from ``gene`` and switch results."""
     sub = _gene_subframe(results, gene)
     if sub is None:
         return f"{gene} (no switch result)"
@@ -617,6 +646,7 @@ def _default_title(
 
 
 def _truncate(s: str, max_len: int) -> str:
+    """Truncate ``s`` to ``max_len`` characters, replacing the tail with ``…``."""
     if len(s) <= max_len:
         return s
     return s[: max_len - 1] + "…"

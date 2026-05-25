@@ -14,9 +14,6 @@ Verifies:
 
 from __future__ import annotations
 
-import tempfile
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -238,15 +235,19 @@ class TestValidation:
 # ---------------------------------------------------------------------------
 # SpliceAI branch — smoke + license warning
 # ---------------------------------------------------------------------------
-
-
-_spliceai = pytest.importorskip("spliceai")
-_tf = pytest.importorskip("tensorflow")
+#
+# The optional spliceai / tensorflow / keras stack is gated *per fixture* so
+# the MaxEnt tests above always run regardless of whether the optional
+# stack is installed. (A module-top ``pytest.importorskip("spliceai")``
+# would skip the whole file, which is wrong — only the SpliceAI tests
+# should depend on the optional install.)
 
 
 @pytest.fixture(scope="module")
 def fasta_random_long(tmp_path_factory):
     """A long enough random-ish chromosome so SpliceAI's 10kb window fits."""
+    pytest.importorskip("spliceai")
+    pytest.importorskip("tensorflow")
     rng = np.random.default_rng(0)
     n = 30_000
     bases = ("A", "C", "G", "T")

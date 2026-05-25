@@ -239,8 +239,22 @@ def classify_nascent_mature(
         Transcript modality not present (raised by
         :meth:`LongData.require`).
     ValidationError
-        ``genes`` references unknown IDs; quantile / threshold
-        arguments out of range; ``bam_paths`` empty.
+        ``genes`` references unknown IDs; ``min_reads_per_umi < 1``;
+        ``bam_paths`` empty; ``aggregate_to_gene=True`` and the
+        transcript modality lacks a ``var['gene_id']`` column;
+        ``exclude_detained_introns`` failed parsing (see
+        :func:`_parse_detained_introns`).
+    FileNotFoundError
+        ``exclude_detained_introns`` path does not exist.
+
+    Warns
+    -----
+    UserWarning
+        ``exclude_detained_introns`` was supplied with at least one
+        entry, at least one read was classified, but zero detained
+        introns ever matched a read's retained-intron set. Almost
+        always a chrom-naming mismatch between the detained-intron
+        source and the catalog (e.g. ``'chr1'`` vs ``'1'``).
     """
     require_pysam()
     if min_reads_per_umi < 1:
@@ -433,6 +447,19 @@ def _walk_gene(
     ``n_unspliced_votes`` and ``n_spliced_votes``; majority wins (ties
     go to spliced as the conservative call) and emits exactly one
     molecule per cluster.
+
+    Mutates (in place):
+
+    - ``unspliced[c_idx, tx_idx]`` / ``spliced[c_idx, tx_idx]`` —
+      incremented by one per emitted molecule.
+    - ``metrics`` — counters incremented under the keys
+      ``reads_seen``, ``reads_low_mapq``, ``reads_no_cb``,
+      ``reads_unknown_cell``, ``reads_novel_introns``,
+      ``reads_no_spanned_intron``, ``reads_classified``,
+      ``reads_rescued_by_detained_filter``,
+      ``detained_intron_hits``, ``molecules_emitted``,
+      ``molecules_spliced``, ``molecules_unspliced``,
+      ``molecules_below_min_reads``.
     """
     # (cell_idx, umi, tx_idx) → [n_spliced_votes, n_unspliced_votes]
     cluster_votes: dict[tuple[int, str, int], list[int]] = {}
@@ -518,11 +545,11 @@ def _walk_gene(
             metrics["detained_intron_hits"] += hits
         metrics["reads_classified"] += 1
 
-        tx_idx = tx_to_idx.get(best_tx)
-        if tx_idx is None:
-            # Best-match tx not in modality var_names → shouldn't happen
-            # given the upfront restriction, but defend.
-            continue
+        # Best-match tx must be in modality var_names: the caller
+        # already restricted ``tx_intron_sets`` to transcripts in the
+        # modality. A missing key here would mean the restriction was
+        # bypassed — fail loud rather than silently drop the read.
+        tx_idx = tx_to_idx[best_tx]
         key = (c_idx, umi, tx_idx)
         slot = cluster_votes.get(key)
         if slot is None:
@@ -638,8 +665,13 @@ def _aggregate_to_gene(
     """Sum transcript-level (u, s) per gene → ``mod['gene'].layers``.
 
     The gene modality already exists (LongData enforces it); we
-    overwrite the ``unspliced`` / ``spliced`` layer entries each call.
-    Gene mapping comes from ``tx_ad.var['gene_id']``.
+    overwrite the ``unspliced`` / ``spliced`` layer entries each call
+    when ``write=True``. Gene mapping comes from ``tx_ad.var['gene_id']``.
+
+    Raises
+    ------
+    ValidationError
+        ``tx_ad.var`` lacks a ``'gene_id'`` column.
     """
     if "gene_id" not in tx_ad.var.columns:
         raise ValidationError(

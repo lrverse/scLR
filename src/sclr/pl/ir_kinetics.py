@@ -365,6 +365,7 @@ def ir_kinetics(
 
 
 def _fetch_results(ev, key: str) -> pd.DataFrame:
+    """Fetch and validate ``ev.uns[key]['results']`` from the event modality."""
     if key not in ev.uns:
         raise ValidationError(
             f"pl.ir_kinetics: ldata.event.uns has no key {key!r}; "
@@ -450,6 +451,7 @@ def _compute_event_summaries(
 
 
 def _dense_cols(layer, col_idx: list[int]) -> np.ndarray:
+    """Slice ``layer[:, col_idx]`` and densify it to a float64 ndarray."""
     sub = layer[:, col_idx]
     return (sub.toarray() if sp.issparse(sub) else np.asarray(sub)).astype(np.float64)
 
@@ -459,6 +461,7 @@ def _select_pair(
     group_a: Optional[str],
     group_b: Optional[str],
 ) -> tuple[tuple[str, str], pd.DataFrame]:
+    """Return ``(pair, sub_table)`` for the requested ``(group_a, group_b)``."""
     if not all(lvl in df.index.names for lvl in ("group_a", "group_b")):
         raise ValidationError(
             "pl.ir_kinetics: results index must have ('group_a', 'group_b') "
@@ -525,6 +528,7 @@ def _draw_kinetics(
     figsize: tuple[float, float],
     show: bool, save: Union[str, Path, None],
 ) -> Axes:
+    """Render the ``mode='kinetics'`` panel: coverage × mean ψ scatter."""
     total = incl_total[pos] + excl_total[pos]
     psi_mean = mean_psi_all[pos]
     log_cov = np.log10(np.maximum(total, 1.0))
@@ -629,6 +633,7 @@ def _draw_paired(
     figsize: tuple[float, float],
     show: bool, save: Union[str, Path, None],
 ) -> Axes:
+    """Render the ``mode='paired'`` panel: per-group ψ_A vs ψ_B scatter."""
     ax = prepare_ax(
         ax, figsize=figsize, frameon=True,
         title=title or f"IR kinetics — paired ψ ({ga} vs {gb})",
@@ -712,6 +717,7 @@ def _draw_distribution(
     figsize: tuple[float, float],
     show: bool, save: Union[str, Path, None],
 ) -> Axes:
+    """Render the ``mode='distribution'`` panel: per-group ECDF of mean ψ_RI."""
     if groupby is None or per_group is None:
         raise ValidationError(
             "pl.ir_kinetics(mode='distribution'): requires groupby= so "
@@ -780,6 +786,7 @@ def _shade_regimes(
 def _resolve_event_labels(
     ev, event_ids: np.ndarray, label_col: Optional[str],
 ) -> list[str]:
+    """Map event IDs to label strings, falling back to the raw ID on miss."""
     if label_col is None:
         return [str(e) for e in event_ids]
     if label_col not in ev.var.columns:

@@ -383,12 +383,34 @@ class TranscriptCatalog:
         Thin wrapper over
         :func:`sclr.core.junction_motif.score_motifs`. See that
         function's docstring for full semantics, output column names,
-        and the SpliceAI license caveat.
+        the SpliceAI license caveat, and the warnings emitted on
+        chrom-naming mismatches / chromosome-edge truncation /
+        unresolved strand.
 
-        ``method="maxent"`` (default) uses the inline MaxEntScan
-        implementation and writes columns ``maxent_5p`` / ``maxent_3p``.
-        ``method="spliceai"`` requires ``pip install sclr[spliceai]``
-        and writes ``spliceai_donor`` / ``spliceai_acceptor``.
+        Parameters
+        ----------
+        fasta
+            Path to a reference FASTA matching ``self.junctions['chrom']``.
+        method
+            ``"maxent"`` (default) uses the inline MaxEntScan
+            implementation and writes columns ``maxent_5p`` /
+            ``maxent_3p`` on ``self.junctions`` when ``write=True``.
+            ``"spliceai"`` requires ``pip install sclr[spliceai]`` and
+            writes ``spliceai_donor`` / ``spliceai_acceptor``.
+        write
+            When True (default), the score columns are added to
+            ``self.junctions`` in place. The returned DataFrame is
+            populated either way.
+        spliceai_batch_size, spliceai_n_jobs_models
+            Forwarded to the SpliceAI branch; ignored for
+            ``method="maxent"``. See
+            :func:`sclr.core.junction_motif.score_motifs` for details.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Indexed by ``self.junctions.index`` with the two score
+            columns matching ``method``.
         """
         from sclr.core.junction_motif import score_motifs as _impl
         return _impl(

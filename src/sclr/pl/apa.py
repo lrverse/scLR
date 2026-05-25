@@ -476,6 +476,7 @@ def apa_pie(
 
 
 def _fetch_apa_results(ldata: LongData, key: str) -> pd.DataFrame:
+    """Fetch and validate ``ldata.apa.uns[key]['results']`` for plotting."""
     if APA not in ldata.mod:
         raise ValidationError(
             "pl.apa_volcano: ldata has no mod['apa']. Build it with "
@@ -555,6 +556,7 @@ def _select_pair(
 
 
 def _validate_columns(sub: pd.DataFrame, pvalue_col: str, effect_col: str) -> None:
+    """Raise if the per-pair sub-table lacks ``pvalue_col`` or ``effect_col``."""
     missing = [c for c in (pvalue_col, effect_col) if c not in sub.columns]
     if missing:
         raise ValidationError(
@@ -564,6 +566,7 @@ def _validate_columns(sub: pd.DataFrame, pvalue_col: str, effect_col: str) -> No
 
 
 def _row_gene_ids(sub: pd.DataFrame) -> np.ndarray:
+    """Return the per-row gene_id array from the per-pair APA sub-table."""
     if "gene_id" in sub.index.names:
         return sub.index.get_level_values("gene_id").to_numpy()
     if "gene_id" in sub.columns:
@@ -765,6 +768,7 @@ def _draw_pie(
     annotate_format: str,
     title: str,
 ) -> None:
+    """Draw one group's pie/donut panel; renders a ``"no data"`` placeholder when empty."""
     radius = 1.0
     width = (radius * donut_width) if donut else None
     # `wedgeprops` carries the donut hole; matplotlib treats width=None
@@ -813,6 +817,7 @@ def _draw_pie(
 
 
 def _label_for_legend(label: str, max_len: int) -> str:
+    """Pretty-format ``label`` for the polyA-site legend, truncating long IDs."""
     if label == "_other":
         return "other"
     return truncate_labels([label], max_len=max_len)[0]

@@ -171,9 +171,66 @@ def traj_switch(
 
     Returns
     -------
-    Result lives at ``ldata.gene.uns[key_added]['tables']['results']``
-    with a 2-level MultiIndex ``(gene_id, lineage)``. See module
-    docstring for column semantics.
+    ``ldata`` (or a copy when ``copy=True``); ``None`` otherwise. The
+    canonical result lives at
+    ``ldata.gene.uns[key_added]['tables']['results']`` as a DataFrame
+    with a 2-level MultiIndex ``(gene_id, lineage)`` and the following
+    columns (every row carries every column; method-irrelevant fields
+    are NaN, never absent):
+
+    ``is_switched`` (bool)
+        Dominance flipped between early and late subsets
+        (``incumbent_isoform_id != challenger_isoform_id``).
+    ``switch_point_pseudotime`` (float)
+        Pseudotime ``t*`` where the smoothed challenger π crosses 0.5
+        upward. ``NaN`` if ``is_switched`` is False, or if localisation
+        had too few bins / never crossed.
+    ``incumbent_isoform_id`` (str)
+        Dominant transcript in the early subset.
+    ``challenger_isoform_id`` (str)
+        Dominant transcript in the late subset (== incumbent when no flip).
+    ``delta_pi`` (float)
+        ``late_pi_challenger − early_pi_challenger`` on the
+        (incumbent, challenger) sub-pool. ``NaN`` for non-switched rows.
+    ``statistic`` (float)
+        Beta-binomial pooled-vs-split LRT statistic (twice the NLL gap).
+        ``NaN`` for non-switched rows.
+    ``p_value`` (float)
+        χ² df=2 right-tail probability of ``statistic``. ``NaN`` for
+        non-switched rows.
+    ``p_adj`` (float)
+        BH-FDR adjusted ``p_value``, applied **per lineage stratum**.
+        ``NaN`` on non-switched rows.
+    ``significant`` (bool)
+        ``p_adj < fdr_threshold``. False on non-switched rows.
+    ``n_cells_early`` / ``n_cells_late`` (int)
+        Per-(gene, lineage) early / late subset sizes (after the
+        ``min_gene_total_per_cell`` filter).
+    ``n_cells_lineage`` (int)
+        Total cells with ``gene_total ≥ min_gene_total_per_cell`` in
+        the lineage for this gene.
+    ``incumbent_pi_at_early`` (float)
+        Pooled fraction of the incumbent across all transcripts of the
+        gene, in the early subset.
+    ``challenger_pi_at_late`` (float)
+        Pooled fraction of the challenger across all transcripts of the
+        gene, in the late subset.
+    ``test_used`` (str)
+        Always ``"beta_binomial_lrt"`` in v0.2 (kept for forward
+        compatibility with alternative test backends).
+
+    Beyond ``tables['results']`` the payload also exposes:
+
+    - ``params`` — the resolved knob set actually used (every parameter
+      cast to a JSON-safe type).
+    - ``summary`` — counts dict with keys ``n_lineages_tested``,
+      ``lineages``, ``n_cells_per_lineage``,
+      ``n_cells_per_lineage_skipped``,
+      ``n_genes_with_results_per_lineage``,
+      ``n_switched_per_lineage``, ``n_significant_per_lineage``,
+      ``n_total_rows``.
+    - addon §2.7 envelope keys (``schema_version``, ``source_modality``,
+      ``feature_axis``).
 
     Raises
     ------
@@ -184,8 +241,13 @@ def traj_switch(
         ``layer`` requested but absent;
         ``early_quantile + late_quantile > 1``;
         any quantile not in ``(0, 1]``;
+        ``min_cells_per_gene_per_lineage`` below
+        ``ceil(5 / min(early_quantile, late_quantile))``;
+        ``min_gene_total_per_cell < 1``;
         ``smoothing_window`` ≤ ``smoothing_polyorder`` or not odd;
-        ``n_pseudotime_bins`` < 3.
+        ``n_pseudotime_bins < 3``;
+        ``fdr_threshold`` not in ``(0, 1]``;
+        ``lineage_key`` resolves to an entirely-NaN column.
 
     Warns
     -----
@@ -727,14 +789,29 @@ def _locate_switch_point(
     """Find pseudotime t* at which smoothed challenger π crosses 0.5 upward.
 
     Returns NaN if any of:
-      - fewer than ``3 * n_bins`` cells (binning too sparse)
-      - fewer than 3 non-empty bins after binning
-      - smoothed curve never crosses 0.5 (even though the BB-LRT was
-        significant — can happen if the change is in dispersion rather
-        than in mean direction; reported as NaN, not silently rounded).
+
+    - fewer than ``3 * n_bins`` cells (binning too sparse)
+    - fewer than 3 unique quantile edges (pseudotime degenerate)
+    - fewer than 3 non-empty bins after binning
+    - smoothed curve never crosses 0.5 (even though the BB-LRT was
+      significant — can happen if the change is in dispersion rather
+      than in mean direction; reported as NaN, not silently rounded).
 
     Linear interpolation is used between adjacent bins to refine ``t*``
     so the result is finer than bin width.
+
+    Smoothing fallback
+    ------------------
+    When ``smoothing == "savgol"`` and the per-(gene, lineage) cell
+    count is small enough that the clamped Savitzky-Golay window
+    collapses to ``<= smoothing_polyorder`` (or below 3 samples), this
+    function silently falls back to the **raw bin means** rather than
+    returning NaN. The decision is deliberate: switch-point estimation
+    is a *summary* aid (the BB-LRT carries the significance, see
+    :func:`traj_switch` module docstring) and a coarse-but-real crossing
+    is more useful than NaN. The fallback only kicks in for genes whose
+    valid-cell count is barely above ``3 * n_pseudotime_bins``; in that
+    regime the smoothed and raw curves agree to within sampling noise.
     """
     n_valid = len(pt_sorted)
     if n_valid < 3 * n_bins:
@@ -834,7 +911,13 @@ _RESULT_COLS: tuple[str, ...] = (
 def _assemble_results(
     rows: list[dict], *, fdr_threshold: float,
 ) -> pd.DataFrame:
-    """Concat rows, apply BH per-lineage stratum, finalise schema."""
+    """Concat per-(gene, lineage) rows, apply BH per-lineage, finalise schema.
+
+    The returned frame always carries the canonical column set (see
+    :data:`_RESULT_COLS`) and a 2-level MultiIndex
+    ``(gene_id, lineage)`` — even when ``rows`` is empty, so downstream
+    code can introspect ``.columns`` without a special case.
+    """
     if not rows:
         # Empty frame still carries the canonical schema so downstream
         # code can introspect columns without a special-case check.
@@ -874,7 +957,7 @@ def _build_summary(
     n_genes_with_results: dict[str, int],
     results_df: pd.DataFrame,
 ) -> dict:
-    """Top-level summary block for the payload."""
+    """Build the per-payload summary block (lineage cell counts + tallies)."""
     n_cells_per_lineage = {
         L: int(lineage_cell_masks[L].sum()) for L in lineages
     }
@@ -882,15 +965,17 @@ def _build_summary(
         n_switched_per_lineage = {L: 0 for L in lineages}
         n_significant_per_lineage = {L: 0 for L in lineages}
     else:
+        present = set(results_df.index.get_level_values("lineage").unique())
         n_switched_per_lineage = {}
         n_significant_per_lineage = {}
         for L in lineages:
-            try:
-                sub = results_df.xs(L, level="lineage")
-            except KeyError:
+            if L not in present:
+                # Lineage was iterated but every gene was skipped under
+                # the per-cell filter — explicit, not a swallowed error.
                 n_switched_per_lineage[L] = 0
                 n_significant_per_lineage[L] = 0
                 continue
+            sub = results_df.xs(L, level="lineage")
             n_switched_per_lineage[L] = int(sub["is_switched"].sum())
             n_significant_per_lineage[L] = int(sub["significant"].sum())
     return {

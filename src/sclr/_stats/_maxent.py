@@ -110,6 +110,11 @@ def _resource_path(filename: str):
 
 
 def _load_matrix5() -> dict[str, float]:
+    """Read ``score5_matrix.txt`` into ``{7mer_str: ratio}``.
+
+    Validates that all 4**7 dense entries are present; truncation of
+    the packaged resource raises :class:`ValidationError`.
+    """
     matrix: dict[str, float] = {}
     with _resource_path("score5_matrix.txt").open("r") as fh:
         for line in fh:
@@ -127,6 +132,12 @@ def _load_matrix5() -> dict[str, float]:
 
 
 def _load_matrix3() -> dict[int, dict[int, float]]:
+    """Read ``score3_matrix.txt`` into ``{sub_matrix_idx: {kmer_hash: ratio}}``.
+
+    Loads the 9 sub-matrices declared by :data:`_SCORE3_WINDOWS` and
+    validates the dense cardinality of each (5 × 4**7, then 4**3 /
+    4**4 / 4**3 / 4**4).
+    """
     matrix: dict[int, dict[int, float]] = {i: {} for i in range(9)}
     with _resource_path("score3_matrix.txt").open("r") as fh:
         for line in fh:
@@ -207,7 +218,15 @@ def score5(seq: str, *, matrix: Optional[dict[str, float]] = None) -> float:
     float
         ``log2(key · rest)``. Canonical strong donors score 8-12;
         cryptic / weak sites score 0-5; below-background sites
-        return negative values. ``NaN`` for unscoreable input.
+        return negative values. ``NaN`` for unscoreable input
+        (any non-ACGT base in either the donor dinucleotide or the
+        7-nt "rest" lookup).
+
+    Raises
+    ------
+    ValidationError
+        ``len(seq) != 9`` — programmer error; upstream sequence
+        extraction must guarantee the canonical window length.
     """
     if len(seq) != 9:
         raise ValidationError(
@@ -231,7 +250,11 @@ def score5(seq: str, *, matrix: Optional[dict[str, float]] = None) -> float:
     return math.log(key_score * rest_score) / _LOG2
 
 
-def score3(seq: str, *, matrix: Optional[dict] = None) -> float:
+def score3(
+    seq: str,
+    *,
+    matrix: Optional[dict[int, dict[int, float]]] = None,
+) -> float:
     """Score a single 23-nt 3' splice site window.
 
     Parameters
@@ -241,14 +264,22 @@ def score3(seq: str, *, matrix: Optional[dict] = None) -> float:
         Positions 18-19 are the acceptor dinucleotide (canonical AG).
         Non-ACGT bases cause the score to be ``NaN``.
     matrix
-        Pre-loaded matrix from :func:`get_matrix3` for hot loops.
+        Pre-loaded matrix bundle from :func:`get_matrix3` for hot
+        loops. ``None`` (default) uses the module-level cache.
 
     Returns
     -------
     float
         ``log2(key · rest)`` with ``rest`` aggregating nine overlapping
         sub-matrix lookups per Yeo & Burge §2.4. Canonical strong
-        acceptors score 8-12. ``NaN`` for unscoreable input.
+        acceptors score 8-12. ``NaN`` for unscoreable input (any
+        non-ACGT base in the acceptor dinucleotide or the 21-nt "rest").
+
+    Raises
+    ------
+    ValidationError
+        ``len(seq) != 23`` — programmer error; upstream sequence
+        extraction must guarantee the canonical window length.
     """
     if len(seq) != 23:
         raise ValidationError(
@@ -272,11 +303,11 @@ def score3(seq: str, *, matrix: Optional[dict] = None) -> float:
         h = _hashseq(rest[start:end])
         if h is None:
             return float("nan")
-        v = matrix[i].get(h)
-        if v is None:
-            # Should not happen given validated matrices (every k-mer
-            # bucket is dense), but defend.
-            return float("nan")
+        # ``_load_matrix3`` validates dense cardinality at import time,
+        # so every ACGT-derived hash MUST be in ``matrix[i]`` — if it
+        # isn't, the packaged resource is corrupt and we want a loud
+        # ``KeyError`` (not a silent NaN that masks the bug).
+        v = matrix[i][h]
         if i < 5:
             rest_score *= v
         else:
@@ -333,7 +364,30 @@ def score5_batch(sequences: Iterable[str]) -> np.ndarray:
 
 
 def score3_batch(sequences: Iterable[str]) -> np.ndarray:
-    """Score many 23-nt windows; ``NaN`` for any invalid sequence."""
+    """Score many 23-nt windows; ``NaN`` for any invalid sequence.
+
+    Equivalent to ``np.array([score3(s) for s in sequences])`` but
+    pulls the matrix once and uses a slim inner loop.
+
+    Parameters
+    ----------
+    sequences
+        Iterable of 23-nt strings. Each is validated; length
+        mismatches raise :class:`ValidationError` (programmer error
+        — sequence extraction upstream should guarantee the length).
+
+    Returns
+    -------
+    numpy.ndarray
+        ``float64`` array of scores, same length / order as input.
+        Entries are ``NaN`` where the input contains any non-ACGT
+        base in either the acceptor dinucleotide or the 21-nt "rest".
+
+    Raises
+    ------
+    ValidationError
+        Any sequence has ``len(seq) != 23``.
+    """
     matrix = get_matrix3()
     seqs = list(sequences)
     out = np.full(len(seqs), np.nan, dtype=np.float64)
@@ -359,10 +413,10 @@ def score3_batch(sequences: Iterable[str]) -> np.ndarray:
             if h is None:
                 ok = False
                 break
-            v = matrix[j].get(h)
-            if v is None:
-                ok = False
-                break
+            # See note in ``score3``: dense-matrix validation at load
+            # time guarantees every ACGT-hash key exists; we want a
+            # loud ``KeyError`` if it doesn't (resource corruption).
+            v = matrix[j][h]
             if j < 5:
                 rest_score *= v
             else:

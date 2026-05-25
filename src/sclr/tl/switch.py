@@ -42,7 +42,7 @@ import scipy.sparse as sp
 from scipy.stats import ttest_ind
 
 from sclr._constants import TRANSCRIPT
-from sclr._exceptions import ValidationError
+from sclr._exceptions import StatisticalError, ValidationError
 from sclr._resolvers import (
     resolve_counts_matrix,
     resolve_gene_groups,
@@ -115,7 +115,14 @@ def _switch_delta_pi_ttest(
     *, tx_ad, gene_to_idx, P_dense, mask_ref, mask_alt,
     ref_state, alt_state, min_delta_pi: float,
 ) -> list[dict]:
-    """Per-gene Welch t-test on dominant-tx proportion between two states."""
+    """Per-gene Welch t-test on dominant-tx proportion between two states.
+
+    For each gene with ≥ 2 transcripts, compares per-cell proportion
+    (``P_dense``) between ``mask_ref`` and ``mask_alt`` cells. Picks
+    the transcript with the largest |Δπ|; skips genes whose |Δπ|
+    falls under ``min_delta_pi`` or whose post-NaN filter leaves fewer
+    than 2 cells on either side.
+    """
     rows = []
     for gene, idx in gene_to_idx.items():
         if len(idx) < 2:
@@ -163,7 +170,19 @@ def _switch_jsd_chi2(
     *, tx_ad, gene_to_idx, counts_dense, mask_ref, mask_alt,
     ref_state, alt_state, min_active_total: int = 1,
 ) -> list[dict]:
-    """Per-gene JSD + χ² + dominant-isoform switch indicator."""
+    """Per-gene JSD + χ² + dominant-isoform switch indicator.
+
+    For each gene with ≥ 2 transcripts and ≥ 2 *active* transcripts
+    (active = pooled count > ``min_active_total``), pools per-state
+    counts, normalises to per-state isoform fraction vectors ``fA`` /
+    ``fB``, computes the Jensen-Shannon divergence squared, flags the
+    dominant-isoform switch, and runs Fisher / χ² on the
+    (groups × active isoforms) contingency table. Genes for which the
+    contingency reduces to a degenerate table (zero row/col sum, or
+    less than 2 × 2 after filtering) are skipped via the dedicated
+    :class:`~sclr._exceptions.StatisticalError` from
+    :func:`sclr._stats._contingency.fisher_chi2_dispatch`.
+    """
     rows = []
     for gene, idx in gene_to_idx.items():
         if len(idx) < 2:
@@ -182,22 +201,26 @@ def _switch_jsd_chi2(
             continue
         fA = pA / total_a
         fB = pB / total_b
-        try:
-            jsd = jsd_squared(fA, fB)
-        except ValueError:
-            continue
+        # fA / fB are constructed to sum to exactly 1, so jsd_squared
+        # cannot raise its ValueError here — let any unexpected error
+        # surface instead of silently dropping the gene.
+        jsd = jsd_squared(fA, fB)
         switched, dom_a_idx, dom_b_idx = is_dominant_switched(fA, fB)
         active_idx = np.where(active)[0]
         dom_a_pos = int(active_idx[dom_a_idx])
         dom_b_pos = int(active_idx[dom_b_idx])
-        # χ² on (groups × active isoforms) contingency
+        # χ² on (groups × active isoforms) contingency. The dispatcher
+        # raises StatisticalError on degenerate tables (zero row/col
+        # sum, < 2×2 after filter) — that is the documented "skip this
+        # gene" path. Any other exception is a bug and is left to
+        # propagate.
         table, _ = topk_or_active_pool(
             np.vstack([pooled_a, pooled_b]).astype(np.int64),
             top_k=None, min_active_total=int(min_active_total),
         )
         try:
             stat, pval, _method = fisher_chi2_dispatch(table)
-        except Exception:
+        except StatisticalError:
             continue
         # Effect size for parity with t-test path: take the dominant-A
         # isoform's per-group proportion as ref_pi/alt_pi, |Δ| as scale.
@@ -292,12 +315,19 @@ def _run_one_contrast(
     proportions: Optional[np.ndarray],
     min_delta_pi: float,
 ) -> list[dict]:
-    """Dispatch a single (a, b) contrast through the chosen method."""
+    """Dispatch a single (a, b) contrast through the chosen method.
+
+    Returns an empty list when either ``a`` or ``b`` has fewer than 2
+    cells in ``states`` — that pair is recorded in
+    ``summary['n_pairs_skipped']`` upstream so the skip surfaces in the
+    payload (no silent loss).
+    """
     mask_a = (states == a) if not pd.isna(a) else np.zeros_like(states, bool)
     mask_b = (states == b) if not pd.isna(b) else np.zeros_like(states, bool)
     if mask_a.sum() < 2 or mask_b.sum() < 2:
-        # A single bad pair shouldn't abort the whole multi-contrast run.
-        # Skip silently with a comment in the summary downstream.
+        # A single bad pair shouldn't abort a multi-contrast run; the
+        # empty-rows branch in switch() bumps n_pairs_skipped so the
+        # decision is observable from the payload.
         return []
     if method == "delta_pi_ttest":
         return _switch_delta_pi_ttest(
@@ -373,16 +403,62 @@ def switch(
 
     Returns
     -------
-    Result lives in ``ldata.gene.uns[key_added]['tables']['results']``
-    (gene-axis storage). Long-form: one row per
-    ``(gene_id, group_a, group_b)`` triple, with method-specific
-    columns (``jsd``/``is_switched`` populated only for ``jsd_chi2``).
+    ``ldata`` (or a copy when ``copy=True``); ``None`` otherwise. The
+    long-form result lives at
+    ``ldata.gene.uns[key_added]['tables']['results']`` (gene-axis
+    storage), indexed by ``(gene_id, group_a, group_b)`` and carrying
+    the following columns (every row carries every column; method-
+    irrelevant fields are NaN):
+
+    ``method`` (str)
+        Echoes the dispatcher choice (``"delta_pi_ttest"`` or
+        ``"jsd_chi2"``).
+    ``dominant_tx_a`` / ``dominant_tx_b`` (str)
+        Per-group dominant transcript IDs.
+    ``dominant_tx_id`` (str)
+        Δπ-method: transcript with the largest |Δπ| between the two
+        groups. JSD-method: dominant transcript in ``group_a``.
+    ``delta_pi_max`` (float)
+        Δπ-method: ``mean_alt - mean_ref`` at the dominant tx (signed).
+        JSD-method: ``max(|fA - fB|)`` (unsigned).
+    ``ref_pi`` / ``alt_pi`` (float)
+        Per-group proportion at the dominant transcript (signed Δπ
+        method) or at ``dominant_tx_a`` (JSD method).
+    ``jsd`` (float)
+        Jensen-Shannon divergence² of (fA, fB). NaN for the Δπ method.
+    ``is_switched`` (bool)
+        True when dominant transcript IDs differ between groups
+        (computed for both methods).
+    ``statistic`` (float)
+        Δπ-method: Welch's t-statistic. JSD-method: Fisher odds-ratio
+        or χ² statistic depending on table size.
+    ``p_value`` (float)
+        Δπ-method: Welch's two-sided p. JSD-method: Fisher / χ² p.
+    ``p_adj`` (float)
+        BH-FDR adjusted p applied **per (group_a, group_b) stratum**
+        (same convention as :func:`sclr.tl.dtu`). NaN when the row had
+        no p_value.
+    ``significant`` (bool)
+        ``p_adj < fdr_threshold``.
+
+    Beyond ``tables['results']`` the payload also exposes ``params``
+    (resolved knob set), ``summary`` (``n_pairs_tested``,
+    ``n_pairs_skipped``, ``n_rows``, ``n_significant``, ``n_switched``,
+    ``method``) and the addon §2.7 envelope keys.
 
     Raises
     ------
     ValidationError
-        ``along`` is numeric; ``along`` is not on ``gene.obs``;
-        ``method`` unknown; ``along`` has fewer than 2 distinct states.
+        ``along`` is numeric (hint points at :func:`tl.traj_switch`);
+        ``along`` is not on ``gene.obs``;
+        ``method`` is not one of ``{"delta_pi_ttest", "jsd_chi2"}``;
+        ``along`` has fewer than 2 distinct states;
+        ``contrasts`` is unknown / empty / references unobserved
+        states;
+        ``contrasts="one_vs_rest"`` without a valid ``ref_state``;
+        ``method="delta_pi_ttest"`` with ``layer`` absent from the
+        transcript modality;
+        transcript modality lacks ``var['gene_id']``.
     """
     if copy:
         ldata = ldata.copy()

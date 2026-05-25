@@ -217,6 +217,7 @@ def dtu_volcano(
 
 
 def _fetch_results(ldata: LongData, key: str) -> pd.DataFrame:
+    """Fetch and validate ``ldata.gene.uns[key]['results']`` for plotting."""
     gene_ad = ldata.gene
     if key not in gene_ad.uns:
         raise ValidationError(
@@ -289,6 +290,7 @@ def _select_pair(
 
 
 def _validate_columns(sub: pd.DataFrame, pvalue_col: str, effect_col: str) -> None:
+    """Raise if the per-pair sub-table lacks ``pvalue_col`` or ``effect_col``."""
     missing = [c for c in (pvalue_col, effect_col) if c not in sub.columns]
     if missing:
         raise ValidationError(
@@ -302,6 +304,11 @@ def _resolve_label_text(
     gene_ids: np.ndarray,
     label_col: Optional[str],
 ) -> list[str]:
+    """Map gene IDs to label strings using ``ldata.gene.var[label_col]``.
+
+    Falls back to the raw gene_id when ``label_col`` is ``None`` or when
+    a particular gene is missing / NaN in the var column.
+    """
     if label_col is None:
         return [str(g) for g in gene_ids]
     var = ldata.gene.var

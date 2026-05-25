@@ -21,7 +21,7 @@ from anndata import AnnData
 import sclr.pl as pl
 import sclr.tl as tl
 from sclr import LongData
-from sclr._exceptions import ValidationError, ModalityMissingError
+from sclr._exceptions import ValidationError
 
 
 @pytest.fixture

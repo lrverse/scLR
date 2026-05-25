@@ -133,7 +133,10 @@ def region_marker_grid(
         ``"constant"`` (every present cell is the same size).
     pvalue_col
         Column carrying the (possibly adjusted) p-value used by
-        ``size_metric="neg_log_p"`` and ``significance_thresh``.
+        ``size_metric="neg_log_p"`` and ``significance_thresh``. Default
+        ``"p_adj"`` matches the DIE result table; for the scanpy payload
+        path pass ``"pvals_adj"`` (or ``"pvals"`` for unadjusted) — the
+        scanpy ``rank_genes_groups`` convention.
     significance_thresh
         ``p_adj`` cutoff used by ``size_metric="significance"`` AND by
         the optional ``show_significance_outline`` ring.
@@ -518,9 +521,15 @@ def _scanpy_payload_to_long(
     color_by: ColorBy,
     pvalue_col: str,
 ) -> pd.DataFrame:
-    """Flatten scanpy's rank_genes_groups recarray dict to long form."""
+    """Flatten scanpy's rank_genes_groups recarray dict to long form.
+
+    ``pvalue_col`` must be a top-level key of the payload (e.g.
+    ``"pvals_adj"`` or ``"pvals"``); no silent fallback to a different
+    column is performed — picking the right p-value family is a
+    user-facing decision.
+    """
     names = payload.get("names")
-    pvals = payload.get(pvalue_col) or payload.get("pvals_adj")
+    pvals = payload.get(pvalue_col)
     eff_key = "logfoldchanges" if color_by != "mean_psi" else "scores"
     eff = payload.get(eff_key)
     if names is None or pvals is None or eff is None:
@@ -600,6 +609,12 @@ def _resolve_axis_order(
     *,
     axis: str,
 ) -> list[str]:
+    """Return ``user_order`` filtered to the present labels, or ``present`` itself.
+
+    Raises :class:`ValidationError` if ``user_order`` omits any value
+    present in the data — the user explicitly requested an order, so a
+    silent drop would be misleading.
+    """
     if user_order is None:
         return list(present)
     present_set = set(present)
@@ -666,6 +681,13 @@ def _build_norm(
     vmin: Optional[float], vmax: Optional[float],
     cmap: str,
 ) -> tuple[Normalize, "object"]:
+    """Build ``(norm, cmap_obj)`` for the cell colour mapping.
+
+    For signed effects (``"delta_pi"`` / ``"logfoldchange"``) the default
+    is a symmetric :class:`TwoSlopeNorm` around 0 (so the colormap mid
+    point reads ``effect = 0``); for ``"mean_psi"`` a plain ``[0, 1]``
+    :class:`Normalize` is used.
+    """
     cmap_obj = resolve_cmap(cmap)
     finite = eff_matrix[np.isfinite(eff_matrix)]
     if color_by == "mean_psi":
@@ -748,9 +770,15 @@ def _isoform_labels(
     modality: str,
     label_with: str,
 ) -> list[str]:
+    """Resolve display labels for ``isoform_ids`` per the ``label_with`` mode.
+
+    Falls back to ``isoform_id`` (and then to ``gene_id``) when the
+    requested mapping isn't available — documented behaviour of the
+    public ``label_with`` kwarg.
+    """
     if label_with == "isoform_id":
         return list(isoform_ids)
-    ad = ldata.mod.get(modality) if modality in ldata.mod else None
+    ad = ldata.mod[modality] if modality in ldata.mod else None
     if ad is None or "gene_id" not in ad.var.columns:
         # Cannot resolve to gene_name without gene_id mapping; fall back.
         return list(isoform_ids)
@@ -778,6 +806,7 @@ def _add_size_legend(
     pvalue_thresh: float,
     size_quantiles: Sequence[float],
 ) -> None:
+    """Attach a sample-size legend showing the dot-area gradient."""
     finite = size_matrix[size_matrix > 0]
     if finite.size == 0:
         return
@@ -808,6 +837,7 @@ def _add_size_legend(
 
 
 def _default_title(source: str, color_by: ColorBy) -> str:
+    """Auto title of the form ``"Region marker grid (<source> · colour: <pretty>)"``."""
     nice = {
         "delta_pi": "Δπ",
         "mean_psi": "mean PSI",
@@ -817,6 +847,7 @@ def _default_title(source: str, color_by: ColorBy) -> str:
 
 
 def _colorbar_label(color_by: ColorBy) -> str:
+    """Pretty colorbar label for the chosen ``color_by`` quantity."""
     return {
         "delta_pi": "Δπ",
         "mean_psi": "mean PSI within gene",
