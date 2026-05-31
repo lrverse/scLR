@@ -21,7 +21,6 @@ from anndata import AnnData
 
 import sclr.pl as pl
 from sclr import LongData, TranscriptCatalog
-from sclr._exceptions import ValidationError, CatalogError
 
 
 _EDITING_GTF = """\
@@ -194,13 +193,13 @@ class TestEditingTrackOptions:
         plt.close(ax.figure)
 
     def test_invalid_color_by_raises(self, ldata_editing):
-        with pytest.raises(ValidationError, match="color_by"):
+        with pytest.raises(ValueError, match="color_by"):
             pl.editing_track(
                 ldata_editing, "G1", color_by="nope", show=False,
             )
 
     def test_unknown_gene_in_catalog_raises(self, ldata_editing):
-        with pytest.raises(ValidationError, match="not in catalog"):
+        with pytest.raises(ValueError, match="not in catalog"):
             pl.editing_track(ldata_editing, "G_not_here", show=False)
 
     def test_missing_modality_raises(self):
@@ -216,7 +215,7 @@ class TestEditingTrackOptions:
                 var=pd.DataFrame({"gene_id": ["G1"]}, index=["T1"]),
             ),
         })
-        with pytest.raises(CatalogError):
+        with pytest.raises(ValueError):
             pl.editing_track(ld, "G1", show=False)
 
 
@@ -260,28 +259,28 @@ class TestEditingPieSmoke:
 
 class TestEditingPieValidation:
     def test_unknown_site_raises(self, ldata_editing):
-        with pytest.raises(ValidationError, match="not in"):
+        with pytest.raises(ValueError, match="not in"):
             pl.editing_pie(
                 ldata_editing, "does_not_exist", "cluster",
                 show=False,
             )
 
     def test_missing_groupby_raises(self, ldata_editing):
-        with pytest.raises(ValidationError, match="groupby"):
+        with pytest.raises(ValueError, match="groupby"):
             pl.editing_pie(
                 ldata_editing, "site_A_hi", "no_such_col",
                 show=False,
             )
 
     def test_invalid_mode_raises(self, ldata_editing):
-        with pytest.raises(ValidationError, match="mode"):
+        with pytest.raises(ValueError, match="mode"):
             pl.editing_pie(
                 ldata_editing, "site_A_hi", "cluster",
                 mode="bogus", show=False,
             )
 
     def test_invalid_donut_width_raises(self, ldata_editing):
-        with pytest.raises(ValidationError, match="donut_width"):
+        with pytest.raises(ValueError, match="donut_width"):
             pl.editing_pie(
                 ldata_editing, "site_A_hi", "cluster",
                 donut=True, donut_width=0.0, show=False,

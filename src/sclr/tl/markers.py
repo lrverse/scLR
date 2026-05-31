@@ -2,7 +2,7 @@
 
 Thin wrapper over :func:`scanpy.tl.rank_genes_groups` applied to a
 chosen modality. Routes the ``groupby`` column from
-``ldata.gene.obs`` to the modality's obs (so users don't have to
+``ldata.mod["gene"].obs`` to the modality's obs (so users don't have to
 ``pp.sync`` first), then runs scanpy's standard ranking and stores
 the result under ``ldata.mod[modality].uns[key_added]``.
 """
@@ -13,16 +13,14 @@ from typing import Literal, Optional
 
 import scanpy as sc
 
-from sclr._constants import EVENT, GENE, JUNCTION, TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 def markers(
     ldata: LongData,
     groupby: str,
     *,
-    modality: Literal["gene", "transcript", "junction", "event"] = TRANSCRIPT,
+    modality: Literal["gene", "transcript", "junction", "event"] = "transcript",
     method: str = "wilcoxon",
     n_top: int = 50,
     key_added: str = "markers",
@@ -35,7 +33,7 @@ def markers(
     Parameters
     ----------
     groupby
-        Column in ``ldata.gene.obs``. Auto-copied to the target
+        Column in ``ldata.mod["gene"].obs``. Auto-copied to the target
         modality's obs before delegating.
     modality
         Where to look for markers. Default ``"transcript"``; ``"gene"``
@@ -53,14 +51,17 @@ def markers(
     if copy:
         ldata = ldata.copy()
 
-    ldata.require(modality, _caller="tl.markers")
-    if groupby not in ldata.gene.obs.columns:
-        raise ValidationError(
+    if modality not in ldata.mod:
+
+
+        raise ValueError("tl.markers" + f" requires modality {modality!r}.")
+    if groupby not in ldata.mod["gene"].obs.columns:
+        raise ValueError(
             f"tl.markers: groupby={groupby!r} not in gene.obs.columns."
         )
 
     ad = ldata.mod[modality]
-    ad.obs[groupby] = ldata.gene.obs[groupby].reindex(ad.obs_names).to_numpy()
+    ad.obs[groupby] = ldata.mod["gene"].obs[groupby].reindex(ad.obs_names).to_numpy()
 
     sc.tl.rank_genes_groups(
         ad, groupby=groupby, method=method, n_genes=n_top,

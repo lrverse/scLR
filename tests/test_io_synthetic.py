@@ -21,7 +21,6 @@ import scipy.io
 import scipy.sparse as sp
 
 import sclr
-from sclr._exceptions import ValidationError
 
 
 # ---------------------------------------------------------------------------
@@ -98,9 +97,9 @@ class TestIsoQuant:
         d = _make_isoquant_dir(tmp_path)
         ld = sclr.read_isoquant(d)
         assert ld.n_obs == 20
-        assert ld.gene.n_vars == 30
-        assert ld.tx.n_vars == 60
-        assert list(ld.gene.obs_names) == list(ld.tx.obs_names)
+        assert ld.mod["gene"].n_vars == 30
+        assert ld.mod["transcript"].n_vars == 60
+        assert list(ld.mod["gene"].obs_names) == list(ld.mod["transcript"].obs_names)
 
     def test_autodetect_prefix(self, tmp_path):
         d = _make_isoquant_dir(tmp_path, prefix="mysample")
@@ -115,7 +114,7 @@ class TestIsoQuant:
         d2 = _make_isoquant_dir(other, prefix="s2")
         for p in d2.iterdir():
             p.rename(d / p.name)
-        with pytest.raises(ValidationError, match="multiple IsoQuant prefixes"):
+        with pytest.raises(ValueError, match="multiple IsoQuant prefixes"):
             sclr.read_isoquant(d)
 
     def test_explicit_prefix(self, tmp_path):
@@ -162,8 +161,8 @@ class TestWfSingleCell:
         root = _make_wf_dir(tmp_path)
         ld = sclr.read_wf_single_cell(root)
         assert ld.n_obs == 15
-        assert ld.gene.n_vars == 25
-        assert ld.tx.n_vars == 50
+        assert ld.mod["gene"].n_vars == 25
+        assert ld.mod["transcript"].n_vars == 50
 
     def test_alias_autodetect_root(self, tmp_path):
         root = _make_wf_dir(tmp_path, alias="solo")
@@ -248,8 +247,8 @@ class TestScywalker:
         d = _make_scywalker_dir(tmp_path)
         ld = sclr.read_scywalker(d)
         assert ld.n_obs == 12
-        assert ld.gene.n_vars == 20
-        assert ld.tx.n_vars == 40
+        assert ld.mod["gene"].n_vars == 20
+        assert ld.mod["transcript"].n_vars == 40
 
     def test_autodetect_sample(self, tmp_path):
         d = _make_scywalker_dir(tmp_path, sample="onlysample")
@@ -305,20 +304,20 @@ class TestSicelore:
         d = _make_sicelore_dir(tmp_path)
         ld = sclr.read_sicelore(d)
         assert ld.n_obs == 10
-        assert ld.gene.n_vars == 15
-        assert ld.tx.n_vars == 30
-        assert ld.has_junctions
-        assert ld.jc.n_vars == 20
+        assert ld.mod["gene"].n_vars == 15
+        assert ld.mod["transcript"].n_vars == 30
+        assert ("junction" in ld.mod)
+        assert ld.mod["junction"].n_vars == 20
 
     def test_autodetect_prefix(self, tmp_path):
         d = _make_sicelore_dir(tmp_path, prefix="only")
         ld = sclr.read_sicelore(d)
-        assert ld.has_junctions
+        assert ("junction" in ld.mod)
 
     def test_load_without_junctions(self, tmp_path):
         d = _make_sicelore_dir(tmp_path)
         ld = sclr.read_sicelore(d, load_junctions=False)
-        assert not ld.has_junctions
+        assert not ("junction" in ld.mod)
 
     def test_missing_junction_file_raises_when_requested(self, tmp_path):
         d = _make_sicelore_dir(tmp_path)
@@ -330,12 +329,12 @@ class TestSicelore:
         d = _make_sicelore_dir(tmp_path)
         ld = sclr.read_sicelore(d)
         assert (
-            list(ld.gene.obs_names)
-            == list(ld.tx.obs_names)
-            == list(ld.jc.obs_names)
+            list(ld.mod["gene"].obs_names)
+            == list(ld.mod["transcript"].obs_names)
+            == list(ld.mod["junction"].obs_names)
         )
 
     def test_junction_var_names_preserved(self, tmp_path):
         d = _make_sicelore_dir(tmp_path)
         ld = sclr.read_sicelore(d)
-        assert all(name.startswith("chr1:") for name in ld.jc.var_names[:5])
+        assert all(name.startswith("chr1:") for name in ld.mod["junction"].var_names[:5])

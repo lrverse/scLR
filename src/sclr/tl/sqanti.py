@@ -75,7 +75,6 @@ from typing import Iterable, Literal
 import numpy as np
 import pandas as pd
 
-from sclr._exceptions import ValidationError
 
 
 SqantiCategory = Literal[
@@ -102,7 +101,7 @@ def classify_sqanti(
     Parameters
     ----------
     catalog
-        Query :class:`~sclr.core.catalog.TranscriptCatalog`.
+        Query :class:`~lrdata.TranscriptCatalog`.
     reference
         Reference :class:`TranscriptCatalog` (e.g. built from
         GENCODE / Ensembl). ``exons`` and ``transcripts`` must be
@@ -133,11 +132,11 @@ def classify_sqanti(
     CPC2 / CPAT; scLR does not run those tools.
     """
     if not isinstance(tss_tolerance, int) or tss_tolerance < 0:
-        raise ValidationError(
+        raise ValueError(
             f"classify_sqanti: tss_tolerance must be ≥ 0 (got {tss_tolerance!r})."
         )
     if not isinstance(polya_tolerance, int) or polya_tolerance < 0:
-        raise ValidationError(
+        raise ValueError(
             f"classify_sqanti: polya_tolerance must be ≥ 0 (got {polya_tolerance!r})."
         )
 
@@ -312,7 +311,7 @@ def _build_query_index(catalog) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for tx_id in catalog.transcripts.index.astype(str):
         if tx_id not in exons_by_tx:
-            raise ValidationError(
+            raise ValueError(
                 f"classify_sqanti: tx_id={tx_id!r} has no exons in catalog.exons."
             )
         exons = exons_by_tx[tx_id]

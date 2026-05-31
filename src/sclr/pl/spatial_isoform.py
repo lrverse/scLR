@@ -29,9 +29,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.patches import Wedge
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import _finalize_ax, _finalize_fig, require_catalog
 
@@ -44,7 +42,7 @@ def spatial_isoform(
     ldata: LongData,
     gene: str,
     *,
-    modality: str = TRANSCRIPT,
+    modality: str = "transcript",
     transcripts: Optional[Sequence[str]] = None,
     facet: Facet = "isoform",
     section_key: str = "section",
@@ -124,7 +122,7 @@ def spatial_isoform(
     coords = _require_coords(ad, spatial_key)
     tx_ids = _resolve_tx_for_gene(ldata, ad, gene, transcripts)
     if not tx_ids:
-        raise ValidationError(
+        raise ValueError(
             f"pl.spatial_isoform: gene {gene!r} has no transcripts in "
             f"mod[{modality!r}]."
         )
@@ -147,7 +145,7 @@ def spatial_isoform(
             vmin, vmax = None, None
         cbar_label = "counts"
     else:
-        raise ValidationError(
+        raise ValueError(
             f"pl.spatial_isoform: normalize={normalize!r}; "
             f"expected 'counts' or 'psi'."
         )
@@ -158,7 +156,7 @@ def spatial_isoform(
         facet=facet, section_key=section_key, region_key=region_key,
     )
     if not panels:
-        raise ValidationError(
+        raise ValueError(
             f"pl.spatial_isoform: facet={facet!r} produced no panels."
         )
 
@@ -200,7 +198,7 @@ def spatial_isoform_pie(
     ldata: LongData,
     gene: str,
     *,
-    modality: str = TRANSCRIPT,
+    modality: str = "transcript",
     transcripts: Optional[Sequence[str]] = None,
     top_n: int = 4,
     spatial_key: str = "spatial",
@@ -257,7 +255,7 @@ def spatial_isoform_pie(
     coords = _require_coords(ad, spatial_key)
     tx_ids = _resolve_tx_for_gene(ldata, ad, gene, transcripts)
     if not tx_ids:
-        raise ValidationError(
+        raise ValueError(
             f"pl.spatial_isoform_pie: gene {gene!r} has no transcripts."
         )
 
@@ -328,7 +326,7 @@ def spatial_isoform_pie(
 
 def _require_modality(ldata: LongData, modality: str):
     if modality not in ldata.mod:
-        raise ValidationError(
+        raise ValueError(
             f"pl.spatial_isoform: modality {modality!r} not in ldata.mod "
             f"(have {sorted(ldata.mod.keys())!r})."
         )
@@ -337,14 +335,14 @@ def _require_modality(ldata: LongData, modality: str):
 
 def _require_coords(ad, spatial_key: str) -> np.ndarray:
     if spatial_key not in ad.obsm:
-        raise ValidationError(
+        raise ValueError(
             f"pl.spatial_isoform: obsm[{spatial_key!r}] not present on the "
             f"modality. Build with a spatial reader or call "
             f"`pp.mirror_obsm(ldata)` after manually attaching coords."
         )
     coords = np.asarray(ad.obsm[spatial_key], dtype=np.float64)
     if coords.ndim != 2 or coords.shape[1] < 2:
-        raise ValidationError(
+        raise ValueError(
             f"pl.spatial_isoform: obsm[{spatial_key!r}] must be shape "
             f"(n_obs, ≥2); got {coords.shape}."
         )
@@ -357,7 +355,7 @@ def _resolve_tx_for_gene(
     if transcripts is not None:
         present = [t for t in transcripts if t in ad.var_names]
         if not present:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.spatial_isoform: none of the requested transcripts "
                 f"{list(transcripts)!r} are in the modality."
             )
@@ -366,8 +364,8 @@ def _resolve_tx_for_gene(
         tx_ids = list(ad.var_names[ad.var["gene_id"].astype(str) == gene])
         if tx_ids:
             return tx_ids
-    if "catalog" in ldata.uns:
-        cat = ldata.uns["catalog"]
+    if ldata.catalog is not None:
+        cat = ldata.catalog
         if gene in cat.genes.index:
             tx_ids = list(
                 cat.transcripts.index[cat.transcripts["gene_id"] == gene]
@@ -402,12 +400,12 @@ def _panel_definitions(
             for i, tx in enumerate(tx_ids)
         ]
     if facet == "section":
-        if section_key not in ldata.gene.obs.columns:
-            raise ValidationError(
+        if section_key not in ldata.mod["gene"].obs.columns:
+            raise ValueError(
                 f"pl.spatial_isoform: facet='section' needs "
                 f"gene.obs[{section_key!r}]."
             )
-        labels = ldata.gene.obs[section_key].astype(str).to_numpy()
+        labels = ldata.mod["gene"].obs[section_key].astype(str).to_numpy()
         total = values_per_iso.sum(axis=1)
         out = []
         for lab in pd.unique(labels):
@@ -415,18 +413,18 @@ def _panel_definitions(
             out.append((f"{lab}", mask, total[mask]))
         return out
     if facet == "region":
-        if region_key not in ldata.gene.obs.columns:
-            raise ValidationError(
+        if region_key not in ldata.mod["gene"].obs.columns:
+            raise ValueError(
                 f"pl.spatial_isoform: facet='region' needs "
                 f"gene.obs[{region_key!r}]."
             )
-        labels = ldata.gene.obs[region_key].astype(str).to_numpy()
+        labels = ldata.mod["gene"].obs[region_key].astype(str).to_numpy()
         total = values_per_iso.sum(axis=1)
         return [
             (f"{lab}", (labels == lab), total[(labels == lab)])
             for lab in pd.unique(labels)
         ]
-    raise ValidationError(
+    raise ValueError(
         f"pl.spatial_isoform: facet={facet!r}; "
         f"expected 'isoform', 'section', or 'region'."
     )
@@ -482,7 +480,7 @@ def _draw_panel(
 def _maybe_overlay_image(ax, spatial_uns, alpha: float) -> None:
     """Draw the first available hires/lowres tissue image, or raise."""
     if not spatial_uns:
-        raise ValidationError(
+        raise ValueError(
             "pl.spatial_isoform: overlay_image=True but ldata.uns['spatial'] "
             "is missing or empty."
         )
@@ -497,7 +495,7 @@ def _maybe_overlay_image(ax, spatial_uns, alpha: float) -> None:
             continue
         ax.imshow(img, alpha=alpha, zorder=0)
         return
-    raise ValidationError(
+    raise ValueError(
         "pl.spatial_isoform: overlay_image=True but no 'hires' or 'lowres' "
         "image was found under ldata.uns['spatial'][*]['images']."
     )

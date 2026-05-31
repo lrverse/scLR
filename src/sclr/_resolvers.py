@@ -53,11 +53,7 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._constants import (
-    EVENT, GENE, GENE_SR, JUNCTION, RESULT_SCHEMA_VERSION, TRANSCRIPT,
-)
-from sclr._exceptions import ModalityMissingError, ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = [
@@ -85,10 +81,10 @@ def resolve_modality(ldata: LongData, on: str) -> AnnData:
 
     Accepts any of the canonical modality keys (``gene``, ``transcript``,
     ``junction``, ``event``, ``gene_sr``, ``editing``, ``apa``).
-    Raises :class:`ModalityMissingError` if absent.
+    Raises :class:`ValueError` if absent.
     """
     if on not in ldata.mod:
-        raise ModalityMissingError(
+        raise ValueError(
             f"modality {on!r} not present in this LongData (have: "
             f"{sorted(ldata.mod.keys())})."
         )
@@ -120,7 +116,7 @@ def resolve_counts_matrix(
         X = adata.X
     else:
         if counts_layer not in adata.layers:
-            raise ValidationError(
+            raise ValueError(
                 f"{caller}: counts_layer={counts_layer!r} not in "
                 f"layers (have: {sorted(adata.layers.keys())})."
             )
@@ -129,7 +125,7 @@ def resolve_counts_matrix(
     arr = arr.astype(np.float64, copy=False)
     if require_nonnegative_int:
         if np.any(arr < 0):
-            raise ValidationError(
+            raise ValueError(
                 f"{caller}: counts must be non-negative; got min={float(arr.min())}."
             )
         # integer-like check on a 1% subsample for speed on big matrices
@@ -141,7 +137,7 @@ def resolve_counts_matrix(
                 np.random.default_rng(0).integers(0, size, sample_n)
             ]
             if not np.allclose(sample, np.round(sample), atol=1e-9):
-                raise ValidationError(
+                raise ValueError(
                     f"{caller}: counts_layer={counts_layer!r} contains "
                     "non-integer values. Pass a count layer (.X or e.g. "
                     "layers['counts'] / layers['em_counts']) — proportion / "
@@ -164,25 +160,25 @@ def resolve_tx_gene_mapping(ldata: LongData) -> pd.Series:
       2. ``ldata.catalog.transcripts['gene_id']`` (fallback if a user
          instantiated a LongData without populating the var column).
     """
-    tx = ldata.tx
+    tx = ldata.mod['transcript']
     if "gene_id" in tx.var.columns:
         return tx.var["gene_id"].astype(str)
-    if ldata.has_catalog:
+    if (ldata.catalog is not None):
         cat = ldata.catalog
         if "gene_id" not in cat.transcripts.columns:
-            raise ValidationError(
+            raise ValueError(
                 "resolve_tx_gene_mapping: catalog.transcripts lacks 'gene_id'."
             )
         mapping = cat.transcripts["gene_id"].reindex(tx.var_names)
         if mapping.isna().any():
             n_missing = int(mapping.isna().sum())
-            raise ValidationError(
+            raise ValueError(
                 "resolve_tx_gene_mapping: "
                 f"{n_missing} transcript(s) not in catalog.transcripts "
                 f"(e.g. {list(mapping.index[mapping.isna()][:3])})."
             )
         return mapping.astype(str)
-    raise ValidationError(
+    raise ValueError(
         "resolve_tx_gene_mapping: provide mod['transcript'].var['gene_id'] "
         "or attach a TranscriptCatalog."
     )
@@ -195,7 +191,7 @@ def resolve_gene_groups(tx_ad: AnnData) -> dict[str, np.ndarray]:
     so downstream iteration order is deterministic.
     """
     if "gene_id" not in tx_ad.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "resolve_gene_groups: transcript modality lacks var['gene_id']."
         )
     out: dict[str, list[int]] = {}
@@ -240,14 +236,14 @@ def resolve_obs_groups(
     Resolution order (addon §2.6):
       1. ``ldata.obs[groupby]`` — MuData top-level obs (if column exists).
       2. ``ldata.mod[modality].obs[groupby]`` — modality-level obs.
-      3. ``ldata.gene.obs[groupby]`` — gene-canonical fallback.
+      3. ``ldata.mod['gene'].obs[groupby]`` — gene-canonical fallback.
 
     The returned Series is reindexed to the target modality's
     ``obs_names``. NaN propagated as ``pd.NA``.
     """
-    target = modality if modality is not None else GENE
+    target = modality if modality is not None else "gene"
     if target not in ldata.mod:
-        raise ModalityMissingError(
+        raise ValueError(
             f"resolve_obs_groups: modality {target!r} not present."
         )
     target_ad = ldata.mod[target]
@@ -258,7 +254,7 @@ def resolve_obs_groups(
         return series.reindex(target_index).rename(groupby)
     if groupby in target_ad.obs.columns:
         return target_ad.obs[groupby].copy().rename(groupby)
-    gene_ad = ldata.mod[GENE]
+    gene_ad = ldata.mod["gene"]
     if groupby in gene_ad.obs.columns:
         series = gene_ad.obs[groupby]
         return series.reindex(target_index).rename(groupby)
@@ -267,9 +263,9 @@ def resolve_obs_groups(
     searched = [
         "ldata.obs",
         f"ldata.mod[{target!r}].obs",
-        "ldata.gene.obs",
+        "ldata.mod['gene'].obs",
     ]
-    raise ValidationError(
+    raise ValueError(
         f"resolve_obs_groups: column {groupby!r} not found in any of "
         f"{searched}."
     )
@@ -306,37 +302,37 @@ def resolve_group_pairs(
     """
     labels_sorted = sorted({str(x) for x in labels if x is not None})
     if not labels_sorted:
-        raise ValidationError("resolve_group_pairs: no labels provided.")
+        raise ValueError("resolve_group_pairs: no labels provided.")
     if isinstance(contrasts, str):
         if contrasts == "pairwise" and reference is None:
             return [(a, b) for a, b in combinations(labels_sorted, 2)]
         if contrasts == "pairwise" and reference is not None:
             # backward-compat: legacy `reference` ⇒ one-vs-rest
             if reference not in labels_sorted:
-                raise ValidationError(
+                raise ValueError(
                     f"resolve_group_pairs: reference={reference!r} not in "
                     f"labels={labels_sorted}."
                 )
             return [(reference, g) for g in labels_sorted if g != reference]
         if contrasts == "one_vs_rest":
             if reference is None:
-                raise ValidationError(
+                raise ValueError(
                     "resolve_group_pairs: contrasts='one_vs_rest' requires reference=..."
                 )
             if reference not in labels_sorted:
-                raise ValidationError(
+                raise ValueError(
                     f"resolve_group_pairs: reference={reference!r} not in "
                     f"labels={labels_sorted}."
                 )
             return [(reference, g) for g in labels_sorted if g != reference]
-        raise ValidationError(
+        raise ValueError(
             f"resolve_group_pairs: unknown contrasts={contrasts!r}."
         )
     pairs = list(contrasts)
     label_set = set(labels_sorted)
     for a, b in pairs:
         if str(a) not in label_set or str(b) not in label_set:
-            raise ValidationError(
+            raise ValueError(
                 f"resolve_group_pairs: pair ({a!r}, {b!r}) references "
                 f"unknown labels (known: {labels_sorted})."
             )
@@ -400,7 +396,6 @@ def write_uns_payload(
     source_modality: str,
     feature_axis: str,
     summary: Optional[dict[str, Any]] = None,
-    schema_version: str = RESULT_SCHEMA_VERSION,
 ) -> None:
     """Write the canonical addon §2.7 payload.
 
@@ -408,7 +403,6 @@ def write_uns_payload(
 
         {
           "params":          {**params},
-          "schema_version":  schema_version,
           "source_modality": source_modality,
           "feature_axis":    feature_axis,
           "tables":          {**tables},   # the canonical access path
@@ -443,14 +437,13 @@ def write_uns_payload(
         idx_named = any(n in _PAYLOAD_ID_COLS_OR_INDEX for n in idx_names if n is not None)
         has_id_col = any(c in _PAYLOAD_ID_COLS_OR_INDEX for c in df.columns)
         if not (idx_named or has_id_col):
-            raise ValidationError(
+            raise ValueError(
                 f"write_uns_payload: table {tname!r} lacks a stable ID. "
                 f"Set the index name(s) to (any of) "
                 f"{sorted(_PAYLOAD_ID_COLS_OR_INDEX)} or include such a column."
             )
     payload: dict[str, Any] = {
         "params": dict(params),
-        "schema_version": str(schema_version),
         "source_modality": str(source_modality),
         "feature_axis": str(feature_axis),
         "tables": dict(tables),
@@ -488,7 +481,7 @@ def mirror_feature_summary(
     cols = list(columns)
     missing = [c for c in cols if c not in summary.columns]
     if missing:
-        raise ValidationError(
+        raise ValueError(
             f"mirror_feature_summary: columns {missing!r} not in summary."
         )
     aligned = summary.reindex(target_ad.var_names)
@@ -514,7 +507,7 @@ def edge_table_to_varp(
     """Convert a long-form edge list into a sparse ``adata.varp[key]``.
 
     Validates that every edge endpoint is in ``adata.var_names``;
-    raises :class:`ValidationError` on any unknown endpoint (no silent
+    raises :class:`ValueError` on any unknown endpoint (no silent
     drop, no creative reindexing). The output sparse matrix has shape
     ``(n_vars, n_vars)``; if ``symmetric=True`` (default) the lower
     triangle mirrors the upper.
@@ -545,7 +538,7 @@ def edge_table_to_varp(
             cols.append(var_to_idx[a])
             data.append(w)
     if unknown:
-        raise ValidationError(
+        raise ValueError(
             f"edge_table_to_varp: {len(unknown)} edge(s) reference features "
             f"not in adata.var_names (e.g. {unknown[:3]}). Use the uns "
             "edge-table path instead when the network is subset-specific."

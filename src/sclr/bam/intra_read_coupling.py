@@ -67,13 +67,13 @@ import numpy as np
 import pandas as pd
 from scipy.stats import chi2_contingency, fisher_exact
 
-from sclr._exceptions import CatalogError, ValidationError
 from sclr._stats._fdr import bh_fdr
-from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._bc import build_bam_bc_to_cell_from_obs
+from sclr.bam._resolve import resolve_bam_slices
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam.junction import _iter_introns
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["intra_read_coupling"]
@@ -88,15 +88,14 @@ _STATUS_INCL = np.int8(1)
 
 def intra_read_coupling(
     ldata: LongData,
-    bam_paths: "str | Path | dict[str, str | Path] | Iterable[str | Path]",
     *,
+    sample_col: str = "sample_name",
     genes: Optional[Sequence[str]] = None,
     event_types: Optional[Sequence[str]] = None,
     min_events_per_gene: int = 2,
     min_reads_per_pair: int = 20,
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    bc_strip_regex: str = r"-\d+$",
     min_mapq: int = 0,
     min_intron_size: int = 30,
     method: Literal["fisher", "chi2"] = "fisher",
@@ -112,9 +111,6 @@ def intra_read_coupling(
         :class:`LongData` with a :class:`TranscriptCatalog` whose
         ``events`` table is populated (call
         :meth:`TranscriptCatalog.detect_events` first).
-    bam_paths
-        BAM file path(s) — single, iterable, or ``{label -> path}`` dict
-        (label is metadata only; counts are summed).
     genes
         Optional subset of gene IDs to test. ``None`` (default) tests
         every gene with ≥ ``min_events_per_gene`` events.
@@ -130,9 +126,6 @@ def intra_read_coupling(
     cb_tag, ub_tag
         BAM tags for cell barcode and UMI. 10x default ``CB`` / ``UB``;
         sicelore-2 uses ``BC`` / ``U8``.
-    bc_strip_regex
-        Strip suffix from ``obs_names`` to match BAM-stored barcodes.
-        See :func:`sclr.bam.build_bam_bc_to_cell`.
     min_mapq
         Skip reads below this MAPQ.
     min_intron_size
@@ -163,37 +156,37 @@ def intra_read_coupling(
 
     Raises
     ------
-    CatalogError
+    ValueError
         No catalog attached, or catalog has no events table.
-    ValidationError
+    ValueError
         ``min_events_per_gene`` < 2, ``min_reads_per_pair`` < 1, or
         unsupported ``method``.
     """
     if min_events_per_gene < 2:
-        raise ValidationError(
+        raise ValueError(
             f"intra_read_coupling: min_events_per_gene={min_events_per_gene}; "
             "must be ≥ 2 (need at least 2 events per gene to form a pair)."
         )
     if min_reads_per_pair < 1:
-        raise ValidationError(
+        raise ValueError(
             f"intra_read_coupling: min_reads_per_pair={min_reads_per_pair}; "
             "must be ≥ 1."
         )
     if method not in {"fisher", "chi2"}:
-        raise ValidationError(
+        raise ValueError(
             f"intra_read_coupling: method={method!r}; "
             f"expected 'fisher' or 'chi2'."
         )
 
     require_pysam()
-    if not ldata.has_catalog:
-        raise CatalogError(
+    if not (ldata.catalog is not None):
+        raise ValueError(
             "intra_read_coupling: ldata has no catalog. Build one with "
             "`TranscriptCatalog.from_gtf(...)` and assign to `ldata.catalog`."
         )
     cat = ldata.catalog
     if cat.events is None or len(cat.events) == 0:
-        raise CatalogError(
+        raise ValueError(
             "intra_read_coupling: catalog has no events. Call "
             "`ldata.catalog.detect_events()` first."
         )
@@ -216,7 +209,7 @@ def intra_read_coupling(
         if missing:
             # Loud: user asked for genes that don't qualify; surface that.
             sample = sorted(missing)[:3]
-            raise ValidationError(
+            raise ValueError(
                 f"intra_read_coupling: {len(missing)} requested gene(s) "
                 f"have < {min_events_per_gene} events or are not in the "
                 f"catalog (e.g. {sample!r})."
@@ -227,7 +220,7 @@ def intra_read_coupling(
         if write:
             _write_payload(
                 ldata, empty, key_added, params=_make_params(
-                    bam_paths=bam_paths, genes=genes, event_types=event_types,
+                    genes=genes, event_types=event_types,
                     min_events_per_gene=min_events_per_gene,
                     min_reads_per_pair=min_reads_per_pair,
                     cb_tag=cb_tag, ub_tag=ub_tag,
@@ -253,9 +246,10 @@ def intra_read_coupling(
     }
 
     # 3. Walk BAM(s) ------------------------------------------------------
-    paths = _coerce_bam_paths(bam_paths)
-    bam_bc_to_cell = build_bam_bc_to_cell(
-        list(ldata.gene.obs_names), strip_regex=bc_strip_regex,
+    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
+    paths = [_slc.path for _slc in _slices]
+    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(
+        ldata.obs, cells=list(ldata.mod["gene"].obs_names),
     )
 
     # Per-gene aggregation: list of per-molecule event-status vectors
@@ -351,7 +345,7 @@ def intra_read_coupling(
         _write_payload(
             ldata, df, key_added,
             params=_make_params(
-                bam_paths=bam_paths, genes=genes, event_types=event_types,
+                genes=genes, event_types=event_types,
                 min_events_per_gene=min_events_per_gene,
                 min_reads_per_pair=min_reads_per_pair,
                 cb_tag=cb_tag, ub_tag=ub_tag,
@@ -369,21 +363,6 @@ def intra_read_coupling(
 # ---------------------------------------------------------------------------
 # Internals
 # ---------------------------------------------------------------------------
-
-
-def _coerce_bam_paths(bam_paths) -> list[Path]:
-    if isinstance(bam_paths, (str, Path)):
-        return [Path(bam_paths)]
-    if isinstance(bam_paths, dict):
-        if not bam_paths:
-            raise ValidationError(
-                "intra_read_coupling: bam_paths dict is empty."
-            )
-        return [Path(v) for v in bam_paths.values()]
-    out = [Path(p) for p in bam_paths]
-    if not out:
-        raise ValidationError("intra_read_coupling: bam_paths is empty.")
-    return out
 
 
 def _walk_one_bam(
@@ -675,14 +654,7 @@ def _empty_results_df(*, compute_mi: bool) -> pd.DataFrame:
 
 def _make_params(**kwargs) -> dict:
     """Build the payload params dict, stringifying paths for h5 portability."""
-    bp = kwargs.pop("bam_paths")
-    if isinstance(bp, (str, Path)):
-        bam_paths_str = str(bp)
-    elif isinstance(bp, dict):
-        bam_paths_str = {str(k): str(v) for k, v in bp.items()}
-    else:
-        bam_paths_str = [str(p) for p in bp]
-    return {"bam_paths": bam_paths_str, **kwargs}
+    return dict(kwargs)
 
 
 def _write_payload(
@@ -705,7 +677,6 @@ def _write_payload(
     catalog + raw BAM, not on any single modality). Mirror its shape
     by hand.
     """
-    from sclr._constants import RESULT_SCHEMA_VERSION
 
     n_sig = (
         int((df["p_adj"] < 0.05).sum())
@@ -721,7 +692,6 @@ def _write_payload(
 
     payload = {
         "params": dict(params),
-        "schema_version": str(RESULT_SCHEMA_VERSION),
         "source_modality": "<catalog+bam>",
         "feature_axis": "event_pair",
         "tables": {"results": df},

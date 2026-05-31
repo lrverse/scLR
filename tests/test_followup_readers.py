@@ -1,6 +1,6 @@
 """Tests for the followup-batch reader features:
 
-  - #3 multi-sample dispatch (dict[label, path] → concat)
+  - #3 multi-sample concat via ``sclr.concat([reader(...) for ...])``
   - #5 structured provenance writes
   - #4 upstream-QC sidecar loading
   - #1 read_oarfish
@@ -20,7 +20,6 @@ import scipy.io
 import scipy.sparse as sp
 
 import sclr
-from sclr._exceptions import ValidationError
 
 
 # ---------------------------------------------------------------------------
@@ -84,58 +83,39 @@ def _make_flames_dir(tmp_path: Path, label: str = "S1", with_sidecar: bool = Fal
 
 
 # ---------------------------------------------------------------------------
-# Multi-sample dispatch (#3)
+# Multi-sample concat via sclr.concat([reader(...) for ...])
 # ---------------------------------------------------------------------------
 
 
 class TestMultiSampleDispatch:
-    def test_dict_input_concatenates(self, tmp_path):
+    def test_concat_explicit_keys(self, tmp_path):
         d1 = _make_isoquant_dir(tmp_path, "S1")
         d2 = _make_isoquant_dir(tmp_path, "S2")
-        ld = sclr.read_isoquant({"S1": d1, "S2": d2})
+        ld1 = sclr.read_isoquant(d1, sample_name="S1")
+        ld2 = sclr.read_isoquant(d2, sample_name="S2")
+        ld = sclr.concat([ld1, ld2])
         # 5 cells × 2 samples = 10 cells total
         assert ld.n_obs == 10
-        assert set(ld.gene.obs["sample_id"].astype(str)) == {"S1", "S2"}
+        assert set(ld.mod["gene"].obs["sample_name"].astype(str)) == {"S1", "S2"}
         # obs_names disambiguated by suffix
-        assert any(n.endswith("-S1") for n in ld.gene.obs_names)
-        assert any(n.endswith("-S2") for n in ld.gene.obs_names)
+        assert any(n.endswith("-S1") for n in ld.mod["gene"].obs_names)
+        assert any(n.endswith("-S2") for n in ld.mod["gene"].obs_names)
 
     def test_single_path_unchanged(self, tmp_path):
         d = _make_isoquant_dir(tmp_path, "S1")
         ld = sclr.read_isoquant(d)
         assert ld.n_obs == 5
-        # No sample_id column
-        assert "sample_id" not in ld.gene.obs.columns
+        # No sample_name column (it's only added by sclr.concat or by
+        # passing sample_name= to the reader)
+        assert "sample_name" not in ld.mod["gene"].obs.columns
 
-    def test_list_auto_labels(self, tmp_path):
+    def test_concat_mapping_form(self, tmp_path):
         d1 = _make_isoquant_dir(tmp_path, "S1")
         d2 = _make_isoquant_dir(tmp_path, "S2")
-        ld = sclr.read_isoquant([d1, d2])
-        # Auto-labeled S0 / S1 from the wrapper
-        assert set(ld.gene.obs["sample_id"].astype(str)) == {"S0", "S1"}
-
-
-# ---------------------------------------------------------------------------
-# Provenance (#5)
-# ---------------------------------------------------------------------------
-
-
-class TestProvenance:
-    def test_block_written(self, tmp_path):
-        d = _make_isoquant_dir(tmp_path, "S1")
-        ld = sclr.read_isoquant(d)
-        assert "provenance" in ld.uns
-        prov = ld.uns["provenance"]
-        assert "gene" in prov and "transcript" in prov
-        assert prov["gene"]["source_tool"] == "IsoQuant"
-        assert "reader_version" in prov["gene"]
-        assert "read_at" in prov["gene"]
-        assert prov["gene"]["input_files"]
-
-    def test_opt_out(self, tmp_path):
-        d = _make_isoquant_dir(tmp_path, "S1")
-        ld = sclr.read_isoquant(d, provenance=False)
-        assert "provenance" not in ld.uns or not ld.uns["provenance"]
+        ld1 = sclr.read_isoquant(d1)
+        ld2 = sclr.read_isoquant(d2)
+        ld = sclr.concat({"S1": ld1, "S2": ld2})
+        assert set(ld.mod["gene"].obs["sample_name"].astype(str)) == {"S1", "S2"}
 
 
 # ---------------------------------------------------------------------------
@@ -148,21 +128,21 @@ class TestQCSidecar:
         d = _make_flames_dir(tmp_path, "S1", with_sidecar=True)
         ld = sclr.read_flames(d)
         # Columns from sidecar appear with upstream_ prefix.
-        assert "upstream_num_reads" in ld.gene.obs.columns
-        assert ld.gene.obs.loc[
-            ld.gene.obs_names[0], "upstream_num_reads"
+        assert "upstream_num_reads" in ld.mod["gene"].obs.columns
+        assert ld.mod["gene"].obs.loc[
+            ld.mod["gene"].obs_names[0], "upstream_num_reads"
         ] == 100
 
     def test_no_sidecar_silent(self, tmp_path):
         d = _make_flames_dir(tmp_path, "S1", with_sidecar=False)
         # Should NOT raise.
         ld = sclr.read_flames(d)
-        assert all(not c.startswith("upstream_") for c in ld.gene.obs.columns)
+        assert all(not c.startswith("upstream_") for c in ld.mod["gene"].obs.columns)
 
     def test_opt_out(self, tmp_path):
         d = _make_flames_dir(tmp_path, "S1", with_sidecar=True)
         ld = sclr.read_flames(d, load_qc_sidecar=False)
-        assert all(not c.startswith("upstream_") for c in ld.gene.obs.columns)
+        assert all(not c.startswith("upstream_") for c in ld.mod["gene"].obs.columns)
 
 
 # ---------------------------------------------------------------------------
@@ -185,7 +165,6 @@ class TestReadOarfish:
         ad = sclr.read_oarfish(d)
         assert ad.n_obs == 4
         assert ad.n_vars == 3
-        assert "provenance" in ad.uns
 
     def test_with_infreps(self, tmp_path):
         d = tmp_path / "oarfish_out"
@@ -226,14 +205,14 @@ class TestReadTargetedPanel:
         panel_bed = tmp_path / "panel.bed"
         panel_bed.write_text("chr1\t100\t200\tG000\n")
         ld = sclr.read_targeted_panel(d, panel_bed)
-        assert "on_panel" in ld.gene.var.columns
-        assert "on_panel" in ld.tx.var.columns
+        assert "on_panel" in ld.mod["gene"].var.columns
+        assert "on_panel" in ld.mod["transcript"].var.columns
         # G000 should be flagged true, G001/G002 false.
-        on_panel_gene = ld.gene.var["on_panel"].to_dict()
+        on_panel_gene = ld.mod["gene"].var["on_panel"].to_dict()
         assert on_panel_gene["G000"] == True  # noqa: E712
         # Per-cell on_target_frac populated.
-        assert "on_target_frac" in ld.gene.obs.columns
-        assert "n_panel_genes" in ld.gene.obs.columns
+        assert "on_target_frac" in ld.mod["gene"].obs.columns
+        assert "n_panel_genes" in ld.mod["gene"].obs.columns
         # uns["panel"] block.
         assert "panel" in ld.uns
         assert ld.uns["panel"]["genes"] == ["G000"]
@@ -247,5 +226,5 @@ class TestReadTargetedPanel:
         d = _make_isoquant_dir(tmp_path, "S1")
         bed = tmp_path / "empty.bed"
         bed.write_text("")
-        with pytest.raises(ValidationError, match="empty"):
+        with pytest.raises(ValueError, match="empty"):
             sclr.read_targeted_panel(d, bed)

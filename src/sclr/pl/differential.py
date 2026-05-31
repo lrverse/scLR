@@ -16,8 +16,7 @@ import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._utils import _finalize_ax, _finalize_fig, clean_axis, place_labels
 from sclr.pl.coordination import _spring_layout
 
@@ -40,14 +39,14 @@ def differential_variability_volcano(
     save: Union[str, Path, None] = None,
 ) -> Axes:
     """Δρ vs −log10(p_adj) volcano. Significant genes coloured by direction."""
-    if key not in ldata.gene.uns:
-        raise ValidationError(
+    if key not in ldata.mod["gene"].uns:
+        raise ValueError(
             f"differential_variability_volcano: gene.uns has no key {key!r}."
         )
-    payload = ldata.gene.uns[key]
+    payload = ldata.mod["gene"].uns[key]
     df = payload["tables"]["per_feature"]
     if df.empty:
-        raise ValidationError(
+        raise ValueError(
             "differential_variability_volcano: empty per_feature table."
         )
     threshold = (
@@ -109,14 +108,14 @@ def differential_coordination_networks(
     Both panels share node positions (from the union node set) so visual
     comparison is meaningful.
     """
-    if key not in ldata.gene.uns:
-        raise ValidationError(
+    if key not in ldata.mod["gene"].uns:
+        raise ValueError(
             f"differential_coordination_networks: gene.uns has no key {key!r}."
         )
-    payload = ldata.gene.uns[key]
+    payload = ldata.mod["gene"].uns[key]
     edge_class = payload["tables"]["edge_class"]
     if edge_class.empty:
-        raise ValidationError(
+        raise ValueError(
             "differential_coordination_networks: no classified edges."
         )
     group_a = payload["summary"].get("group_a", "A")

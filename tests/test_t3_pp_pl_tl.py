@@ -22,7 +22,7 @@ import sclr.pl as pl
 import sclr.pp as pp
 import sclr.tl as tl
 from sclr import LongData
-from sclr._exceptions import ValidationError
+from sclr.bam.junction import VAR_JUNCTION_COLS
 
 
 # ---------------------------------------------------------------------------
@@ -48,8 +48,8 @@ def _make_section(label: str, n_cells: int = 5, seed: int = 0) -> LongData:
     ld = LongData({"gene": gene, "transcript": tx})
     # Per-section coords on a 100x100 patch.
     coords = rng.uniform(0, 100, (n_cells, 2)).astype(np.float64)
-    ld.gene.obsm["spatial"] = coords
-    ld.mirror_obsm("spatial")
+    ld.mod["gene"].obsm["spatial"] = coords
+    pp.mirror_obsm(ld, "spatial")
     return ld
 
 
@@ -62,13 +62,13 @@ class TestMirrorObsm:
     def test_module_level_function_equiv(self):
         ld = _make_section("A")
         # Clear obsm on a non-gene modality, then mirror.
-        del ld.tx.obsm["spatial"]
+        del ld.mod["transcript"].obsm["spatial"]
         pp.mirror_obsm(ld)
-        assert "spatial" in ld.tx.obsm
+        assert "spatial" in ld.mod["transcript"].obsm
 
     def test_noop_when_key_absent(self):
         ld = _make_section("A")
-        del ld.gene.obsm["spatial"]
+        del ld.mod["gene"].obsm["spatial"]
         # No exception even though gene has no spatial.
         pp.mirror_obsm(ld, key="spatial")
 
@@ -85,10 +85,10 @@ class TestConcatSections:
         merged = pp.concat_sections({"A": a, "B": b})
         assert merged.n_obs == 10
         # batch_key populated
-        assert set(merged.gene.obs["section"]) == {"A", "B"}
+        assert set(merged.mod["gene"].obs["section"]) == {"A", "B"}
         # obs_names disambiguated by suffix
         assert all(n.endswith("-A") or n.endswith("-B")
-                   for n in merged.gene.obs_names)
+                   for n in merged.mod["gene"].obs_names)
         # uns carries section roster
         assert merged.uns["sections"] == ["A", "B"]
 
@@ -96,7 +96,7 @@ class TestConcatSections:
         a = _make_section("A")
         b = _make_section("B")
         merged = pp.concat_sections([a, b])
-        assert set(merged.gene.obs["section"]) == {"S0", "S1"}
+        assert set(merged.mod["gene"].obs["section"]) == {"S0", "S1"}
 
     def test_outer_join_pads_missing_vars(self):
         a = _make_section("A")
@@ -115,12 +115,12 @@ class TestConcatSections:
                              index=["T1a", "T_NEW"]),
         )
         b = LongData({"gene": b_gene, "transcript": b_tx})
-        b.gene.obsm["spatial"] = np.zeros((3, 2))
-        b.mirror_obsm("spatial")
+        b.mod["gene"].obsm["spatial"] = np.zeros((3, 2))
+        pp.mirror_obsm(b, "spatial")
         merged = pp.concat_sections({"A": a, "B": b}, join="outer")
         # Outer join → union of vars across sections
-        assert "T_NEW" in set(merged.tx.var_names)
-        assert "T1b" in set(merged.tx.var_names)  # only in A
+        assert "T_NEW" in set(merged.mod["transcript"].var_names)
+        assert "T1b" in set(merged.mod["transcript"].var_names)  # only in A
 
     def test_inner_join_keeps_intersection(self):
         a = _make_section("A")
@@ -138,11 +138,11 @@ class TestConcatSections:
                              index=["T1a", "T_NEW"]),
         )
         b = LongData({"gene": b_gene, "transcript": b_tx})
-        b.gene.obsm["spatial"] = np.zeros((3, 2))
-        b.mirror_obsm("spatial")
+        b.mod["gene"].obsm["spatial"] = np.zeros((3, 2))
+        pp.mirror_obsm(b, "spatial")
         merged = pp.concat_sections({"A": a, "B": b}, join="inner")
         # Inner: only T1a survives in tx
-        assert set(merged.tx.var_names) == {"T1a"}
+        assert set(merged.mod["transcript"].var_names) == {"T1a"}
 
     def test_reset_coords_shifts_sections(self):
         a = _make_section("A", seed=1)
@@ -151,9 +151,9 @@ class TestConcatSections:
             {"A": a, "B": b},
             reset_coords=True, coord_offset_axis="x",
         )
-        coords = merged.gene.obsm["spatial"]
-        mask_a = merged.gene.obs["section"] == "A"
-        mask_b = merged.gene.obs["section"] == "B"
+        coords = merged.mod["gene"].obsm["spatial"]
+        mask_a = merged.mod["gene"].obs["section"] == "A"
+        mask_b = merged.mod["gene"].obs["section"] == "B"
         # Section A starts at x=0; section B starts to the right of A's max.
         assert coords[mask_a, 0].min() == pytest.approx(0.0)
         assert coords[mask_b, 0].min() >= coords[mask_a, 0].max() * 0.999
@@ -163,7 +163,7 @@ class TestConcatSections:
         b = _make_section("B", seed=2)
         merged = pp.concat_sections({"A": a, "B": b}, reset_coords=False)
         # Both still in [0, 100] range — they overlap.
-        coords = merged.gene.obsm["spatial"]
+        coords = merged.mod["gene"].obsm["spatial"]
         assert coords[:, 0].max() <= 100.5
 
     def test_modality_mismatch_raises(self):
@@ -182,7 +182,7 @@ class TestConcatSections:
                              index=["T1a", "T_NEW"]),
         )
         # Add a junction to B that A doesn't have.
-        from sclr._constants import VAR_JUNCTION_COLS
+        from sclr.bam.junction import VAR_JUNCTION_COLS
         jc_var = pd.DataFrame(
             {col: [""] for col in VAR_JUNCTION_COLS}, index=["chr1:1-10:+"]
         )
@@ -196,7 +196,7 @@ class TestConcatSections:
             var=jc_var,
         )
         b = LongData({"gene": b_gene, "transcript": b_tx, "junction": jc})
-        with pytest.raises(ValidationError, match="modality set"):
+        with pytest.raises(ValueError, match="modality set"):
             pp.concat_sections({"A": a, "B": b})
 
 
@@ -210,12 +210,12 @@ class TestAlignSections:
         a = _make_section("A", seed=1)
         b = _make_section("B", seed=2)
         # Shift B's coords way off so centering is detectable.
-        b.gene.obsm["spatial"] = b.gene.obsm["spatial"] + np.array([1000.0, 0])
-        b.mirror_obsm("spatial")
+        b.mod["gene"].obsm["spatial"] = b.mod["gene"].obsm["spatial"] + np.array([1000.0, 0])
+        pp.mirror_obsm(b, "spatial")
         merged = pp.concat_sections({"A": a, "B": b}, reset_coords=False)
         pp.align_sections(merged, method="min_distance", reference="A")
-        coords = merged.gene.obsm["spatial"]
-        labels = merged.gene.obs["section"]
+        coords = merged.mod["gene"].obsm["spatial"]
+        labels = merged.mod["gene"].obs["section"]
         c_a = coords[(labels == "A").to_numpy()].mean(axis=0)
         c_b = coords[(labels == "B").to_numpy()].mean(axis=0)
         # Centroids should now coincide.
@@ -228,7 +228,7 @@ class TestAlignSections:
         # No reference= → first section
         pp.align_sections(merged, method="min_distance")
         # Doesn't crash; result attached.
-        assert "spatial" in merged.gene.obsm
+        assert "spatial" in merged.mod["gene"].obsm
 
     def test_paste_raises_not_implemented(self):
         a = _make_section("A", seed=1)
@@ -241,12 +241,12 @@ class TestAlignSections:
         a = _make_section("A", seed=1)
         b = _make_section("B", seed=2)
         merged = pp.concat_sections({"A": a, "B": b}, reset_coords=False)
-        with pytest.raises(ValidationError, match="expected"):
+        with pytest.raises(ValueError, match="expected"):
             pp.align_sections(merged, method="bogus")
 
     def test_missing_batch_key_raises(self):
         a = _make_section("A", seed=1)
-        with pytest.raises(ValidationError, match="no column 'section'"):
+        with pytest.raises(ValueError, match="no column 'section'"):
             pp.align_sections(a, method="min_distance")
 
 
@@ -277,7 +277,7 @@ class TestSpatialIsoform:
 
     def test_region_facet(self):
         ld = _make_section("A", n_cells=10, seed=1)
-        ld.gene.obs["region"] = (["cortex"] * 5 + ["striatum"] * 5)
+        ld.mod["gene"].obs["region"] = (["cortex"] * 5 + ["striatum"] * 5)
         fig = pl.spatial_isoform(ld, "G1", facet="region", show=False)
         plt.close(fig)
 
@@ -288,18 +288,18 @@ class TestSpatialIsoform:
 
     def test_no_isoforms_raises(self):
         ld = _make_section("A")
-        with pytest.raises(ValidationError, match="no transcripts"):
+        with pytest.raises(ValueError, match="no transcripts"):
             pl.spatial_isoform(ld, "NONEXISTENT_GENE", show=False)
 
     def test_missing_coords_raises(self):
         ld = _make_section("A")
-        del ld.tx.obsm["spatial"]
-        with pytest.raises(ValidationError, match="spatial"):
+        del ld.mod["transcript"].obsm["spatial"]
+        with pytest.raises(ValueError, match="spatial"):
             pl.spatial_isoform(ld, "G1", show=False)
 
     def test_unknown_facet_raises(self):
         ld = _make_section("A")
-        with pytest.raises(ValidationError, match="facet="):
+        with pytest.raises(ValueError, match="facet="):
             pl.spatial_isoform(ld, "G1", facet="bogus", show=False)
 
 
@@ -328,20 +328,20 @@ class TestSpatialIsoformPie:
 class TestCelltypeIsoformMatrix:
     def test_sum_grouping(self):
         ld = _make_section("A", n_cells=12, seed=1)
-        ld.gene.obs["cell_type"] = (["X"] * 6 + ["Y"] * 6)
+        ld.mod["gene"].obs["cell_type"] = (["X"] * 6 + ["Y"] * 6)
         df = tl.celltype_isoform_matrix(ld, celltype_key="cell_type")
         assert set(df.index) == {"X", "Y"}
         assert list(df.columns) == ["T1a", "T1b", "T2", "T3"]
         # Sum matches per-celltype manual sum.
         X_x = (
-            ld.tx.X.toarray()[(ld.gene.obs["cell_type"] == "X").to_numpy()].sum(axis=0)
+            ld.mod["transcript"].X.toarray()[(ld.mod["gene"].obs["cell_type"] == "X").to_numpy()].sum(axis=0)
         )
         assert np.allclose(df.loc["X"].values, X_x)
 
     def test_region_multiindex(self):
         ld = _make_section("A", n_cells=12, seed=1)
-        ld.gene.obs["cell_type"] = (["X"] * 6 + ["Y"] * 6)
-        ld.gene.obs["region"] = (["L"] * 3 + ["R"] * 3 + ["L"] * 3 + ["R"] * 3)
+        ld.mod["gene"].obs["cell_type"] = (["X"] * 6 + ["Y"] * 6)
+        ld.mod["gene"].obs["region"] = (["L"] * 3 + ["R"] * 3 + ["L"] * 3 + ["R"] * 3)
         df = tl.celltype_isoform_matrix(
             ld, celltype_key="cell_type", region_key="region",
         )
@@ -351,7 +351,7 @@ class TestCelltypeIsoformMatrix:
 
     def test_mean_psi(self):
         ld = _make_section("A", n_cells=10, seed=1)
-        ld.gene.obs["cell_type"] = (["X"] * 5 + ["Y"] * 5)
+        ld.mod["gene"].obs["cell_type"] = (["X"] * 5 + ["Y"] * 5)
         df = tl.celltype_isoform_matrix(
             ld, celltype_key="cell_type", agg="mean_psi",
         )
@@ -361,14 +361,14 @@ class TestCelltypeIsoformMatrix:
 
     def test_writes_to_uns(self):
         ld = _make_section("A", n_cells=6, seed=1)
-        ld.gene.obs["cell_type"] = (["X"] * 3 + ["Y"] * 3)
+        ld.mod["gene"].obs["cell_type"] = (["X"] * 3 + ["Y"] * 3)
         tl.celltype_isoform_matrix(ld, celltype_key="cell_type",
                                    key_added="cim")
         assert "cim" in ld.uns
 
     def test_missing_celltype_raises(self):
         ld = _make_section("A")
-        with pytest.raises(ValidationError, match="cell_type"):
+        with pytest.raises(ValueError, match="cell_type"):
             tl.celltype_isoform_matrix(ld, celltype_key="cell_type")
 
 
@@ -406,7 +406,7 @@ class TestRegionIsoformMarker:
     def test_die_finds_region_marker(self):
         ld = _build_die_ready()
         tl.region_isoform_marker(ld, groupby="region", method="die")
-        res = ld.gene.uns["region_isoform_marker"]["results"]
+        res = ld.mod["gene"].uns["region_isoform_marker"]["results"]
         # G0 should be significant between cortex and striatum.
         g0 = res.xs("G0", level="gene_id").iloc[0]
         assert g0["p_adj"] < 1e-3
@@ -421,11 +421,11 @@ class TestRegionIsoformMarker:
             ["neuron"] * (n_half // 2) + ["microglia"] * (n_half // 2)  # cortex
             + ["neuron"] * (n_half // 2) + ["microglia"] * (n_half // 2)  # striatum
         )
-        ld.gene.obs["cell_type"] = celltype
+        ld.mod["gene"].obs["cell_type"] = celltype
         tl.region_isoform_marker(
             ld, groupby="region", restrict_to_celltype="neuron",
         )
-        res = ld.gene.uns["region_isoform_marker"]["results"]
+        res = ld.mod["gene"].uns["region_isoform_marker"]["results"]
         assert len(res) >= 1
 
     def test_wilcoxon_path(self):
@@ -438,16 +438,16 @@ class TestRegionIsoformMarker:
         # only writes to gene.uns for the DIE path (where the test is
         # gene-axis); the wilcoxon path produces transcript-axis
         # results and therefore stays on the transcript modality.
-        assert "region_isoform_marker" in ld.tx.uns
+        assert "region_isoform_marker" in ld.mod["transcript"].uns
 
     def test_unknown_method_raises(self):
         ld = _build_die_ready()
-        with pytest.raises(ValidationError, match="method="):
+        with pytest.raises(ValueError, match="method="):
             tl.region_isoform_marker(ld, groupby="region", method="bogus")
 
     def test_restrict_to_celltype_unknown_raises(self):
         ld = _build_die_ready()
-        with pytest.raises(ValidationError, match="celltype"):
+        with pytest.raises(ValueError, match="celltype"):
             tl.region_isoform_marker(
                 ld, groupby="region",
                 restrict_to_celltype="NOTACELL", celltype_key="cell_type",

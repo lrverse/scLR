@@ -21,7 +21,6 @@ from anndata import AnnData
 import sclr.pl as pl
 import sclr.tl as tl
 from sclr import LongData
-from sclr._exceptions import ValidationError
 
 
 # ---------------------------------------------------------------------------
@@ -170,12 +169,12 @@ class TestAlongResolution:
 
     def test_no_params_no_along_raises(self, ldata_switch_continuous):
         # Wipe the params['along'] so we can verify the error
-        ldata_switch_continuous.gene.uns["switch"]["params"].pop("along")
-        with pytest.raises(ValidationError, match="along="):
+        ldata_switch_continuous.mod["gene"].uns["switch"]["params"].pop("along")
+        with pytest.raises(ValueError, match="along="):
             pl.switch_plot(ldata_switch_continuous, gene="G0", show=False)
 
     def test_bins_too_few_raises(self, ldata_switch_continuous):
-        with pytest.raises(ValidationError, match="bins"):
+        with pytest.raises(ValueError, match="bins"):
             pl.switch_plot(
                 ldata_switch_continuous, gene="G0", bins=1, show=False,
             )
@@ -198,7 +197,7 @@ class TestOrdering:
         plt.close(ax.figure)
 
     def test_explicit_requires_transcripts(self, ldata_switch_continuous):
-        with pytest.raises(ValidationError, match="transcripts"):
+        with pytest.raises(ValueError, match="transcripts"):
             pl.switch_plot(
                 ldata_switch_continuous, gene="G0",
                 ordering="explicit", show=False,
@@ -214,7 +213,7 @@ class TestOrdering:
         plt.close(ax.figure)
 
     def test_unknown_ordering_raises(self, ldata_switch_continuous):
-        with pytest.raises(ValidationError, match="ordering"):
+        with pytest.raises(ValueError, match="ordering"):
             pl.switch_plot(
                 ldata_switch_continuous, gene="G0",
                 ordering="bogus", show=False,
@@ -254,7 +253,7 @@ class TestStyle:
         plt.close(ax.figure)
 
     def test_unknown_style_raises(self, ldata_switch_continuous):
-        with pytest.raises(ValidationError, match="style"):
+        with pytest.raises(ValueError, match="style"):
             pl.switch_plot(
                 ldata_switch_continuous, gene="G0", style="bogus", show=False,
             )
@@ -294,7 +293,7 @@ class TestDominantTrace:
 
     def test_significance_star_in_title(self, ldata_switch_continuous):
         # Force a low p_adj so the star appears
-        df = ldata_switch_continuous.gene.uns["switch"]["results"]
+        df = ldata_switch_continuous.mod["gene"].uns["switch"]["results"]
         df.loc["G0", "p_adj"] = 0.001
         ax = pl.switch_plot(
             ldata_switch_continuous, gene="G0",
@@ -312,14 +311,14 @@ class TestDominantTrace:
 class TestErrors:
     def test_unknown_gene_raises(self, ldata_switch_continuous):
         # falls through resolve_transcripts_for_gene
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValueError):
             pl.switch_plot(
                 ldata_switch_continuous, gene="G_NOPE", show=False,
             )
 
     def test_layer_missing_raises(self, ldata_switch_continuous):
-        del ldata_switch_continuous.tx.layers["proportion"]
-        with pytest.raises(ValidationError, match="layer"):
+        del ldata_switch_continuous.mod["transcript"].layers["proportion"]
+        with pytest.raises(ValueError, match="layer"):
             pl.switch_plot(
                 ldata_switch_continuous, gene="G0", show=False,
             )
@@ -327,8 +326,8 @@ class TestErrors:
     def test_no_switch_results_still_plots(self, ldata_switch_continuous):
         # Wipe results — switch_plot should still draw (no significance star,
         # no dominant trace, but the stack remains valid)
-        ldata_switch_continuous.gene.uns["switch"]["results"] = (
-            ldata_switch_continuous.gene.uns["switch"]["results"].iloc[0:0]
+        ldata_switch_continuous.mod["gene"].uns["switch"]["results"] = (
+            ldata_switch_continuous.mod["gene"].uns["switch"]["results"].iloc[0:0]
         )
         ax = pl.switch_plot(
             ldata_switch_continuous, gene="G0",

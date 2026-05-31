@@ -11,7 +11,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from sclr._exceptions import ValidationError
 from sclr.bam._bc import build_bam_bc_to_cell
 from sclr.bam._chrom import build_chrom_map
 from sclr.bam._pysam import require_pysam
@@ -153,7 +152,7 @@ def iter_reads(
     else:
         chrom, start, end = region
         if chrom not in bam.references:
-            raise ValidationError(
+            raise ValueError(
                 f"iter_reads: region chrom {chrom!r} not in BAM "
                 f"references (n={len(bam.references)}). Translate via "
                 f"BamHandle.chrom_map(...) first."

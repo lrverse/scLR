@@ -1,10 +1,10 @@
-"""Recover per-(cell, TSS-or-TES) usage counts from an upstream BAM.
+"""Recover per-(cell, "tss"-or-"tes") usage counts from an upstream BAM.
 
 Long-read scRNA-seq's most direct ``5'``- and ``3'``-end signal:
 each read's first aligned position (``reference_start`` in 0-based;
-``reference_start + 1`` in 1-based) is a candidate **TSS** for that
+``reference_start + 1`` in 1-based) is a candidate **"tss"** for that
 molecule when the read's transcript is on the ``+`` strand, or a
-candidate **TES** when on the ``-`` strand — and symmetrically for
+candidate **"tes"** when on the ``-`` strand — and symmetrically for
 the read's last aligned position. Short reads cannot do this
 faithfully because each fragment only covers a sub-region of the
 transcript; long reads see the whole molecule.
@@ -35,7 +35,7 @@ Algorithm (per gene)
 5. Build a per-``(cell, peak)`` count matrix. Each peak gets a row in
    ``var`` carrying genomic coordinates + peak-cluster bounds +
    ``n_supporting_reads`` + ``distance_to_annotated_tss`` (signed bp
-   to the nearest catalog-annotated TSS for that gene, NaN when no
+   to the nearest catalog-annotated "tss" for that gene, NaN when no
    annotated end is reachable).
 
 The contract mirrors :func:`sclr.bam.recover_apa_from_bam` — both
@@ -63,14 +63,35 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._constants import (
-    LAYERS_TES, LAYERS_TSS, TES, TSS, VAR_TES_COLS, VAR_TSS_COLS,
-)
-from sclr._exceptions import CatalogError, ValidationError
-from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._bc import build_bam_bc_to_cell_from_obs
+from sclr.bam._resolve import resolve_bam_slices
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
-from sclr.core.longdata import LongData
+from lrdata import LongData
+
+
+VAR_TSS_COLS: tuple[str, ...] = (
+    "gene_id",
+    "chrom",
+    "tss_position",
+    "strand",
+    "peak_start",
+    "peak_end",
+    "n_supporting_reads",
+    "distance_to_annotated_tss",
+)
+
+
+VAR_TES_COLS: tuple[str, ...] = (
+    "gene_id",
+    "chrom",
+    "tes_position",
+    "strand",
+    "peak_start",
+    "peak_end",
+    "n_supporting_reads",
+    "distance_to_annotated_tes",
+)
 
 
 __all__ = ["recover_tss_tes_from_bam"]
@@ -81,7 +102,7 @@ _END_MODE = Literal["5p", "3p"]
 
 def recover_tss_tes_from_bam(
     ldata: LongData,
-    bam_paths: "str | Path | dict[str, str | Path] | Iterable[str | Path]",
+    sample_col: str = "sample_name",
     *,
     end: _END_MODE = "5p",
     sites: Optional[pd.DataFrame] = None,
@@ -90,7 +111,6 @@ def recover_tss_tes_from_bam(
     min_reads_per_umi: int = 1,
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    bc_strip_regex: str = r"-\d+$",
     min_mapq: int = 0,
     genes: Optional[Sequence[str]] = None,
     key: Optional[str] = None,
@@ -102,15 +122,10 @@ def recover_tss_tes_from_bam(
     ----------
     ldata
         :class:`LongData` with a :class:`TranscriptCatalog`. Cells come
-        from ``ldata.gene.obs_names``.
-    bam_paths
-        BAM file path, an iterable of paths, or a ``{label -> path}``
-        dict. Multiple paths are summed (one molecule still counts
-        once because ``(cell, UMI)`` dedup is applied across the
-        per-gene merge).
+        from ``ldata.mod["gene"].obs_names``.
     end
         Which end of each molecule to recover. ``"5p"`` (default)
-        produces a TSS modality; ``"3p"`` produces a TES modality.
+        produces a "tss" modality; ``"3p"`` produces a "tes" modality.
         Strand-aware: for ``"5p"`` on a ``+`` gene the read's
         ``reference_start`` is the candidate position, while for a
         ``-`` gene it's ``reference_end`` (the genomic "5' end" of
@@ -128,7 +143,7 @@ def recover_tss_tes_from_bam(
         positions for them to be grouped into the same peak (de-novo
         mode) OR the maximum distance from a molecule's consensus
         position to an annotated site (annotated mode). Default 50 bp,
-        the conventional CAGE-style TSS clustering window.
+        the conventional CAGE-style "tss" clustering window.
     min_reads_per_peak
         Drop peaks with fewer than this many supporting molecules.
         De-novo mode only — annotated peaks are kept regardless of
@@ -139,8 +154,6 @@ def recover_tss_tes_from_bam(
     cb_tag, ub_tag
         BAM tags for cell barcode and UMI. 10x default ``CB`` / ``UB``;
         sicelore-2 uses ``BC`` / ``U8``.
-    bc_strip_regex
-        Forwarded to :func:`build_bam_bc_to_cell`.
     min_mapq
         Skip reads below this MAPQ.
     genes
@@ -164,36 +177,36 @@ def recover_tss_tes_from_bam(
 
     Raises
     ------
-    CatalogError
+    ValueError
         No catalog attached.
-    ValidationError
+    ValueError
         ``end`` not in ``{'5p', '3p'}``, ``cluster_window`` or
         ``min_reads_per_*`` not positive, ``sites`` malformed,
         ``genes`` contains unknown IDs, ``bam_paths`` empty.
     """
     if end not in ("5p", "3p"):
-        raise ValidationError(
+        raise ValueError(
             f"recover_tss_tes_from_bam: end={end!r}; expected '5p' or '3p'."
         )
     if cluster_window <= 0:
-        raise ValidationError(
+        raise ValueError(
             f"recover_tss_tes_from_bam: cluster_window={cluster_window}; "
             "must be > 0."
         )
     if min_reads_per_peak < 1:
-        raise ValidationError(
+        raise ValueError(
             f"recover_tss_tes_from_bam: min_reads_per_peak={min_reads_per_peak}; "
             "must be ≥ 1."
         )
     if min_reads_per_umi < 1:
-        raise ValidationError(
+        raise ValueError(
             f"recover_tss_tes_from_bam: min_reads_per_umi={min_reads_per_umi}; "
             "must be ≥ 1."
         )
 
     require_pysam()
-    if not ldata.has_catalog:
-        raise CatalogError(
+    if not (ldata.catalog is not None):
+        raise ValueError(
             "recover_tss_tes_from_bam: ldata has no catalog. Build one "
             "via `TranscriptCatalog.from_gtf(...)` and assign to "
             "`ldata.catalog`."
@@ -202,11 +215,11 @@ def recover_tss_tes_from_bam(
 
     # Resolve target modality key.
     if key is None:
-        key = TSS if end == "5p" else TES
-    elif key not in (TSS, TES):
-        raise ValidationError(
+        key = "tss" if end == "5p" else "tes"
+    elif key not in ("tss", "tes"):
+        raise ValueError(
             f"recover_tss_tes_from_bam: key={key!r}; expected one of "
-            f"{TSS!r}, {TES!r}, or None."
+            f"{'tss'!r}, {'tes'!r}, or None."
         )
 
     pos_col = "tss_position" if end == "5p" else "tes_position"
@@ -222,7 +235,7 @@ def recover_tss_tes_from_bam(
         gene_list = [str(g) for g in genes]
         unknown = [g for g in gene_list if g not in cat.genes.index]
         if unknown:
-            raise ValidationError(
+            raise ValueError(
                 f"recover_tss_tes_from_bam: {len(unknown)} unknown gene_id(s) "
                 f"(first: {unknown[:3]!r})."
             )
@@ -232,11 +245,12 @@ def recover_tss_tes_from_bam(
         _validate_sites_table(sites)
 
     # Build BC + chrom lookups (chrom lookup built per-BAM below).
-    bam_paths_list = _coerce_bam_paths(bam_paths)
-    cells = list(ldata.gene.obs_names)
+    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
+    paths = [_slc.path for _slc in _slices]
+    cells = list(ldata.mod["gene"].obs_names)
     cell_to_idx = {c: i for i, c in enumerate(cells)}
     n_cells = len(cells)
-    bam_bc_to_cell = build_bam_bc_to_cell(cells, strip_regex=bc_strip_regex)
+    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cells)
 
     # ------------------------------------------------------------------
     # Pass 1 — walk BAM(s), accumulate per-(gene, cell, UMI) → [positions]
@@ -248,7 +262,7 @@ def recover_tss_tes_from_bam(
     }
     metrics: dict[str, int] = defaultdict(int)
 
-    for bam_path in bam_paths_list:
+    for bam_path in paths:
         with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
             chrom_user_set = {
                 str(cat.genes.loc[g, "chrom"]) for g in gene_list
@@ -439,29 +453,12 @@ def recover_tss_tes_from_bam(
 # ===========================================================================
 
 
-def _coerce_bam_paths(bam_paths) -> list[Path]:
-    if isinstance(bam_paths, (str, Path)):
-        return [Path(bam_paths)]
-    if isinstance(bam_paths, dict):
-        if not bam_paths:
-            raise ValidationError(
-                "recover_tss_tes_from_bam: bam_paths dict is empty."
-            )
-        return [Path(v) for v in bam_paths.values()]
-    out = [Path(p) for p in bam_paths]
-    if not out:
-        raise ValidationError(
-            "recover_tss_tes_from_bam: bam_paths is empty."
-        )
-    return out
-
-
 def _validate_sites_table(sites: pd.DataFrame) -> None:
     """Ensure the user-supplied annotated-sites table has the right shape."""
     required = ("gene_id", "chrom", "position")
     missing = [c for c in required if c not in sites.columns]
     if missing:
-        raise ValidationError(
+        raise ValueError(
             f"recover_tss_tes_from_bam: annotated `sites` is missing "
             f"columns {missing!r}. Required: {list(required)!r}."
         )
@@ -567,7 +564,7 @@ def _assign_to_peak(pos: int, peaks: list[dict]) -> Optional[int]:
 
 
 def _annotated_end_positions(catalog, gene_id: str, *, end: _END_MODE) -> list[int]:
-    """Catalog-annotated TSS/TES positions for this gene (1-based)."""
+    """Catalog-annotated "tss"/"tes" positions for this gene (1-based)."""
     tx = catalog.transcripts
     sub = tx[tx["gene_id"].astype(str) == str(gene_id)]
     if sub.empty:

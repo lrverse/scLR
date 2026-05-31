@@ -63,7 +63,6 @@ from typing import Literal, Optional
 import numpy as np
 import pandas as pd
 
-from sclr._exceptions import CatalogError, ValidationError
 from sclr._stats._maxent import score3_batch, score5_batch
 
 
@@ -92,7 +91,7 @@ def score_motifs(
     Parameters
     ----------
     catalog
-        :class:`~sclr.core.catalog.TranscriptCatalog` with a populated
+        :class:`~lrdata.TranscriptCatalog` with a populated
         ``junctions`` table (each row is an annotated intron with
         columns ``chrom``, ``start``, ``end``, ``strand``).
     fasta
@@ -129,14 +128,14 @@ def score_motifs(
 
     Raises
     ------
-    CatalogError
+    ValueError
         ``catalog.junctions`` is empty or missing required columns
         (``chrom``, ``start``, ``end``, ``strand``).
     ImportError
         ``method="spliceai"`` requested but ``spliceai`` not installed.
     FileNotFoundError
         FASTA path doesn't exist.
-    ValidationError
+    ValueError
         ``method`` is neither ``"maxent"`` nor ``"spliceai"``;
         ``spliceai_n_jobs_models`` not in ``1..5`` or
         ``spliceai_batch_size < 1`` (SpliceAI branch only).
@@ -161,7 +160,7 @@ def score_motifs(
             batch_size=spliceai_batch_size,
             n_models=spliceai_n_jobs_models,
         )
-    raise ValidationError(
+    raise ValueError(
         f"score_motifs: method={method!r}; expected 'maxent' or 'spliceai'."
     )
 
@@ -172,7 +171,7 @@ def score_motifs(
 
 
 def _validate_catalog(catalog) -> None:
-    """Raise :class:`CatalogError` if ``catalog.junctions`` is unusable.
+    """Raise :class:`ValueError` if ``catalog.junctions`` is unusable.
 
     The junctions table must be non-empty and carry the four columns
     needed for sequence extraction: ``chrom``, ``start``, ``end``,
@@ -180,13 +179,13 @@ def _validate_catalog(catalog) -> None:
     """
     jc = catalog.junctions
     if jc is None or jc.empty:
-        raise CatalogError(
+        raise ValueError(
             "score_motifs: catalog.junctions is empty — nothing to score."
         )
     required = ("chrom", "start", "end", "strand")
     missing = [c for c in required if c not in jc.columns]
     if missing:
-        raise CatalogError(
+        raise ValueError(
             f"score_motifs: catalog.junctions missing columns {missing!r}."
         )
 
@@ -440,11 +439,11 @@ def _score_spliceai(
     the MaxEntScan branch.
     """
     if not (1 <= n_models <= 5):
-        raise ValidationError(
+        raise ValueError(
             f"score_motifs: spliceai_n_jobs_models={n_models} must be 1-5."
         )
     if batch_size < 1:
-        raise ValidationError(
+        raise ValueError(
             f"score_motifs: spliceai_batch_size={batch_size} must be ≥ 1."
         )
     _warn_spliceai_license()

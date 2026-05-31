@@ -8,8 +8,7 @@ from pathlib import Path
 import pytest
 
 from sclr import TranscriptCatalog
-from sclr._exceptions import ValidationError
-from sclr.core.gtf import parse_gtf
+from lrdata._core.gtf import parse_gtf
 
 
 # ---------------------------------------------------------------------------
@@ -125,13 +124,13 @@ class TestStrictness:
     def test_malformed_line_raises(self, tmp_path):
         bad = SIMPLE_GTF + "chr1\ttest\texon\tNOT_INT\t200\t.\t+\t.\tjunk;\n"
         gtf = _write_gtf(bad, tmp_path / "bad.gtf")
-        with pytest.raises(ValidationError, match="non-integer coordinate"):
+        with pytest.raises(ValueError, match="non-integer coordinate"):
             parse_gtf(gtf)
 
     def test_wrong_field_count_raises(self, tmp_path):
         bad = SIMPLE_GTF + "chr1\ttoo\tfew\tfields\n"
         gtf = _write_gtf(bad, tmp_path / "bad.gtf")
-        with pytest.raises(ValidationError, match="expected 9"):
+        with pytest.raises(ValueError, match="expected 9"):
             parse_gtf(gtf)
 
     def test_transcript_missing_gene_id_raises(self, tmp_path):
@@ -142,7 +141,7 @@ class TestStrictness:
             'transcript_id "TX_ORPHAN";\n'
         )
         gtf = _write_gtf(bad, tmp_path / "bad.gtf")
-        with pytest.raises(ValidationError, match="gene_id"):
+        with pytest.raises(ValueError, match="gene parent|gene_id"):
             parse_gtf(gtf)
 
     def test_no_transcripts_raises(self, tmp_path):
@@ -150,7 +149,7 @@ class TestStrictness:
             'chr1\ttest\tgene\t100\t1000\t.\t+\t.\tgene_id "ENSG_X";\n',
             tmp_path / "no_tx.gtf",
         )
-        with pytest.raises(ValidationError, match="no transcript rows"):
+        with pytest.raises(ValueError, match="no transcript rows"):
             parse_gtf(gtf)
 
     def test_overlapping_exons_raise(self, tmp_path):
@@ -163,7 +162,7 @@ class TestStrictness:
             'gene_id "ENSG_X"; transcript_id "TX_OVERLAP";\n'
         )
         gtf = _write_gtf(bad, tmp_path / "overlap.gtf")
-        with pytest.raises(ValidationError, match="overlapping"):
+        with pytest.raises(ValueError, match="overlapping"):
             parse_gtf(gtf)
 
 

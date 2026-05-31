@@ -6,9 +6,7 @@ from typing import Iterable, Optional
 
 import mudata
 
-from sclr._constants import GENE
-from sclr._exceptions import CellAlignmentError, ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 def sync(
@@ -17,7 +15,7 @@ def sync(
     obs_keys: Optional[Iterable[str]] = None,
     var_align: bool = False,
 ) -> None:
-    """Force re-alignment of all modalities to ``ldata.gene.obs_names``.
+    """Force re-alignment of all modalities to ``ldata.mod["gene"].obs_names``.
 
     After filtering operations (especially when an external workflow has
     mutated a single modality), modalities can fall out of cell-order
@@ -36,7 +34,7 @@ def sync(
         target modality are overwritten.
     var_align
         If ``True``, drop transcripts / junctions whose ``var['gene_id']``
-        is no longer in ``ldata.gene.var_names`` (e.g. after filtering
+        is no longer in ``ldata.mod["gene"].var_names`` (e.g. after filtering
         out empty genes). Default ``False`` (leave var alone).
 
     Notes
@@ -47,22 +45,22 @@ def sync(
 
     Raises
     ------
-    CellAlignmentError
+    ValueError
         Some modality has cell barcodes that don't exist on ``gene``;
         this is a genuine data problem (not just an ordering issue) and
         we can't fix it silently.
     """
-    ref = list(ldata.gene.obs_names)
+    ref = list(ldata.mod["gene"].obs_names)
     ref_set = set(ref)
 
     with mudata.set_options(pull_on_update=False):
         for name, ad in list(ldata.mod.items()):
-            if name == GENE:
+            if name == "gene":
                 continue
             cur = list(ad.obs_names)
             if set(cur) != ref_set:
                 only_in_mod = set(cur) - ref_set
-                raise CellAlignmentError(
+                raise ValueError(
                     f"sync: modality {name!r} has {len(only_in_mod)} cells "
                     f"not in gene; cannot align silently. Re-run the upstream "
                     f"reader, or call `pp.harmonize_barcodes` first."
@@ -72,18 +70,18 @@ def sync(
 
         if obs_keys is not None:
             for key in obs_keys:
-                if key not in ldata.gene.obs.columns:
+                if key not in ldata.mod["gene"].obs.columns:
                     continue
-                col = ldata.gene.obs[key]
+                col = ldata.mod["gene"].obs[key]
                 for name, ad in ldata.mod.items():
-                    if name == GENE:
+                    if name == "gene":
                         continue
                     ad.obs[key] = col.reindex(ad.obs_names).to_numpy()
 
         if var_align:
-            gene_set = set(ldata.gene.var_names)
+            gene_set = set(ldata.mod["gene"].var_names)
             for name, ad in list(ldata.mod.items()):
-                if name == GENE:
+                if name == "gene":
                     continue
                 if "gene_id" not in ad.var.columns:
                     continue

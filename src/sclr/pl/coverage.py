@@ -2,7 +2,7 @@
 
 Stacks one density panel per cluster above the transcript ideogram
 (:func:`sclr.pl.tracks`), sharing the same x-axis via
-:class:`~sclr.core.coords.GenomicMapper` for intron compression.
+:class:`~lrdata._core.coords.GenomicMapper` for intron compression.
 
 Junction-spanning reads count toward every bin they OVERLAP (trackplot
 convention; sashimi handles the junctions separately). Per-UMI dedup is
@@ -20,12 +20,12 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from sclr._exceptions import ValidationError
-from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._bc import build_bam_bc_to_cell_from_obs
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
-from sclr.core.coords import GenomicMapper
-from sclr.core.longdata import LongData
+from sclr.bam._resolve import resolve_bam_slices
+from lrdata._core.coords import GenomicMapper
+from lrdata import LongData
 from sclr.pl._utils import _finalize_fig, require_catalog
 
 
@@ -35,9 +35,9 @@ Normalize = Optional[Literal["cpm", "max"]]
 def coverage(
     ldata: LongData,
     gene: str,
-    bam_paths: str | Path | dict[str, str | Path],
     *,
     groupby: Optional[str] = None,
+    sample_col: str = "sample_name",
     mapper: Optional[GenomicMapper] = None,
     intron_scale: float = 0.15,
     collapse_introns: bool = True,
@@ -46,7 +46,6 @@ def coverage(
     normalize: Normalize = "cpm",
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    bc_strip_regex: str = r"-\d+$",
     min_mapq: int = 0,
     color: Optional[dict[str, str]] = None,
     same_y: bool = False,
@@ -56,29 +55,29 @@ def coverage(
 ) -> Figure:
     """Per-cluster BAM coverage panels above the gene model.
 
-    Two usage modes:
+    BAM paths are resolved from ``ldata.bams`` and the per-cell sample
+    tag in ``ldata.obs[sample_col]``. Two usage modes:
 
-    1. **``bam_paths`` is a dict** ``{cluster_label -> path}`` —
-       one BAM per cluster (typical for sicelore aggregated outputs
-       split by celltype, or per-flowcell BAMs labeled by sample).
-       Cluster panels are drawn in dict-iteration order.
+    1. **``groupby`` is None** — one panel per BAM in ``ldata.bams``,
+       labeled by ``sample_name``.
 
-    2. **``bam_paths`` is a single path** AND ``groupby`` is supplied
-       — cells from one BAM are partitioned by
-       ``ldata.gene.obs[groupby]``; one panel per group. The CB tag
-       is matched to ``obs_names`` via :func:`build_bam_bc_to_cell`.
+    2. **``groupby`` is a column on** ``ldata.mod["gene"].obs`` — cells
+       are partitioned by that column; each cluster panel aggregates
+       reads from whichever BAM the cluster's cells map to (via
+       ``obs[sample_col]``).
 
     Parameters
     ----------
     ldata
-        Target :class:`LongData` with a catalog.
+        Target :class:`LongData` with a catalog and ``ldata.bams`` set.
     gene
         Gene ID (must be in ``ldata.catalog.genes.index``).
-    bam_paths
-        Single path OR ``{label -> path}`` dict; see modes above.
     groupby
-        Column in ``ldata.gene.obs`` to partition a single BAM by.
-        Only used when ``bam_paths`` is a single path.
+        Column in ``ldata.mod["gene"].obs`` to partition cells by.
+        When ``None`` (default), one panel per sample is drawn.
+    sample_col
+        Column on ``ldata.obs`` carrying the per-cell sample tag.
+        Default ``"sample_name"``.
     mapper, intron_scale, collapse_introns
         Display-coordinate mapper. When ``mapper`` is None one is
         built from the gene's exons. Share a mapper across plots
@@ -95,7 +94,7 @@ def coverage(
         ``"cpm"`` (default) — counts / total_reads_in_panel × 1e6.
         ``"max"`` — max-normalize per panel to [0, 1].
         ``None`` — raw counts.
-    cb_tag, ub_tag, bc_strip_regex, min_mapq
+    cb_tag, ub_tag, min_mapq
         See :func:`sclr.bam.recover_editing_from_bam`.
     color
         ``{cluster_label -> matplotlib color}``. When None, matplotlib
@@ -117,15 +116,15 @@ def coverage(
     require_catalog(ldata, "pl.coverage")
     cat = ldata.catalog
     if gene not in cat.genes.index:
-        raise ValidationError(f"pl.coverage: gene={gene!r} not in catalog.")
+        raise ValueError(f"pl.coverage: gene={gene!r} not in catalog.")
     if mapper is None:
-        mapper = cat.coords.from_gene(
+        mapper = GenomicMapper.from_gene(cat, 
             gene, intron_scale=intron_scale,
             collapse_introns=collapse_introns, pad=pad,
         )
 
     bam_label_to_path, cells_per_label = _resolve_clusters(
-        ldata, bam_paths, groupby=groupby,
+        ldata, sample_col=sample_col, groupby=groupby,
     )
     labels = list(bam_label_to_path.keys())
 
@@ -142,10 +141,8 @@ def coverage(
     metrics: dict[str, dict] = {}
     for label in labels:
         path = bam_label_to_path[label]
-        bam_bc_to_cell = _build_bc_lookup(
-            cells_per_label.get(label),
-            ldata=ldata,
-            strip_regex=bc_strip_regex,
+        bam_bc_to_cell = build_bam_bc_to_cell_from_obs(
+            ldata.obs, cells=cells_per_label.get(label),
         )
         density, m = _compute_coverage_single_bam(
             path=path,
@@ -171,7 +168,7 @@ def coverage(
             if m > 0:
                 densities[label] = arr / m
     elif normalize is not None:
-        raise ValidationError(
+        raise ValueError(
             f"pl.coverage: normalize={normalize!r}; expected 'cpm', 'max', or None."
         )
 
@@ -209,48 +206,61 @@ def coverage(
 
 def _resolve_clusters(
     ldata: LongData,
-    bam_paths,
     *,
+    sample_col: str,
     groupby: Optional[str],
 ) -> tuple[dict[str, Path], dict[str, list[str]]]:
-    """Resolve (bam_paths, groupby) into a uniform per-cluster view."""
-    if isinstance(bam_paths, dict):
-        if groupby is not None:
-            raise ValidationError(
-                "pl.coverage: pass EITHER `bam_paths` as a {label: path} "
-                "dict OR `bam_paths` as a single path with `groupby`. "
-                "Both at once is ambiguous."
-            )
-        return ({str(k): Path(v) for k, v in bam_paths.items()},
-                {})
+    """Resolve the per-cluster (label → BAM, cells) view from ``ldata.bams``.
+
+    When ``groupby`` is None, one panel per sample (``sample_name``)
+    is produced. When ``groupby`` is a column on
+    ``ldata.mod["gene"].obs``, cells are partitioned by that column;
+    each cluster pulls reads from whichever BAM the cluster's cells
+    belong to via ``obs[sample_col]``.
+    """
+    slices = resolve_bam_slices(ldata, sample_col=sample_col)
+    if not slices:
+        raise ValueError(
+            "pl.coverage: ldata.bams is empty. Call "
+            "ldata.add_bam(path, sample_name=...) first."
+        )
     if groupby is None:
-        return {"all": Path(bam_paths)}, {}
-    if groupby not in ldata.gene.obs.columns:
-        raise ValidationError(
+        return (
+            {slc.sample_name: Path(slc.path) for slc in slices},
+            {slc.sample_name: list(slc.cells) for slc in slices},
+        )
+    if groupby not in ldata.mod["gene"].obs.columns:
+        raise ValueError(
             f"pl.coverage: groupby={groupby!r} not in gene.obs.columns."
         )
-    groups = ldata.gene.obs[groupby].astype(str)
+    cell_to_sample: dict[str, str] = {}
+    sample_to_path: dict[str, str] = {}
+    for slc in slices:
+        sample_to_path[slc.sample_name] = slc.path
+        for c in slc.cells:
+            cell_to_sample[c] = slc.sample_name
+    groups = ldata.mod["gene"].obs[groupby].astype(str)
     by_label: dict[str, list[str]] = defaultdict(list)
-    for cell, lab in zip(ldata.gene.obs_names, groups):
+    label_to_sample: dict[str, str] = {}
+    for cell, lab in zip(ldata.mod["gene"].obs_names, groups):
+        sample = cell_to_sample.get(cell)
+        if sample is None:
+            continue  # cell has no sample tag → silently skip
         by_label[lab].append(cell)
+        if lab in label_to_sample and label_to_sample[lab] != sample:
+            raise ValueError(
+                f"pl.coverage: cluster {lab!r} (groupby={groupby!r}) "
+                f"contains cells from multiple samples "
+                f"({label_to_sample[lab]!r} and {sample!r}); each "
+                f"cluster must belong to a single BAM. Stratify by "
+                f"sample first, or pass groupby=None for one panel "
+                f"per sample."
+            )
+        label_to_sample[lab] = sample
     return (
-        {lab: Path(bam_paths) for lab in by_label},
+        {lab: Path(sample_to_path[sample]) for lab, sample in label_to_sample.items()},
         dict(by_label),
     )
-
-
-def _build_bc_lookup(
-    cells_or_none: Optional[list[str]],
-    *,
-    ldata: LongData,
-    strip_regex: str,
-) -> dict[str, str]:
-    """Build a BC lookup constrained to a single cluster's cells (or all)."""
-    if cells_or_none is None:
-        return build_bam_bc_to_cell(
-            list(ldata.gene.obs_names), strip_regex=strip_regex
-        )
-    return build_bam_bc_to_cell(cells_or_none, strip_regex=strip_regex)
 
 
 def _compute_coverage_single_bam(

@@ -1,8 +1,8 @@
 """Per-cell QC metrics for :class:`~sclr.LongData`.
 
-:func:`compute_qc` writes to ``ldata.gene.obs`` (the single source of truth
+:func:`compute_qc` writes to ``ldata.mod["gene"].obs`` (the single source of truth
 for cell-level metadata in scLR; downstream tools that look at other
-modalities can either read from ``ldata.gene.obs`` directly or call
+modalities can either read from ``ldata.mod["gene"].obs`` directly or call
 ``pp.sync`` to propagate selected columns).
 
 What is computed
@@ -37,8 +37,7 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pp._utils import n_nonzero_per_row, sum_per_row
 
 
@@ -50,7 +49,7 @@ def compute_qc(
     strict_mito: bool = True,
     copy: bool = False,
 ) -> Union[LongData, None]:
-    """Populate per-cell QC columns on ``ldata.gene.obs``.
+    """Populate per-cell QC columns on ``ldata.mod["gene"].obs``.
 
     Parameters
     ----------
@@ -68,7 +67,7 @@ def compute_qc(
         argument is ``None``), the ``full_length_ratio`` column is not
         added. Default ``"full_length_ratio"``.
     strict_mito
-        If ``True`` (default), raise :class:`~sclr._exceptions.ValidationError`
+        If ``True`` (default), raise :class:`~sclr._exceptions.ValueError`
         when no gene matches ``mito_prefix``. If ``False``, emit a
         :class:`UserWarning` and leave ``pct_mito`` unset.
     copy
@@ -78,13 +77,13 @@ def compute_qc(
 
     Raises
     ------
-    ValidationError
+    ValueError
         ``strict_mito=True`` and no genes match ``mito_prefix``.
     """
     if copy:
         ldata = ldata.copy()
 
-    gene = ldata.gene
+    gene = ldata.mod["gene"]
     gene.obs["n_genes"] = n_nonzero_per_row(gene.X).astype(np.int64)
     gene.obs["total_counts_gene"] = sum_per_row(gene.X).astype(np.float64)
 
@@ -95,7 +94,7 @@ def compute_qc(
             f"Searched gene.var['gene_name'] (if present) then gene.var_names."
         )
         if strict_mito:
-            raise ValidationError(
+            raise ValueError(
                 msg + " Pass `strict_mito=False` to skip pct_mito instead "
                 "of erroring."
             )
@@ -108,7 +107,7 @@ def compute_qc(
         pct[total == 0] = 0.0
         gene.obs["pct_mito"] = pct.astype(np.float64)
 
-    tx = ldata.tx
+    tx = ldata.mod["transcript"]
     gene.obs["n_transcripts"] = n_nonzero_per_row(tx.X).astype(np.int64)
     gene.obs["total_counts_transcript"] = sum_per_row(tx.X).astype(np.float64)
     if full_length_layer and full_length_layer in tx.layers:
@@ -122,8 +121,8 @@ def compute_qc(
             warnings.filterwarnings("ignore", category=RuntimeWarning)
             gene.obs["full_length_ratio"] = np.nanmean(layer_arr, axis=1)
 
-    if ldata.has_junctions:
-        jc = ldata.jc
+    if ("junction" in ldata.mod):
+        jc = ldata.mod["junction"]
         gene.obs["n_junctions"] = n_nonzero_per_row(jc.X).astype(np.int64)
         gene.obs["total_counts_junction"] = sum_per_row(jc.X).astype(np.float64)
 

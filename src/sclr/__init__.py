@@ -1,7 +1,17 @@
-"""scLR — long-read single-cell transcriptomics in Python."""
+"""scLR — long-read single-cell transcriptomics in Python.
+
+Built on `lrdata <https://github.com/jefferyUstc/lrdata>`_:
+``LongData`` and ``TranscriptCatalog`` are re-exported from there
+(``sclr.LongData is lrdata.LongData``); this package provides the
+analysis layer — readers, ``pp`` / ``tl`` / ``pl`` / ``bam`` / ``ext``
+functions, plus the multi-sample :func:`sclr.concat`.
+"""
+
+from lrdata import LongData, TranscriptCatalog
 
 from sclr._version import __version__
-from sclr.core.catalog import TranscriptCatalog
+from sclr.concat import concat
+from sclr.io import read_h5lr, read_zarr, write_h5lr, write_zarr
 from sclr.core.io import (
     attach_gene_sr,
     read_flames,
@@ -14,7 +24,6 @@ from sclr.core.io import (
     read_visium_sr,
     read_wf_single_cell,
 )
-from sclr.core.longdata import LongData
 from sclr.core.spatial_io import (
     read_slide_seq_lr,
     read_slide_tags,
@@ -23,10 +32,7 @@ from sclr.core.spatial_io import (
 )
 
 # Import subpackages so `import sclr as lr; lr.pp.compute_qc(...)` works.
-# `bam` is a subpackage; importing it does NOT eager-load `pysam` (per
-# DESIGN Principle 12 — only the recover_* functions touch pysam, and
-# only at call time).
-from sclr import bam, ext, pl, pp, tl  # noqa: E402  (must come after LongData import)
+from sclr import bam, ext, pl, pp, tl  # noqa: E402
 
 __all__ = [
     "LongData",
@@ -34,10 +40,15 @@ __all__ = [
     "__version__",
     "attach_gene_sr",
     "bam",
+    "concat",
     "ext",
     "pl",
     "pp",
     "read_flames",
+    "read_h5lr",
+    "read_zarr",
+    "write_h5lr",
+    "write_zarr",
     "read_isoquant",
     "read_oarfish",
     "read_scalpel",

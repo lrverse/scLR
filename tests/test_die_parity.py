@@ -175,7 +175,7 @@ class TestEndToEndCanonicalDpi:
             sign_convention="alt_minus_ref",
             method="chi2",
         )
-        res = ld.gene.uns["die"]["results"]
+        res = ld.mod["gene"].uns["die"]["results"]
         row = res.xs(("G0", "A", "B"), level=("gene_id", "group_a", "group_b")).iloc[0]
         assert row["delta_pi"] == pytest.approx(0.60, abs=1e-6)
         assert row["top_isoform_id"] == "iso3"
@@ -193,7 +193,7 @@ class TestEndToEndCanonicalDpi:
             sign_convention="ref_minus_alt",
             method="chi2",
         )
-        res = ld.gene.uns["die"]["results"]
+        res = ld.mod["gene"].uns["die"]["results"]
         row = res.xs(("G0", "A", "B"), level=("gene_id", "group_a", "group_b")).iloc[0]
         # Same magnitude
         assert abs(row["delta_pi"]) == pytest.approx(0.60, abs=1e-6)
@@ -210,7 +210,7 @@ class TestEndToEndCanonicalDpi:
             sign_convention="alt_minus_ref",
             method="chi2",
         )
-        res = ld.gene.uns["die"]["results"]
+        res = ld.mod["gene"].uns["die"]["results"]
         row = res.xs(("G0", "A", "B"), level=("gene_id", "group_a", "group_b")).iloc[0]
         # max|Δ| = 0.35 (iso4)
         assert abs(row["delta_pi"]) == pytest.approx(0.35, abs=1e-6)
@@ -252,7 +252,7 @@ class TestPerGroupMinIsoformsFilter:
         )
         ld = LongData({"gene": gene_ad, "transcript": tx_ad})
         tl.die(ld, "cluster", min_reads=10, min_isoforms_per_group=2)
-        res = ld.gene.uns["die"]["results"]
+        res = ld.mod["gene"].uns["die"]["results"]
         assert "G0" not in set(res.index.get_level_values("gene_id"))
 
     def test_can_disable_filter_for_more_permissive_match(self):
@@ -324,7 +324,7 @@ class TestSignificanceFlag:
         )
         ld = LongData({"gene": gene_ad, "transcript": tx_ad})
         tl.die(ld, "cluster", min_reads=10, fdr_threshold=0.05, min_abs_dpi=0.1)
-        res = ld.gene.uns["die"]["results"]
+        res = ld.mod["gene"].uns["die"]["results"]
         g0 = res.xs(("G0", "A", "B"), level=("gene_id", "group_a", "group_b")).iloc[0]
         g1 = res.xs(("G1", "A", "B"), level=("gene_id", "group_a", "group_b")).iloc[0]
         # G0: large effect & sig p → significant
@@ -527,7 +527,7 @@ class TestRankByGlobalVsPerPair:
             ld, "cluster", min_reads=10, top_k_isoforms=10,
             rank_by="global", key_added="die_global",
         )
-        global_res = ld.gene.uns["die_global"]["results"]
+        global_res = ld.mod["gene"].uns["die_global"]["results"]
         # In global mode, iso11 enters the top-10 (it's heavily expressed
         # in C). Among (A, B), iso11 has zero reads on both sides → that
         # bucket gets dropped → n_isoforms_tested == 10 still.
@@ -539,7 +539,7 @@ class TestRankByGlobalVsPerPair:
             ld, "cluster", min_reads=10, top_k_isoforms=10,
             rank_by="per_pair", key_added="die_pair",
         )
-        pair_res = ld.gene.uns["die_pair"]["results"]
+        pair_res = ld.mod["gene"].uns["die_pair"]["results"]
         ab_pair = pair_res.xs(("G0", "A", "B"),
                               level=("gene_id", "group_a", "group_b")).iloc[0]
         # per_pair ignores C's reads; n_isoforms_tested for (A,B) is the

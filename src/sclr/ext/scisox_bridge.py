@@ -21,9 +21,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 def scisox_bridge(
@@ -31,7 +29,7 @@ def scisox_bridge(
     out_dir: str | Path,
     *,
     prefix: str = "sclr_export",
-    modality: str = TRANSCRIPT,
+    modality: str = "transcript",
     obs_cols: Optional[list[str]] = None,
     var_cols: Optional[list[str]] = None,
     write_r_loader: bool = True,
@@ -50,7 +48,7 @@ def scisox_bridge(
         Which modality's matrix to export. Default ``"transcript"`` —
         ScIsoX expects per-isoform counts.
     obs_cols
-        Which ``ldata.gene.obs`` columns to include in the metadata
+        Which ``ldata.mod["gene"].obs`` columns to include in the metadata
         TSV. Default ``None`` = all columns.
     var_cols
         Which ``ldata.mod[modality].var`` columns to include. Default
@@ -67,11 +65,11 @@ def scisox_bridge(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Modality not present.
     """
     if modality not in ldata.mod:
-        raise ValidationError(
+        raise ValueError(
             f"scisox_bridge: modality {modality!r} not in ldata.mod."
         )
     out_dir = Path(out_dir)
@@ -91,11 +89,11 @@ def scisox_bridge(
     df_counts.to_csv(counts_path, sep="\t", compression="gzip")
 
     # ---- metadata: per-cell obs ----
-    obs = ldata.gene.obs.copy()
+    obs = ldata.mod["gene"].obs.copy()
     if obs_cols is not None:
         missing = [c for c in obs_cols if c not in obs.columns]
         if missing:
-            raise ValidationError(
+            raise ValueError(
                 f"scisox_bridge: obs_cols missing from gene.obs: {missing!r}."
             )
         obs = obs[obs_cols]
@@ -106,7 +104,7 @@ def scisox_bridge(
     if var_cols is not None:
         missing = [c for c in var_cols if c not in var.columns]
         if missing:
-            raise ValidationError(
+            raise ValueError(
                 f"scisox_bridge: var_cols missing from {modality}.var: {missing!r}."
             )
         var = var[var_cols]

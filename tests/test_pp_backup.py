@@ -8,16 +8,15 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr import LongData, pp
-from sclr._exceptions import ValidationError
 
 
 class TestBackupCountsLongData:
     def test_backs_up_gene_by_default(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        pre = ld.gene.X.toarray().copy()
+        pre = ld.mod["gene"].X.toarray().copy()
         pp.backup_counts(ld)
-        assert "counts" in ld.gene.layers
-        backup = ld.gene.layers["counts"]
+        assert "counts" in ld.mod["gene"].layers
+        backup = ld.mod["gene"].layers["counts"]
         if sp.issparse(backup):
             backup = backup.toarray()
         np.testing.assert_array_equal(backup, pre)
@@ -25,45 +24,45 @@ class TestBackupCountsLongData:
     def test_modality_kwarg_routes(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         pp.backup_counts(ld, modality="transcript")
-        assert "counts" in ld.tx.layers
-        assert "counts" not in ld.gene.layers
+        assert "counts" in ld.mod["transcript"].layers
+        assert "counts" not in ld.mod["gene"].layers
 
     def test_custom_layer_name(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         pp.backup_counts(ld, to_layer="raw")
-        assert "raw" in ld.gene.layers
+        assert "raw" in ld.mod["gene"].layers
 
     def test_unknown_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ValidationError, match="not in ldata.mod"):
+        with pytest.raises(ValueError, match="not in ldata.mod"):
             pp.backup_counts(ld, modality="bogus")
 
     def test_collision_without_overwrite_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        ld.gene.layers["counts"] = ld.gene.X.copy()
-        with pytest.raises(ValidationError, match="already exists"):
+        ld.mod["gene"].layers["counts"] = ld.mod["gene"].X.copy()
+        with pytest.raises(ValueError, match="already exists"):
             pp.backup_counts(ld)
 
     def test_collision_with_overwrite_replaces(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         # seed with bogus zeros so we can verify it's replaced
-        ld.gene.layers["counts"] = sp.csr_matrix(np.zeros_like(ld.gene.X.toarray()))
+        ld.mod["gene"].layers["counts"] = sp.csr_matrix(np.zeros_like(ld.mod["gene"].X.toarray()))
         pp.backup_counts(ld, overwrite=True)
-        new = ld.gene.layers["counts"]
+        new = ld.mod["gene"].layers["counts"]
         if sp.issparse(new):
             new = new.toarray()
-        np.testing.assert_array_equal(new, ld.gene.X.toarray())
+        np.testing.assert_array_equal(new, ld.mod["gene"].X.toarray())
 
     def test_independent_of_X(self, gene_adata, tx_adata):
         # The backup must be a real copy, not a view: mutating X afterwards
         # must not corrupt the backup.
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         pp.backup_counts(ld)
-        pre_backup = ld.gene.layers["counts"]
+        pre_backup = ld.mod["gene"].layers["counts"]
         if sp.issparse(pre_backup):
             pre_backup = pre_backup.toarray()
-        ld.gene.X = sp.csr_matrix(np.ones_like(ld.gene.X.toarray()))
-        post_backup = ld.gene.layers["counts"]
+        ld.mod["gene"].X = sp.csr_matrix(np.ones_like(ld.mod["gene"].X.toarray()))
+        post_backup = ld.mod["gene"].layers["counts"]
         if sp.issparse(post_backup):
             post_backup = post_backup.toarray()
         np.testing.assert_array_equal(pre_backup, post_backup)
@@ -72,8 +71,8 @@ class TestBackupCountsLongData:
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         out = pp.backup_counts(ld, copy=True)
         assert isinstance(out, LongData) and out is not ld
-        assert "counts" in out.gene.layers
-        assert "counts" not in ld.gene.layers
+        assert "counts" in out.mod["gene"].layers
+        assert "counts" not in ld.mod["gene"].layers
 
 
 class TestBackupCountsAnnData:
@@ -98,9 +97,9 @@ class TestBackupCountsRejects:
 
         with mudata.set_options(pull_on_update=False):
             m = mudata.MuData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ValidationError, match="plain mudata.MuData"):
+        with pytest.raises(ValueError, match="plain mudata.MuData"):
             pp.backup_counts(m)
 
     def test_random_type_rejected(self):
-        with pytest.raises(ValidationError, match="must be AnnData or LongData"):
+        with pytest.raises(ValueError, match="must be AnnData or LongData"):
             pp.backup_counts(42)

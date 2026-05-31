@@ -64,13 +64,13 @@ import numpy as np
 import pandas as pd
 from scipy.stats import binomtest
 
-from sclr._exceptions import CatalogError, ValidationError
 from sclr._stats._fdr import bh_fdr
-from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._bc import build_bam_bc_to_cell_from_obs
+from sclr.bam._resolve import resolve_bam_slices
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam.junction import _iter_introns
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["splicing_order"]
@@ -78,14 +78,13 @@ __all__ = ["splicing_order"]
 
 def splicing_order(
     ldata: LongData,
-    bam_paths: "str | Path | dict[str, str | Path] | Iterable[str | Path]",
     *,
+    sample_col: str = "sample_name",
     genes: Optional[Sequence[str]] = None,
     min_reads_per_pair: int = 20,
     min_informative_per_pair: int = 5,
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    bc_strip_regex: str = r"-\d+$",
     min_mapq: int = 0,
     min_intron_size: int = 30,
     key_added: str = "splicing_order",
@@ -97,8 +96,6 @@ def splicing_order(
     ----------
     ldata
         :class:`LongData` with a :class:`TranscriptCatalog`.
-    bam_paths
-        BAM file(s) — single path, iterable, or ``{label -> path}`` dict.
     genes
         Optional subset of gene IDs to test. ``None`` (default) tests
         every gene in the catalog with ≥ 2 introns.
@@ -112,8 +109,6 @@ def splicing_order(
     cb_tag, ub_tag
         BAM tags for cell barcode and UMI. 10x default ``CB`` / ``UB``;
         sicelore-2 uses ``BC`` / ``U8``.
-    bc_strip_regex
-        Strip suffix from ``obs_names`` to match BAM-stored barcodes.
     min_mapq
         Skip reads below this MAPQ.
     min_intron_size
@@ -144,30 +139,30 @@ def splicing_order(
 
     Raises
     ------
-    CatalogError
+    ValueError
         ``ldata`` has no catalog.
-    ValidationError
+    ValueError
         ``min_reads_per_pair`` or ``min_informative_per_pair`` not
         positive; ``genes`` contains unknown IDs; ``bam_paths`` empty.
     """
     if min_reads_per_pair < 1:
-        raise ValidationError(
+        raise ValueError(
             f"splicing_order: min_reads_per_pair={min_reads_per_pair}; "
             "must be ≥ 1."
         )
     if min_informative_per_pair < 1:
-        raise ValidationError(
+        raise ValueError(
             f"splicing_order: min_informative_per_pair="
             f"{min_informative_per_pair}; must be ≥ 1."
         )
     if min_intron_size < 1:
-        raise ValidationError(
+        raise ValueError(
             f"splicing_order: min_intron_size={min_intron_size}; must be ≥ 1."
         )
 
     require_pysam()
-    if not ldata.has_catalog:
-        raise CatalogError(
+    if not (ldata.catalog is not None):
+        raise ValueError(
             "splicing_order: ldata has no catalog. Build one via "
             "`TranscriptCatalog.from_gtf(...)` and assign to "
             "`ldata.catalog`."
@@ -184,7 +179,7 @@ def splicing_order(
             _write_payload(
                 ldata, empty, key_added,
                 params=_make_params(
-                    bam_paths=bam_paths, genes=genes,
+                    genes=genes,
                     min_reads_per_pair=min_reads_per_pair,
                     min_informative_per_pair=min_informative_per_pair,
                     cb_tag=cb_tag, ub_tag=ub_tag,
@@ -197,9 +192,10 @@ def splicing_order(
     # ------------------------------------------------------------------
     # BAM walk — accumulate per-gene per-(cell, UMI) → CIGAR-N intron set
     # ------------------------------------------------------------------
-    paths = _coerce_bam_paths(bam_paths)
-    cells = list(ldata.gene.obs_names)
-    bam_bc_to_cell = build_bam_bc_to_cell(cells, strip_regex=bc_strip_regex)
+    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
+    paths = [_slc.path for _slc in _slices]
+    cells = list(ldata.mod["gene"].obs_names)
+    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cells)
     metrics: dict[str, int] = defaultdict(int)
 
     # per-gene observation buffer:
@@ -347,7 +343,7 @@ def splicing_order(
         _write_payload(
             ldata, df, key_added,
             params=_make_params(
-                bam_paths=bam_paths, genes=genes,
+                genes=genes,
                 min_reads_per_pair=min_reads_per_pair,
                 min_informative_per_pair=min_informative_per_pair,
                 cb_tag=cb_tag, ub_tag=ub_tag,
@@ -365,19 +361,6 @@ def splicing_order(
 # ===========================================================================
 
 
-def _coerce_bam_paths(bam_paths) -> list[Path]:
-    if isinstance(bam_paths, (str, Path)):
-        return [Path(bam_paths)]
-    if isinstance(bam_paths, dict):
-        if not bam_paths:
-            raise ValidationError("splicing_order: bam_paths dict is empty.")
-        return [Path(v) for v in bam_paths.values()]
-    out = [Path(p) for p in bam_paths]
-    if not out:
-        raise ValidationError("splicing_order: bam_paths is empty.")
-    return out
-
-
 def _gene_intron_lists(
     catalog, *, genes: Optional[Sequence[str]],
 ) -> dict[str, dict]:
@@ -392,14 +375,14 @@ def _gene_intron_lists(
     introns_5p_3p (list[(start_1b, end_1b)])}}``.
     """
     if "gene_id" not in catalog.junctions.columns:
-        raise ValidationError(
+        raise ValueError(
             "splicing_order: catalog.junctions has no 'gene_id' column."
         )
     if genes is not None:
         wanted = {str(g) for g in genes}
         unknown = wanted - set(catalog.genes.index.astype(str))
         if unknown:
-            raise ValidationError(
+            raise ValueError(
                 f"splicing_order: {len(unknown)} unknown gene_id(s) "
                 f"(first: {sorted(unknown)[:3]!r})."
             )
@@ -454,14 +437,7 @@ def _empty_results_df() -> pd.DataFrame:
 
 
 def _make_params(**kwargs) -> dict:
-    bp = kwargs.pop("bam_paths")
-    if isinstance(bp, (str, Path)):
-        bp_str = str(bp)
-    elif isinstance(bp, dict):
-        bp_str = {str(k): str(v) for k, v in bp.items()}
-    else:
-        bp_str = [str(p) for p in bp]
-    return {"bam_paths": bp_str, **kwargs}
+    return dict(kwargs)
 
 
 def _write_payload(
@@ -479,7 +455,6 @@ def _write_payload(
     LongData-level because the analysis combines catalog + raw BAM and
     doesn't sit on a single modality (mirror of intra_read_coupling).
     """
-    from sclr._constants import RESULT_SCHEMA_VERSION
 
     n_sig = (
         int((df["p_adj"] < 0.05).sum())
@@ -494,7 +469,6 @@ def _write_payload(
         summary["metrics"] = dict(metrics)
     payload = {
         "params": dict(params),
-        "schema_version": str(RESULT_SCHEMA_VERSION),
         "source_modality": "<catalog+bam>",
         "feature_axis": "intron_pair",
         "tables": {"results": df},

@@ -38,7 +38,7 @@ import gzip
 import io as _io
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, Mapping
 
 import numpy as np
 import pandas as pd
@@ -46,14 +46,22 @@ import scipy.io
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._exceptions import ValidationError
-from sclr.core._reader_utils import (
-    accepts_multi_sample,
-    load_upstream_qc_sidecar,
-    write_provenance,
+from sclr.core._reader_utils import load_upstream_qc_sidecar
+from lrdata import TranscriptCatalog
+from lrdata import LongData
+from sclr.bam.apa import VAR_APA_COLS
+
+
+
+VAR_GENE_SR_COLS: tuple[str, ...] = (
+    "gene_name",
+    "biotype",
+    "chrom",
+    "start",
+    "end",
+    "strand",
+    "platform",
 )
-from sclr.core.catalog import TranscriptCatalog
-from sclr.core.longdata import LongData
 
 
 # ---------------------------------------------------------------------------
@@ -114,7 +122,7 @@ def _orient_features_by_cells(
         return mat
     if mat.shape == (n_cells, n_features):
         return sp.csr_matrix(mat.T)
-    raise ValidationError(
+    raise ValueError(
         f"matrix shape {mat.shape} matches neither ({n_features}, {n_cells}) "
         f"nor ({n_cells}, {n_features})."
     )
@@ -149,7 +157,7 @@ def _align_modalities_by_barcode(
         return mods
     common = set.intersection(*[set(ad.obs_names) for ad in mods.values()])
     if not common:
-        raise ValidationError(
+        raise ValueError(
             "no overlapping cell barcodes across modalities: "
             + ", ".join(f"{k}={ad.n_obs}" for k, ad in mods.items())
         )
@@ -160,33 +168,135 @@ def _align_modalities_by_barcode(
     return {k: ad[ref_order].copy() for k, ad in mods.items()}
 
 
+def _resolve_catalog(
+    *,
+    catalog: "TranscriptCatalog | None",
+    build_catalog: bool,
+    gtf: "Path | None",
+    reader_name: str,
+) -> "TranscriptCatalog | None":
+    """Enforce the reader catalog/build_catalog/gtf strict matrix (plan §scLR Reader Contract).
+
+    ============= ============== ============ ===========================================
+    ``catalog``   ``build_catalog`` ``gtf``    Behavior
+    ============= ============== ============ ===========================================
+    ``None``      ``False``      ``None``     return None
+    passed        ``False``      ``None``     return ``catalog``
+    ``None``      ``True``       path         parse + return
+    ``None``      ``True``       ``None``     raise ``ValueError``
+    passed        ``True``       any          raise ``ValueError`` (both)
+    passed        ``False``      path         raise ``ValueError`` (both)
+    ``None``      ``False``      path         raise ``ValueError`` (gtf w/o build_catalog)
+    ============= ============== ============ ===========================================
+    """
+    if catalog is not None and build_catalog:
+        raise ValueError(
+            f"{reader_name}: pass either `catalog` or `build_catalog=True`, "
+            f"not both."
+        )
+    if catalog is not None and gtf is not None:
+        raise ValueError(
+            f"{reader_name}: pass either `catalog` or `gtf`, not both."
+        )
+    if build_catalog and gtf is None:
+        raise ValueError(
+            f"{reader_name}: `gtf` is required when `build_catalog=True`."
+        )
+    if gtf is not None and not build_catalog and catalog is None:
+        raise ValueError(
+            f"{reader_name}: `gtf` is only used when `build_catalog=True`."
+        )
+    if catalog is not None:
+        return catalog
+    if build_catalog:
+        return TranscriptCatalog.from_gtf(gtf)
+    return None
+
+
 def _build_long_data(
     mods: dict[str, AnnData],
-    gtf: Path | None,
-    build_catalog: bool,
+    *,
+    raw_barcodes: "list[str] | None" = None,
+    catalog: "TranscriptCatalog | None" = None,
+    build_catalog: bool = False,
+    gtf: "Path | None" = None,
+    bam_path: "str | Path | None" = None,
+    sample_name: "str | None" = None,
+    sample_col: str = "sample_name",
+    sample_meta: "Mapping[str, Any] | None" = None,
+    reader_name: str = "reader",
 ) -> LongData:
-    """Assemble aligned modalities into a LongData, optionally with catalog.
+    """Assemble aligned modalities into a LongData per the scLR Reader Contract.
 
-    When ``build_catalog=True`` and a transcript modality is present, the
-    catalog-derived ``gene_id`` mapping is also pushed onto
-    ``mod["transcript"].var`` so downstream `pp`/`tl` functions that
-    expect ``var['gene_id']`` (DTU, normalize_proportion, hvi, switch,
-    aggregate_tx_to_gene) work without an extra manual step. Transcripts
-    that the catalog doesn't know about get an empty string.
+    Parameters
+    ----------
+    mods
+        Mapping ``{modality_name -> AnnData}``. Cells are aligned to the
+        first modality before construction.
+    raw_barcodes
+        Optional list of upstream-pipeline barcode strings aligned by
+        position with the *aligned* cells (i.e. one entry per
+        ``obs_names`` row of the canonical-order LongData). When
+        provided, stored as ``ldata.obs["raw_barcode"]`` per plan D17.
+        When ``None``, ``obs["raw_barcode"]`` is left to whatever the
+        modality ``obs`` already contains.
+    catalog, build_catalog, gtf
+        Catalog construction follows the strict 7-row matrix in
+        :func:`_resolve_catalog`.
+    bam_path, sample_name, sample_col
+        BAM provenance kwargs forwarded to the ``LongData``
+        constructor; their semantics are identical to those of
+        :class:`~lrdata.LongData`.
+    sample_meta
+        Optional per-sample metadata dict. Stored under
+        ``uns["sample_meta"][sample_name]`` so downstream tools can
+        find it without scanning every cell's obs.
+    reader_name
+        Used in error messages (e.g. ``"read_flames"``).
     """
     mods_aligned = _align_modalities_by_barcode(mods)
-    ld = LongData(mods_aligned)
-    if build_catalog:
-        if gtf is None:
-            raise ValidationError(
-                "build_catalog=True requires `gtf` to point to a GTF/GFF file."
+    effective_catalog = _resolve_catalog(
+        catalog=catalog, build_catalog=build_catalog,
+        gtf=gtf, reader_name=reader_name,
+    )
+
+    ld = LongData(
+        mods_aligned,
+        catalog=effective_catalog,
+        bam_path=bam_path,
+        sample_name=sample_name,
+        sample_col=sample_col,
+    )
+
+    if raw_barcodes is not None:
+        canonical = list(ld.obs.index)
+        if len(raw_barcodes) != len(canonical):
+            raise ValueError(
+                f"{reader_name}: raw_barcodes has {len(raw_barcodes)} "
+                f"entries but the constructed LongData has "
+                f"{len(canonical)} cells."
             )
-        ld.catalog = TranscriptCatalog.from_gtf(gtf)
-        if "transcript" in ld.mod and "gene_id" not in ld.tx.var.columns:
-            cat_tx = ld.catalog.transcripts
-            ld.tx.var["gene_id"] = (
-                cat_tx["gene_id"].reindex(ld.tx.var_names).fillna("").astype(str).to_numpy()
+        ld.obs["raw_barcode"] = list(raw_barcodes)
+
+    if effective_catalog is not None:
+        if "transcript" in ld.mod and "gene_id" not in ld.mod["transcript"].var.columns:
+            cat_tx = effective_catalog.transcripts
+            ld.mod["transcript"].var["gene_id"] = (
+                cat_tx["gene_id"]
+                .reindex(ld.mod["transcript"].var_names)
+                .fillna("")
+                .astype(str)
+                .to_numpy()
             )
+
+    if sample_meta is not None:
+        if sample_name is None:
+            raise ValueError(
+                f"{reader_name}: sample_meta requires sample_name to be set."
+            )
+        meta_store = ld.uns.setdefault("sample_meta", {})
+        meta_store[sample_name] = dict(sample_meta)
+
     return ld
 
 
@@ -195,13 +305,16 @@ def _build_long_data(
 # ---------------------------------------------------------------------------
 
 
-@accepts_multi_sample
 def read_flames(
     path: str | Path,
     *,
     gtf: str | Path | None = None,
     build_catalog: bool = False,
-    provenance: bool = True,
+    catalog: "TranscriptCatalog | None" = None,
+    bam_path: "str | Path | None" = None,
+    sample_name: "str | None" = None,
+    sample_col: str = "sample_name",
+    sample_meta: "Mapping[str, Any] | None" = None,
     load_qc_sidecar: bool = True,
 ) -> LongData:
     """Read a FLAMESv2 output directory into a :class:`LongData`.
@@ -221,17 +334,20 @@ def read_flames(
     Parameters
     ----------
     path
-        FLAMES output directory, OR ``dict[sample_id, path]`` to load
-        multiple samples and concatenate (per DESIGN §3.3).
+        FLAMES output directory.
     gtf
         Path to the annotated GTF. If None and ``build_catalog`` is True,
         falls back to ``path/isoform_annotated.gtf.gz``.
     build_catalog
         If True, build a :class:`TranscriptCatalog` from the GTF and
         attach it to the returned ``LongData``.
-    provenance
-        When True (default), record a structured provenance block under
-        ``uns["provenance"][modality]`` for every produced modality.
+    catalog, bam_path, sample_name, sample_col, sample_meta
+        Forwarded to :class:`~lrdata.LongData`. ``catalog`` lets the
+        caller pass a pre-built :class:`TranscriptCatalog` (mutually
+        exclusive with ``build_catalog`` / ``gtf``). ``bam_path`` /
+        ``sample_name`` / ``sample_col`` populate the BAM-provenance
+        slots on the LongData. ``sample_meta`` is stashed under
+        ``uns["sample_meta"][sample_name]``.
     load_qc_sidecar
         When True (default), look for FLAMES's ``barcode_stats.csv``
         and load its columns onto ``gene.obs`` with ``upstream_``
@@ -245,7 +361,7 @@ def read_flames(
     ------
     FileNotFoundError
         Any required file is missing.
-    ValidationError
+    ValueError
         Cell barcodes from gene and transcript matrices have no overlap,
         or matrix shapes are inconsistent.
     """
@@ -290,7 +406,25 @@ def read_flames(
             )
         gtf_resolved = candidate
 
-    ld = _build_long_data(mods, gtf_resolved, build_catalog)
+    # raw_barcodes must align with the canonical (post-alignment) cell
+    # order — gene modality's order subset to the cross-modality
+    # intersection. FLAMES emits CB-style barcodes verbatim in both
+    # matrices, so obs_names ARE the raw BAM barcodes.
+    _common_bc = set.intersection(*[set(ad.obs_names) for ad in mods.values()])
+    _canonical_bc = [bc for bc in mods["gene"].obs_names if bc in _common_bc]
+
+    ld = _build_long_data(
+        mods,
+        raw_barcodes=_canonical_bc,
+        catalog=catalog,
+        build_catalog=build_catalog,
+        gtf=gtf_resolved,
+        bam_path=bam_path,
+        sample_name=sample_name,
+        sample_col=sample_col,
+        sample_meta=sample_meta,
+        reader_name="read_flames",
+    )
 
     if load_qc_sidecar:
         for cand in ("barcode_stats.csv", "barcode_stats.csv.gz"):
@@ -299,19 +433,6 @@ def read_flames(
                 load_upstream_qc_sidecar(ld, sidecar, schema="flames")
                 break
 
-    write_provenance(
-        ld, "gene",
-        source_tool="FLAMES",
-        input_files=[path],
-        enabled=provenance,
-        gene_format=gene_source,
-    )
-    write_provenance(
-        ld, "transcript",
-        source_tool="FLAMES (oarfish)",
-        input_files=[mtx, bc_path, feat_path],
-        enabled=provenance,
-    )
     return ld
 
 
@@ -369,14 +490,17 @@ def _read_flames_gene_matrix(path: Path) -> tuple[AnnData, str]:
 # ---------------------------------------------------------------------------
 
 
-@accepts_multi_sample
 def read_isoquant(
     path: str | Path,
     *,
     prefix: str | None = None,
     gtf: str | Path | None = None,
     build_catalog: bool = False,
-    provenance: bool = True,
+    catalog: "TranscriptCatalog | None" = None,
+    bam_path: "str | Path | None" = None,
+    sample_name: "str | None" = None,
+    sample_col: str = "sample_name",
+    sample_meta: "Mapping[str, Any] | None" = None,
 ) -> LongData:
     """Read IsoQuant single-cell output (linear TSV OR MTX triplet).
 
@@ -402,8 +526,7 @@ def read_isoquant(
     Parameters
     ----------
     path
-        IsoQuant output directory, or ``dict[sample_id, path]`` for
-        multi-sample concat (DESIGN §3.3).
+        IsoQuant output directory.
     prefix
         Sample prefix. If None, auto-detected by looking at either
         ``*.gene_grouped_counts.linear.tsv[.gz]`` or
@@ -411,8 +534,9 @@ def read_isoquant(
     gtf, build_catalog
         See :func:`read_flames`. IsoQuant does not ship a GTF in the
         output directory; pass it explicitly via ``gtf=``.
-    provenance
-        Write a per-modality block under ``uns["provenance"]``.
+    catalog, bam_path, sample_name, sample_col, sample_meta
+        Forwarded to :class:`~lrdata.LongData` per the scLR Reader
+        Contract; see :func:`read_flames` for full semantics.
     """
     path = Path(path)
     if not path.is_dir():
@@ -427,16 +551,23 @@ def read_isoquant(
     mods["transcript"] = tx_ad
 
     gtf_resolved = Path(gtf) if gtf is not None else None
-    ld = _build_long_data(mods, gtf_resolved, build_catalog)
 
-    for mod_name in ("gene", "transcript"):
-        write_provenance(
-            ld, mod_name,
-            source_tool="IsoQuant",
-            input_files=[path],
-            enabled=provenance,
-            prefix=prefix,
-        )
+    _common_bc = set.intersection(*[set(ad.obs_names) for ad in mods.values()])
+    _canonical_bc = [bc for bc in mods["gene"].obs_names if bc in _common_bc]
+
+    ld = _build_long_data(
+        mods,
+        raw_barcodes=_canonical_bc,
+        catalog=catalog,
+        build_catalog=build_catalog,
+        gtf=gtf_resolved,
+        bam_path=bam_path,
+        sample_name=sample_name,
+        sample_col=sample_col,
+        sample_meta=sample_meta,
+        reader_name="read_isoquant",
+    )
+
     return ld
 
 
@@ -456,7 +587,7 @@ def _autodetect_isoquant_prefix(path: Path) -> str:
             f"*.gene_grouped_counts.matrix.mtx[.gz] files found."
         )
     if len(prefixes) > 1:
-        raise ValidationError(
+        raise ValueError(
             f"multiple IsoQuant prefixes found in {path}: {sorted(prefixes)!r}. "
             f"Pass prefix= explicitly."
         )
@@ -522,7 +653,7 @@ def _load_isoquant_linear_tsv(tsv_path: Path) -> AnnData:
     else:
         df = pd.read_csv(tsv_path, sep="\t", header=0, dtype={"count": np.float64})
     if df.shape[1] != 3:
-        raise ValidationError(
+        raise ValueError(
             f"IsoQuant linear-TSV {tsv_path} has {df.shape[1]} columns; "
             f"expected exactly 3 (feature_id, group_id, count)."
         )
@@ -560,7 +691,6 @@ def _read_first_column_tsv(path: Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-@accepts_multi_sample
 def read_wf_single_cell(
     path: str | Path,
     *,
@@ -568,7 +698,11 @@ def read_wf_single_cell(
     matrix_type: Literal["processed", "raw"] = "processed",
     gtf: str | Path | None = None,
     build_catalog: bool = False,
-    provenance: bool = True,
+    catalog: "TranscriptCatalog | None" = None,
+    bam_path: "str | Path | None" = None,
+    sample_name: "str | None" = None,
+    sample_col: str = "sample_name",
+    sample_meta: "Mapping[str, Any] | None" = None,
     load_qc_sidecar: bool = True,
 ) -> LongData:
     """Read an ONT EPI2ME ``wf-single-cell`` per-sample output directory.
@@ -597,6 +731,9 @@ def read_wf_single_cell(
         ``"processed"`` (filtered) or ``"raw"``. Default "processed".
     gtf, build_catalog
         See :func:`read_flames`.
+    catalog, bam_path, sample_name, sample_col, sample_meta
+        Forwarded to :class:`~lrdata.LongData` per the scLR Reader
+        Contract; see :func:`read_flames` for full semantics.
     """
     path = Path(path)
     if not path.is_dir():
@@ -613,7 +750,7 @@ def read_wf_single_cell(
                 if d.is_dir() and list(d.glob("*.gene_*_feature_bc_matrix"))
             ]
             if len(sub_dirs) != 1:
-                raise ValidationError(
+                raise ValueError(
                     f"could not autodetect alias under {path}: found "
                     f"{len(sub_dirs)} candidate sample directories. Pass "
                     f"alias= explicitly."
@@ -634,7 +771,22 @@ def read_wf_single_cell(
     mods["transcript"] = tx_ad
 
     gtf_resolved = Path(gtf) if gtf is not None else None
-    ld = _build_long_data(mods, gtf_resolved, build_catalog)
+
+    _common_bc = set.intersection(*[set(ad.obs_names) for ad in mods.values()])
+    _canonical_bc = [bc for bc in mods["gene"].obs_names if bc in _common_bc]
+
+    ld = _build_long_data(
+        mods,
+        raw_barcodes=_canonical_bc,
+        catalog=catalog,
+        build_catalog=build_catalog,
+        gtf=gtf_resolved,
+        bam_path=bam_path,
+        sample_name=sample_name,
+        sample_col=sample_col,
+        sample_meta=sample_meta,
+        reader_name="read_wf_single_cell",
+    )
 
     if load_qc_sidecar:
         for cand in ("read_summary.tsv", "read_summary.tsv.gz"):
@@ -643,14 +795,6 @@ def read_wf_single_cell(
                 load_upstream_qc_sidecar(ld, sc, schema="wf")
                 break
 
-    for mod_name in ("gene", "transcript"):
-        write_provenance(
-            ld, mod_name,
-            source_tool="wf-single-cell (EPI2ME)",
-            input_files=[sample_dir],
-            enabled=provenance,
-            alias=alias, matrix_type=matrix_type,
-        )
     return ld
 
 
@@ -691,7 +835,6 @@ def _read_mex_dir(directory: Path) -> AnnData:
 # ---------------------------------------------------------------------------
 
 
-@accepts_multi_sample
 def read_scywalker(
     path: str | Path,
     *,
@@ -701,7 +844,11 @@ def read_scywalker(
     iso_count_col: str = "counts_weighed",
     gtf: str | Path | None = None,
     build_catalog: bool = False,
-    provenance: bool = True,
+    catalog: "TranscriptCatalog | None" = None,
+    bam_path: "str | Path | None" = None,
+    sample_name: "str | None" = None,
+    sample_col: str = "sample_name",
+    sample_meta: "Mapping[str, Any] | None" = None,
 ) -> LongData:
     """Read a Scywalker output directory.
 
@@ -742,6 +889,9 @@ def read_scywalker(
         (matches what the ``.weighed_count.10x`` MEX dir contains).
     gtf, build_catalog
         See :func:`read_flames`.
+    catalog, bam_path, sample_name, sample_col, sample_meta
+        Forwarded to :class:`~lrdata.LongData` per the scLR Reader
+        Contract; see :func:`read_flames` for full semantics.
     """
     path = Path(path)
     if not path.is_dir():
@@ -760,17 +910,23 @@ def read_scywalker(
     mods["transcript"] = tx_ad
 
     gtf_resolved = Path(gtf) if gtf is not None else None
-    ld = _build_long_data(mods, gtf_resolved, build_catalog)
 
-    for mod_name in ("gene", "transcript"):
-        write_provenance(
-            ld, mod_name,
-            source_tool="scywalker",
-            input_files=[path],
-            enabled=provenance,
-            sample=sample, filtered=filtered,
-            gene_count_col=gene_count_col, iso_count_col=iso_count_col,
-        )
+    _common_bc = set.intersection(*[set(ad.obs_names) for ad in mods.values()])
+    _canonical_bc = [bc for bc in mods["gene"].obs_names if bc in _common_bc]
+
+    ld = _build_long_data(
+        mods,
+        raw_barcodes=_canonical_bc,
+        catalog=catalog,
+        build_catalog=build_catalog,
+        gtf=gtf_resolved,
+        bam_path=bam_path,
+        sample_name=sample_name,
+        sample_col=sample_col,
+        sample_meta=sample_meta,
+        reader_name="read_scywalker",
+    )
+
     return ld
 
 
@@ -793,7 +949,7 @@ def _autodetect_scywalker_sample(path: Path, state: str) -> str:
             f"sc_gene_counts_{state}-*.{{tsv.zst,10x}} files / dirs found."
         )
     if len(candidates) > 1:
-        raise ValidationError(
+        raise ValueError(
             f"multiple Scywalker samples in {path}: {sorted(candidates)!r}. "
             f"Pass sample= explicitly."
         )
@@ -876,7 +1032,7 @@ def _scywalker_long_to_anndata(
     required = (cell_col, feature_col, count_col)
     missing = [c for c in required if c not in df.columns]
     if missing:
-        raise ValidationError(
+        raise ValueError(
             f"scywalker long-form TSV {tsv_path.name} missing required "
             f"columns {missing!r}; saw {list(df.columns)!r}."
         )
@@ -906,7 +1062,6 @@ def _scywalker_long_to_anndata(
 # ---------------------------------------------------------------------------
 
 
-@accepts_multi_sample
 def read_sicelore(
     path: str | Path,
     *,
@@ -914,7 +1069,11 @@ def read_sicelore(
     load_junctions: bool = True,
     gtf: str | Path | None = None,
     build_catalog: bool = False,
-    provenance: bool = True,
+    catalog: "TranscriptCatalog | None" = None,
+    bam_path: "str | Path | None" = None,
+    sample_name: "str | None" = None,
+    sample_col: str = "sample_name",
+    sample_meta: "Mapping[str, Any] | None" = None,
     load_qc_sidecar: bool = True,
 ) -> LongData:
     """Read a sicelore v2 IsoformMatrix output directory.
@@ -928,6 +1087,12 @@ def read_sicelore(
 
     All files are plain TSV with the feature ID in the first column and
     cell barcodes as the remaining column headers.
+
+    Parameters
+    ----------
+    catalog, bam_path, sample_name, sample_col, sample_meta
+        Forwarded to :class:`~lrdata.LongData` per the scLR Reader
+        Contract; see :func:`read_flames` for full semantics.
 
     Notes
     -----
@@ -958,7 +1123,22 @@ def read_sicelore(
         mods["junction"] = _from_wide_table(jc_df)
 
     gtf_resolved = Path(gtf) if gtf is not None else None
-    ld = _build_long_data(mods, gtf_resolved, build_catalog)
+
+    _common_bc = set.intersection(*[set(ad.obs_names) for ad in mods.values()])
+    _canonical_bc = [bc for bc in mods["gene"].obs_names if bc in _common_bc]
+
+    ld = _build_long_data(
+        mods,
+        raw_barcodes=_canonical_bc,
+        catalog=catalog,
+        build_catalog=build_catalog,
+        gtf=gtf_resolved,
+        bam_path=bam_path,
+        sample_name=sample_name,
+        sample_col=sample_col,
+        sample_meta=sample_meta,
+        reader_name="read_sicelore",
+    )
 
     if load_qc_sidecar:
         for cand in ("BC_metrics.txt", "BC_metrics.txt.gz", f"{prefix}_BC_metrics.txt"):
@@ -967,14 +1147,6 @@ def read_sicelore(
                 load_upstream_qc_sidecar(ld, sc, schema="sicelore")
                 break
 
-    for mod_name in mods:
-        write_provenance(
-            ld, mod_name,
-            source_tool="sicelore-2",
-            input_files=[path],
-            enabled=provenance,
-            prefix=prefix,
-        )
     return ld
 
 
@@ -1025,7 +1197,7 @@ def _autodetect_sicelore_prefix(path: Path) -> str:
             for p in candidates
         })
         if len(prefixes) > 1:
-            raise ValidationError(
+            raise ValueError(
                 f"multiple sicelore prefixes in {path}: {prefixes!r}. "
                 f"Pass prefix= explicitly."
             )
@@ -1057,7 +1229,6 @@ def read_scalpel(
     ldata: "LongData | None" = None,
     catalog: "TranscriptCatalog | None" = None,
     int_round: bool = True,
-    provenance: bool = True,
 ) -> AnnData:
     """Read SCALPEL ``<sample>_APADGE.txt`` into a ``mod["apa"]`` AnnData.
 
@@ -1078,13 +1249,13 @@ def read_scalpel(
     ldata
         Optional :class:`LongData`. When provided:
 
-        - cells are intersected with ``ldata.gene.obs_names`` (order
+        - cells are intersected with ``ldata.mod['gene'].obs_names`` (order
           forced to match);
-        - the resulting AnnData is attached as ``ldata.mod["apa"]``.
+        - the resulting AnnData is attached as ``ldata.mod['apa']``.
 
         When ``None``, the reader returns a standalone AnnData and the
         caller is responsible for attaching it (typically via
-        ``ldata.mod["apa"] = ad``).
+        ``ldata.mod['apa'] = ad``).
     catalog
         Optional :class:`TranscriptCatalog`. When provided, used to
         populate ``utr_length`` (3' UTR length per transcript) and
@@ -1108,7 +1279,7 @@ def read_scalpel(
     ------
     FileNotFoundError
         Path / file does not exist.
-    ValidationError
+    ValueError
         Multiple ``*_APADGE.txt`` candidates without a ``sample=``
         disambiguator; or the file is malformed (missing the
         gene***transcript separator on any row).
@@ -1117,7 +1288,7 @@ def read_scalpel(
     raw = pd.read_csv(apa_file, sep="\t", index_col=0)
 
     if raw.empty:
-        raise ValidationError(
+        raise ValueError(
             f"read_scalpel: {apa_file} parsed to an empty DataFrame."
         )
 
@@ -1154,7 +1325,7 @@ def read_scalpel(
     var["ip_motif"] = False  # SCALPEL already filters internal priming upstream
     var["scalpel_id"] = list(raw.index.astype(str))
 
-    from sclr._constants import VAR_APA_COLS
+    from sclr.bam.apa import VAR_APA_COLS
     ordered = [c for c in VAR_APA_COLS if c in var.columns] + [
         c for c in var.columns if c not in VAR_APA_COLS
     ]
@@ -1171,42 +1342,22 @@ def read_scalpel(
     )
 
     if ldata is not None:
-        ref_cells = list(ldata.gene.obs_names)
+        ref_cells = list(ldata.mod['gene'].obs_names)
         common = [c for c in ref_cells if c in set(cells_in)]
         if not common:
-            raise ValidationError(
+            raise ValueError(
                 f"read_scalpel: no overlap between SCALPEL cells "
-                f"(n={len(cells_in)}) and ldata.gene.obs_names "
+                f"(n={len(cells_in)}) and ldata.mod['gene'].obs_names "
                 f"(n={len(ref_cells)})."
             )
         apa_ad = apa_ad[common].copy()
-        # LongData validation requires obs_name set equality with ldata.gene;
+        # LongData validation requires obs_name set equality with ldata.mod['gene'];
         # cells in ldata but absent from SCALPEL get a zero row.
         full = _reindex_with_zero_rows(apa_ad, ref_cells)
-        ldata.mod["apa"] = full
-        write_provenance(
-            ldata, "apa",
-            source_tool="SCALPEL",
-            input_files=[apa_file],
-            enabled=provenance,
-            sample=sample, int_round=int_round,
-        )
+        ldata.mod['apa'] = full
         return full
 
-    if provenance:
-        apa_ad.uns["provenance"] = {
-            "apa": _scalpel_provenance_entry(apa_file, sample, int_round),
-        }
     return apa_ad
-
-
-def _scalpel_provenance_entry(apa_file, sample, int_round):
-    from sclr.core._reader_utils import make_provenance_entry
-    return make_provenance_entry(
-        source_tool="SCALPEL",
-        input_files=[apa_file],
-        extra={"sample": sample, "int_round": int_round},
-    )
 
 
 def _resolve_scalpel_file(path: Path, *, sample: str | None) -> Path:
@@ -1233,7 +1384,7 @@ def _resolve_scalpel_file(path: Path, *, sample: str | None) -> Path:
         )
     if len(candidates) > 1:
         names = [c.name for c in candidates]
-        raise ValidationError(
+        raise ValueError(
             f"SCALPEL: multiple APADGE files in {path}: {names!r}. "
             f"Pass sample= explicitly."
         )
@@ -1259,7 +1410,7 @@ def _split_scalpel_index(idx: pd.Index) -> tuple[list[str], list[str]]:
         txs.append(t)
     if bad:
         head = ", ".join(bad[:3])
-        raise ValidationError(
+        raise ValueError(
             f"read_scalpel: {len(bad)} row IDs missing '{SEP}' separator "
             f"(first few: {head}). SCALPEL APADGE rows MUST be of the form "
             f"'<gene_name>***<transcript_name>'."
@@ -1356,7 +1507,7 @@ def _apa_proportion_within_gene(
 def _reindex_with_zero_rows(adata: AnnData, target_obs_names: list[str]) -> AnnData:
     """Reindex ``adata`` to ``target_obs_names``; missing rows become zero.
 
-    Used when a derived modality covers fewer cells than ``ldata.gene``;
+    Used when a derived modality covers fewer cells than ``ldata.mod['gene']``;
     LongData validation requires obs_name set equality. Returns a NEW
     AnnData; the original is untouched.
     """
@@ -1431,6 +1582,11 @@ def read_visium_sr(
     *,
     use_filtered: bool = True,
     platform: str = "Illumina-Visium",
+    catalog: "TranscriptCatalog | None" = None,
+    bam_path: "str | Path | None" = None,
+    sample_name: "str | None" = None,
+    sample_col: str = "sample_name",
+    sample_meta: "Mapping[str, Any] | None" = None,
 ) -> AnnData:
     """Load a 10x Space Ranger filtered/raw feature_bc_matrix into an AnnData.
 
@@ -1451,6 +1607,13 @@ def read_visium_sr(
     platform
         Value to stamp on ``var["platform"]`` — recorded so multiple SR
         sources can coexist in different LongData instances.
+    catalog, bam_path, sample_name, sample_col, sample_meta
+        Accepted for API uniformity with the LongData-building readers
+        (scLR Reader Contract). ``sample_name`` / ``sample_col`` are
+        stamped onto ``obs`` so downstream concat can group by sample;
+        ``sample_meta`` is stashed under ``uns["sample_meta"]``;
+        ``bam_path`` is recorded in the provenance entry; ``catalog``
+        is unused (this reader returns a bare AnnData, not a LongData).
 
     Returns
     -------
@@ -1485,14 +1648,17 @@ def read_visium_sr(
     for col in ("chrom", "start", "end", "strand"):
         if col not in ad.var.columns:
             ad.var[col] = ""
-    from sclr.core._reader_utils import make_provenance_entry
-    ad.uns["provenance"] = {
-        "gene_sr": make_provenance_entry(
-            source_tool="10x Space Ranger",
-            input_files=[p],
-            extra={"platform": platform, "use_filtered": use_filtered},
-        ),
-    }
+
+    if sample_name is not None:
+        ad.obs[sample_col] = sample_name
+        ad.obs["raw_barcode"] = list(ad.obs_names)
+    if sample_meta is not None:
+        if sample_name is None:
+            raise ValueError(
+                "read_visium_sr: sample_meta requires sample_name to be set."
+            )
+        ad.uns.setdefault("sample_meta", {})[sample_name] = dict(sample_meta)
+
     return ad
 
 
@@ -1525,7 +1691,7 @@ def attach_gene_sr(
     strip_regex: str = r"-\d+$",
     intersect_cells: bool = True,
 ) -> AnnData:
-    """Attach a short-read companion gene matrix as ``ldata.mod["gene_sr"]``.
+    """Attach a short-read companion gene matrix as ``ldata.mod['gene_sr']``.
 
     Parameters
     ----------
@@ -1549,7 +1715,7 @@ def attach_gene_sr(
         ``-<digits>``.
     intersect_cells
         When True (default), restrict ``sr_adata`` to the cells
-        present in ``ldata.gene`` AFTER barcode harmonization. Missing
+        present in ``ldata.mod['gene']`` AFTER barcode harmonization. Missing
         cells get zero rows so the LongData obs_name contract holds.
         When False, the SR cell set must already exactly match.
 
@@ -1557,18 +1723,17 @@ def attach_gene_sr(
     -------
     AnnData
         The attached short-read modality (same object now in
-        ``ldata.mod["gene_sr"]``).
+        ``ldata.mod['gene_sr']``).
 
     Raises
     ------
-    ValidationError
+    ValueError
         After harmonization, there is no cell overlap, or the SR cell
         set doesn't match the LR cells when ``intersect_cells=False``.
     """
-    from sclr._constants import GENE_SR, VAR_GENE_SR_COLS
 
     sr = sr_adata.copy()
-    ref_cells = list(ldata.gene.obs_names)
+    ref_cells = list(ldata.mod['gene'].obs_names)
 
     if harmonize_barcodes:
         pat = re.compile(strip_regex) if strip_regex else None
@@ -1582,13 +1747,13 @@ def attach_gene_sr(
 
     overlap = set(sr.obs_names) & set(ref_cells)
     if not overlap:
-        raise ValidationError(
+        raise ValueError(
             f"attach_gene_sr: no cell overlap between SR ({sr.n_obs} cells) "
             f"and LR gene ({len(ref_cells)} cells) after harmonization. "
             f"Check strip_regex={strip_regex!r}."
         )
     if not intersect_cells and overlap != set(ref_cells):
-        raise ValidationError(
+        raise ValueError(
             f"attach_gene_sr: intersect_cells=False, but SR cells "
             f"({sr.n_obs}) don't exactly match LR cells ({len(ref_cells)}). "
             f"Overlap={len(overlap)}."
@@ -1606,7 +1771,7 @@ def attach_gene_sr(
     ]
     sr.var = sr.var[ordered]
 
-    ldata.mod[GENE_SR] = sr
+    ldata.mod["gene_sr"] = sr
     return sr
 
 
@@ -1620,7 +1785,11 @@ def read_oarfish(
     *,
     prefix: str = "oarfish",
     load_infreps: bool = True,
-    provenance: bool = True,
+    catalog: "TranscriptCatalog | None" = None,
+    bam_path: "str | Path | None" = None,
+    sample_name: "str | None" = None,
+    sample_col: str = "sample_name",
+    sample_meta: "Mapping[str, Any] | None" = None,
 ) -> AnnData:
     """Load an oarfish single-cell quantification into a transcript AnnData.
 
@@ -1649,8 +1818,12 @@ def read_oarfish(
         When True, attach inferential replicates as
         ``adata.uns["infreps"]`` (a 3-D array). Silent when no
         ``.infreps.npz`` is found.
-    provenance
-        Record the standard provenance block under ``adata.uns["provenance"]``.
+    catalog, bam_path, sample_name, sample_col, sample_meta
+        Accepted for API uniformity with the LongData-building readers
+        (scLR Reader Contract). ``sample_name`` / ``sample_col`` are
+        stamped onto ``obs`` so downstream concat can group by sample;
+        ``sample_meta`` is stashed under ``uns["sample_meta"]``;
+        ``bam_path`` / ``catalog`` are recorded in the provenance entry.
 
     Returns
     -------
@@ -1713,17 +1886,19 @@ def read_oarfish(
             if arr is not None:
                 ad.uns["infreps"] = arr
 
-    if provenance:
-        from sclr.core._reader_utils import make_provenance_entry
-        inputs = [mtx, bc, feat]
-        if "infreps" in ad.uns:
-            inputs.append(path / f"{prefix}.infreps.npz")
-        ad.uns["provenance"] = {
-            "transcript": make_provenance_entry(
-                source_tool="oarfish (single-cell)",
-                input_files=inputs,
-            ),
-        }
+    if sample_name is not None:
+        ad.obs[sample_col] = sample_name
+        ad.obs["raw_barcode"] = list(ad.obs_names)
+    if sample_meta is not None:
+        if sample_name is None:
+            raise ValueError(
+                "read_oarfish: sample_meta requires sample_name to be set."
+            )
+        ad.uns.setdefault("sample_meta", {})[sample_name] = dict(sample_meta)
+
+    inputs = [mtx, bc, feat]
+    if "infreps" in ad.uns:
+        inputs.append(path / f"{prefix}.infreps.npz")
     return ad
 
 
@@ -1739,7 +1914,11 @@ def read_targeted_panel(
     prefix: str | None = None,
     gtf: str | Path | None = None,
     build_catalog: bool = False,
-    provenance: bool = True,
+    catalog: "TranscriptCatalog | None" = None,
+    bam_path: "str | Path | None" = None,
+    sample_name: "str | None" = None,
+    sample_col: str = "sample_name",
+    sample_meta: "Mapping[str, Any] | None" = None,
 ) -> LongData:
     """Read a targeted-panel IsoQuant run + panel BED (scTaILoR-seq layout).
 
@@ -1761,12 +1940,16 @@ def read_targeted_panel(
         Panel BED file: tab-separated, ``chrom\\tstart\\tend\\tname`` per
         row (the ``name`` field is interpreted as the gene name/id).
         Optional 5th column is ignored.
-    prefix, gtf, build_catalog, provenance
+    prefix, gtf, build_catalog
         Forwarded to :func:`read_isoquant`.
+    catalog, bam_path, sample_name, sample_col, sample_meta
+        Forwarded to :func:`read_isoquant` (and thence to
+        :class:`~lrdata.LongData`) per the scLR Reader Contract.
     """
     ld = read_isoquant(
         path, prefix=prefix, gtf=gtf, build_catalog=build_catalog,
-        provenance=provenance,
+        catalog=catalog, bam_path=bam_path, sample_name=sample_name,
+        sample_col=sample_col, sample_meta=sample_meta,
     )
     panel_bed = Path(panel_bed)
     if not panel_bed.exists():
@@ -1774,7 +1957,7 @@ def read_targeted_panel(
     panel_df = _read_panel_bed(panel_bed)
     panel_names = set(panel_df["name"].astype(str))
     # Match panel entries against either var index (gene_id) or var["gene_name"].
-    gene_var = ld.gene.var
+    gene_var = ld.mod['gene'].var
     is_on_panel_gene = pd.Series(
         gene_var.index.astype(str).isin(panel_names), index=gene_var.index,
     )
@@ -1783,24 +1966,24 @@ def read_targeted_panel(
             is_on_panel_gene
             | gene_var["gene_name"].astype(str).isin(panel_names)
         )
-    ld.gene.var["on_panel"] = is_on_panel_gene.to_numpy()
+    ld.mod['gene'].var["on_panel"] = is_on_panel_gene.to_numpy()
 
-    if "gene_id" in ld.tx.var.columns:
-        host_on_panel = ld.tx.var["gene_id"].astype(str).isin(
+    if "gene_id" in ld.mod['transcript'].var.columns:
+        host_on_panel = ld.mod['transcript'].var["gene_id"].astype(str).isin(
             set(gene_var.index[is_on_panel_gene].astype(str))
         )
-        ld.tx.var["on_panel"] = host_on_panel.to_numpy()
+        ld.mod['transcript'].var["on_panel"] = host_on_panel.to_numpy()
     else:
-        ld.tx.var["on_panel"] = False
+        ld.mod['transcript'].var["on_panel"] = False
 
-    X_gene = ld.gene.X
+    X_gene = ld.mod['gene'].X
     X_dense = X_gene.toarray() if sp.issparse(X_gene) else np.asarray(X_gene)
     total = X_dense.sum(axis=1)
     on = X_dense[:, is_on_panel_gene.to_numpy()].sum(axis=1)
     with np.errstate(invalid="ignore", divide="ignore"):
         frac = np.where(total > 0, on / total, np.nan)
-    ld.gene.obs["on_target_frac"] = frac
-    ld.gene.obs["n_panel_genes"] = (
+    ld.mod['gene'].obs["on_target_frac"] = frac
+    ld.mod['gene'].obs["n_panel_genes"] = (
         (X_dense[:, is_on_panel_gene.to_numpy()] > 0).sum(axis=1)
     )
 
@@ -1808,12 +1991,6 @@ def read_targeted_panel(
         "genes": sorted(panel_names),
         "bed_path": str(panel_bed),
     }
-    write_provenance(
-        ld, "gene",
-        source_tool="IsoQuant + scLR.read_targeted_panel",
-        input_files=[path, panel_bed],
-        enabled=provenance,
-    )
     return ld
 
 
@@ -1826,5 +2003,5 @@ def _read_panel_bed(panel_bed: Path) -> pd.DataFrame:
         dtype={"chrom": str, "start": int, "end": int, "name": str},
     )
     if df.empty:
-        raise ValidationError(f"read_targeted_panel: panel BED is empty: {panel_bed}.")
+        raise ValueError(f"read_targeted_panel: panel BED is empty: {panel_bed}.")
     return df

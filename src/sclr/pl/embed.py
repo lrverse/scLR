@@ -10,8 +10,7 @@ from typing import Any
 
 import scanpy as sc
 
-from sclr._constants import GENE
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._palettes import OMICVERSE_28
 
 
@@ -19,7 +18,7 @@ def umap(
     ldata: LongData,
     *,
     color: Any = None,
-    modality: str = GENE,
+    modality: str = "gene",
     **kwargs: Any,
 ) -> Any:
     """Plot a UMAP for one modality. Thin wrapper over :func:`scanpy.pl.umap`.
@@ -40,10 +39,12 @@ def umap(
 
     Raises
     ------
-    ModalityMissingError
+    ValueError
         ``modality`` not in ``ldata.mod``.
     """
-    ldata.require(modality, _caller="pl.umap")
+    if modality not in ldata.mod:
+
+        raise ValueError("pl.umap" + f" requires modality {modality!r}.")
     kwargs.setdefault("frameon", False)
     kwargs.setdefault("legend_loc", "right margin")
     kwargs.setdefault("palette", list(OMICVERSE_28))

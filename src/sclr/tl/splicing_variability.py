@@ -33,8 +33,6 @@ from typing import Literal, Optional, Union
 import numpy as np
 import pandas as pd
 
-from sclr._constants import EVENT, GENE, TRANSCRIPT
-from sclr._exceptions import ValidationError
 from sclr._resolvers import (
     mirror_feature_summary,
     resolve_counts_matrix,
@@ -46,7 +44,7 @@ from sclr._resolvers import (
 from sclr._stats._coverage import gene_passes_coordination_filter
 from sclr._stats._dm import dm_lrt_overdispersion
 from sclr._stats._fdr import bh_fdr
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["splicing_variability"]
@@ -175,7 +173,7 @@ def splicing_variability(
         If True (default), aggregate per-group rows into per-feature
         labels using the 4-class scheme.
     key_added
-        Result key under ``ldata.gene.uns``.
+        Result key under ``ldata.mod["gene"].uns``.
     copy
         Standard scLR semantics.
 
@@ -196,10 +194,10 @@ def splicing_variability(
             f"splicing_variability: method={method!r} not implemented yet."
         )
 
-    tx_ad = resolve_modality(ldata, TRANSCRIPT)
-    gene_ad = resolve_modality(ldata, GENE)
+    tx_ad = resolve_modality(ldata, "transcript")
+    gene_ad = resolve_modality(ldata, "gene")
     if "gene_id" not in tx_ad.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "tl.splicing_variability requires tx.var['gene_id']."
         )
 
@@ -208,11 +206,11 @@ def splicing_variability(
         require_nonnegative_int=True,
     )
     gene_groups = resolve_gene_groups(tx_ad)
-    labels = resolve_obs_groups(ldata, groupby, modality=TRANSCRIPT).astype(str).to_numpy()
+    labels = resolve_obs_groups(ldata, groupby, modality="transcript").astype(str).to_numpy()
 
     groups = sorted(set(labels.tolist()) - {"nan", "<NA>"})
     if len(groups) < 1:
-        raise ValidationError(
+        raise ValueError(
             f"tl.splicing_variability: no non-NaN labels in column {groupby!r}."
         )
 
@@ -302,7 +300,7 @@ def splicing_variability(
 
         mirror_feature_summary(
             ldata,
-            target_modality=GENE,
+            target_modality="gene",
             summary=class_df[[
                 "classification", "rho_mean", "rho_max", "n_sig_groups",
             ]],

@@ -37,8 +37,7 @@ import scipy.sparse as sp
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -76,18 +75,18 @@ def _gather_per_group(
     over cells in group ``i`` for transcript ``j``.
     """
     require_transcript_modality(ldata, "isoform summary")
-    tx_ad = ldata.tx
+    tx_ad = ldata.mod["transcript"]
     catalog_tx = resolve_transcripts_for_gene(ldata, gene, transcripts)
     tx_ids = [t for t in catalog_tx if t in tx_ad.var_names]
     if not tx_ids:
-        raise ValidationError(
+        raise ValueError(
             f"isoform summary: gene {gene!r} has transcripts in the catalog "
             "but none of them are present in the transcript modality (likely "
             "filtered out by pp.filter_transcripts). Loosen the filter or "
             "pass an explicit `transcripts=` list."
         )
     if layer not in tx_ad.layers:
-        raise ValidationError(
+        raise ValueError(
             f"isoform summary: layer {layer!r} not found on transcript "
             f"modality; available: {sorted(tx_ad.layers.keys())}. Run "
             "pp.normalize_proportion(...) first."
@@ -117,16 +116,16 @@ def _gather_long(
 ) -> tuple[list[str], pd.DataFrame]:
     """Per-cell long-form table: columns = ``['transcript', 'group', 'value']``."""
     require_transcript_modality(ldata, "isoform summary")
-    tx_ad = ldata.tx
+    tx_ad = ldata.mod["transcript"]
     catalog_tx = resolve_transcripts_for_gene(ldata, gene, transcripts)
     tx_ids = [t for t in catalog_tx if t in tx_ad.var_names]
     if not tx_ids:
-        raise ValidationError(
+        raise ValueError(
             f"isoform summary: gene {gene!r} has transcripts in the catalog "
             "but none of them are in the transcript modality."
         )
     if layer not in tx_ad.layers:
-        raise ValidationError(
+        raise ValueError(
             f"isoform summary: layer {layer!r} not found on transcript modality."
         )
     L = tx_ad.layers[layer]
@@ -171,7 +170,7 @@ def isoform_heatmap(
     gene
         Gene ID; transcripts are resolved via the catalog.
     groupby
-        ``ldata.gene.obs`` column.
+        ``ldata.mod["gene"].obs`` column.
     layer
         Transcript-modality layer to aggregate. Default ``"proportion"`` —
         run :func:`pp.normalize_proportion` first.
@@ -258,7 +257,7 @@ def isoform_dotplot(
     tx_ids, group_labels, M_mean = _gather_per_group(
         ldata, gene, groupby, layer, transcripts,
     )
-    tx_ad = ldata.tx
+    tx_ad = ldata.mod["transcript"]
     L = tx_ad.layers[layer]
     L_dense = L.toarray() if sp.issparse(L) else np.asarray(L)
     tx_idx = [tx_ad.var_names.get_loc(t) for t in tx_ids]

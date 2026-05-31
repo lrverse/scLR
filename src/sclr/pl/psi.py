@@ -20,9 +20,7 @@ from matplotlib.axes import Axes
 from matplotlib.colors import Colormap, LinearSegmentedColormap
 import scipy.sparse as sp
 
-from sclr._constants import EVENT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._utils import _finalize_ax, get_groupby_values, ordered_categories
 
 
@@ -84,19 +82,19 @@ def _resolve_heatmap_cmap(cmap: Union[str, Colormap], na_color: str) -> Colormap
         try:
             resolved = sns.color_palette(cmap, as_cmap=True)
         except ValueError as exc:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.psi_matrix: unknown colormap {cmap!r}. Use a matplotlib "
                 "colormap name, a seaborn continuous palette name, 'sclr_psi', "
                 "or pass a matplotlib Colormap."
             ) from exc
         if not isinstance(resolved, Colormap):
-            raise ValidationError(
+            raise ValueError(
                 f"pl.psi_matrix: seaborn palette {cmap!r} is not continuous; "
                 "use a continuous colormap for PSI."
             )
         resolved = resolved.copy()
     else:
-        raise ValidationError(
+        raise ValueError(
             f"pl.psi_matrix: cmap must be a str or matplotlib Colormap, got "
             f"{type(cmap).__name__!r}."
         )
@@ -131,7 +129,7 @@ def _event_labels(
         return labels
     if mode == "short":
         return [_shorten_label(v, max_len) for v in labels]
-    raise ValidationError(
+    raise ValueError(
         f"pl.psi_matrix: event_labels={mode!r}; expected 'short', 'full', or 'none'."
     )
 
@@ -204,17 +202,19 @@ def psi_matrix(
 
     Raises
     ------
-    ModalityMissingError
+    ValueError
         Event modality not present.
-    ValidationError
+    ValueError
         ``event_type`` does not match any rows;
         ``group_by`` is not a column of ``gene.obs``.
     """
-    ldata.require(EVENT, _caller="pl.psi_matrix")
-    ev = ldata.event
+    if "event" not in ldata.mod:
+
+        raise ValueError("pl.psi_matrix" + f" requires modality {'event'!r}.")
+    ev = ldata.mod["event"]
 
     if n_top < 1:
-        raise ValidationError(f"pl.psi_matrix: n_top must be >= 1, got {n_top}.")
+        raise ValueError(f"pl.psi_matrix: n_top must be >= 1, got {n_top}.")
 
     # cells × events, NaN-tolerant.
     psi = _as_dense_float(ev.X)
@@ -222,12 +222,12 @@ def psi_matrix(
 
     if event_type is not None:
         if "event_type" not in var.columns:
-            raise ValidationError(
+            raise ValueError(
                 "pl.psi_matrix: event modality lacks var['event_type']."
             )
         keep = (var["event_type"] == event_type).to_numpy()
         if not keep.any():
-            raise ValidationError(
+            raise ValueError(
                 f"pl.psi_matrix: no events of type {event_type!r}."
             )
         psi = psi[:, keep]
@@ -235,12 +235,12 @@ def psi_matrix(
 
     variances = _nanvar_axis0(psi)
     if not np.isfinite(variances).any():
-        raise ValidationError(
+        raise ValueError(
             "pl.psi_matrix: selected events have no finite PSI values to plot."
         )
     n_top = min(n_top, psi.shape[1])
     if n_top < 1:
-        raise ValidationError("pl.psi_matrix: no events to plot.")
+        raise ValueError("pl.psi_matrix: no events to plot.")
     top_idx = np.argsort(variances)[::-1][:n_top]
     psi = psi[:, top_idx]
     var = var.iloc[top_idx]
@@ -251,7 +251,7 @@ def psi_matrix(
         groups = get_groupby_values(ldata, group_by)
         group_values = ordered_categories(groups)
         if not group_values:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.psi_matrix: group_by={group_by!r} has no non-missing groups."
             )
         group_labels = [str(g) for g in group_values]
@@ -270,7 +270,7 @@ def psi_matrix(
         elif orientation in {"groups_by_events", "events_by_groups"}:
             plot_orientation = orientation
         else:
-            raise ValidationError(
+            raise ValueError(
                 "pl.psi_matrix: grouped plots require orientation='auto', "
                 "'groups_by_events', or 'events_by_groups'."
             )
@@ -292,7 +292,7 @@ def psi_matrix(
             yticklabels = True
     else:
         if orientation not in {"auto", "cells_by_events"}:
-            raise ValidationError(
+            raise ValueError(
                 "pl.psi_matrix: per-cell plots require orientation='auto' "
                 "or 'cells_by_events'."
             )

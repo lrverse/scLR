@@ -1,6 +1,6 @@
 """Stacked-proportion plot for isoform switch results.
 
-Consumes ``ldata.gene.uns[key]`` written by :func:`sclr.tl.switch`. For a
+Consumes ``ldata.mod['gene'].uns[key]`` written by :func:`sclr.tl.switch`. For a
 focal gene, draws each transcript's mean proportion across bins of the
 ``along`` covariate (a pseudotime or categorical state), stacked so the
 column totals to ~1 when fed ``layer='proportion'``.
@@ -24,9 +24,7 @@ import scipy.sparse as sp
 from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -87,17 +85,17 @@ def switch_plot(
     Parameters
     ----------
     ldata
-        Container. Reads ``ldata.tx.layers[layer]`` (per-cell proportion
-        matrix) and ``ldata.gene.uns[key]`` (switch results + params).
+        Container. Reads ``ldata.mod['transcript'].layers[layer]`` (per-cell proportion
+        matrix) and ``ldata.mod['gene'].uns[key]`` (switch results + params).
     gene
         Focal gene_id. Resolved against the catalog (preferred) or
-        ``ldata.tx.var['gene_id']``.
+        ``ldata.mod['transcript'].var['gene_id']``.
     along
-        Column in ``ldata.gene.obs``. ``None`` uses
-        ``ldata.gene.uns[key]['params']['along']`` so the caller doesn't
+        Column in ``ldata.mod['gene'].obs``. ``None`` uses
+        ``ldata.mod['gene'].uns[key]['params']['along']`` so the caller doesn't
         repeat themselves.
     key
-        Key under ``ldata.gene.uns`` (default ``"switch"``).
+        Key under ``ldata.mod['gene'].uns`` (default ``"switch"``).
     transcripts
         Subset of transcript IDs to draw. ``None`` (default) draws all
         transcripts of ``gene`` that are present in the modality.
@@ -166,26 +164,28 @@ def switch_plot(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Missing proportion ``layer`` on the transcript modality;
         unknown gene; empty bins; explicit-ordering without
         ``transcripts=``; ``along`` cannot be resolved (neither
         explicitly passed nor present in
-        ``ldata.gene.uns[key]['params']['along']``);
-        ``ldata.gene.uns[key]`` exists but is not a dict-with-results.
+        ``ldata.mod['gene'].uns[key]['params']['along']``);
+        ``ldata.mod['gene'].uns[key]`` exists but is not a dict-with-results.
 
     Notes
     -----
     The plot is still drawn when no :func:`tl.switch` results exist for
-    ``key`` (the key is simply absent from ``ldata.gene.uns``): the
+    ``key`` (the key is simply absent from ``ldata.mod['gene'].uns``): the
     stack is rendered, but no significance star, no dominant trace,
     and the legend has no "★" marker. To require results, check
-    ``key in ldata.gene.uns`` before calling.
+    ``key in ldata.mod['gene'].uns`` before calling.
     """
-    ldata.require(TRANSCRIPT, _caller="pl.switch_plot")
-    tx_ad = ldata.tx
+    if "transcript" not in ldata.mod:
+
+        raise ValueError("pl.switch_plot" + f" requires modality {'transcript'!r}.")
+    tx_ad = ldata.mod['transcript']
     if layer not in tx_ad.layers:
-        raise ValidationError(
+        raise ValueError(
             f"pl.switch_plot: layer {layer!r} not found on transcript "
             f"modality; available: {sorted(tx_ad.layers)}. Run "
             f"pp.normalize_proportion(...) first."
@@ -197,7 +197,7 @@ def switch_plot(
 
     tx_list = _resolve_tx_list(ldata, gene, transcripts)
     if len(tx_list) < 2:
-        raise ValidationError(
+        raise ValueError(
             f"pl.switch_plot: gene {gene!r} has only {len(tx_list)} "
             f"transcript(s) in the modality (need ≥ 2 to show a switch). "
             f"Loosen pp.filter_transcripts or pass `transcripts=` explicitly."
@@ -212,7 +212,7 @@ def switch_plot(
         tx_ad=tx_ad, tx_list=tx_list, layer=layer, bin_idx=bin_idx, n_bins=len(bin_centers),
     )
     if not valid_bins.any():
-        raise ValidationError(
+        raise ValueError(
             "pl.switch_plot: no bins contain cells; check that `along` is "
             "not all NaN and that bin_strategy yields non-empty bins."
         )
@@ -280,28 +280,28 @@ def switch_plot(
 def _fetch_switch_payload(ldata: LongData, key: str) -> tuple[dict, pd.DataFrame]:
     """Return ``(params, results_df)`` or an empty result table if absent.
 
-    When ``key`` is missing from ``ldata.gene.uns`` an empty DataFrame is
+    When ``key`` is missing from ``ldata.mod['gene'].uns`` an empty DataFrame is
     returned so the plot can still draw the stacked proportions (just
     without the dominant-trace, legend ★, or significance annotation).
     This is intentional — see :func:`switch_plot`'s ``Notes`` section.
-    When ``key`` IS present but malformed, a ``ValidationError`` is raised.
+    When ``key`` IS present but malformed, a ``ValueError`` is raised.
     """
-    payload = ldata.gene.uns.get(key)
+    payload = ldata.mod['gene'].uns.get(key)
     if payload is None:
         return {}, pd.DataFrame(
             columns=["dominant_tx_id", "delta_pi_max", "ref_pi", "alt_pi",
                      "statistic", "p_value", "p_adj"]
         )
     if not isinstance(payload, Mapping) or "results" not in payload:
-        raise ValidationError(
-            f"pl.switch_plot: ldata.gene.uns[{key!r}] does not contain a "
+        raise ValueError(
+            f"pl.switch_plot: ldata.mod['gene'].uns[{key!r}] does not contain a "
             f"'results' DataFrame (got {type(payload).__name__})."
         )
     params = dict(payload.get("params") or {})
     results = payload["results"]
     if not isinstance(results, pd.DataFrame):
-        raise ValidationError(
-            f"pl.switch_plot: ldata.gene.uns[{key!r}]['results'] must be a "
+        raise ValueError(
+            f"pl.switch_plot: ldata.mod['gene'].uns[{key!r}]['results'] must be a "
             f"DataFrame, got {type(results).__name__}."
         )
     return params, results
@@ -313,7 +313,7 @@ def _resolve_along(along: Optional[str], params: Mapping) -> str:
         return along
     if "along" in params and params["along"] is not None:
         return str(params["along"])
-    raise ValidationError(
+    raise ValueError(
         "pl.switch_plot: along= is required when switch results are absent "
         "or their params['along'] was not stored. Pass along= explicitly."
     )
@@ -331,7 +331,7 @@ def _resolve_bins(bins: Optional[int]) -> int:
     """
     if bins is not None:
         if bins < 2:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.switch_plot: bins must be ≥ 2 (got {bins})."
             )
         return bins
@@ -345,7 +345,7 @@ def _resolve_tx_list(
 ) -> list[str]:
     """Resolve transcript IDs for ``gene``, filtered to those in the modality."""
     catalog_tx = resolve_transcripts_for_gene(ldata, gene, transcripts)
-    tx_ad = ldata.tx
+    tx_ad = ldata.mod['transcript']
     return [t for t in catalog_tx if t in tx_ad.var_names]
 
 
@@ -425,7 +425,7 @@ def _order_transcripts(
     n = len(tx_list)
     if ordering == "explicit":
         if explicit is None:
-            raise ValidationError(
+            raise ValueError(
                 "pl.switch_plot: ordering='explicit' requires a non-None "
                 "transcripts= list."
             )
@@ -449,7 +449,7 @@ def _order_transcripts(
         else:
             order_arr = base
     else:
-        raise ValidationError(
+        raise ValueError(
             f"pl.switch_plot: unknown ordering {ordering!r}; expected one of "
             f"'switch_endpoint', 'dominant_first', 'mean_proportion', 'explicit'."
         )
@@ -463,7 +463,7 @@ def _resolve_style(style: StyleT, is_cat: bool) -> Literal["area", "bar"]:
         return "bar" if is_cat else "area"
     if style in ("area", "bar"):
         return style  # type: ignore[return-value]
-    raise ValidationError(
+    raise ValueError(
         f"pl.switch_plot: style must be 'auto', 'area', or 'bar'; got {style!r}."
     )
 

@@ -26,8 +26,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._utils import _finalize_ax
 
 
@@ -80,18 +79,19 @@ def gene_body_coverage(
     """
     if coverage_df is None:
         if ldata is None:
-            raise ValidationError(
+            raise ValueError(
                 "pl.gene_body_coverage: pass either ldata (with uns[key]) "
                 "or coverage_df."
             )
         if key not in ldata.uns:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.gene_body_coverage: ldata.uns[{key!r}] not found. "
-                f"Run `pp.coverage_profile(ldata, bam_paths=...)` first."
+                f"Run `pp.coverage_profile(ldata)` first (with BAMs "
+                f"registered via `ldata.add_bam(...)`)."
             )
         coverage_df = ldata.uns[key]
     if not isinstance(coverage_df, pd.DataFrame) or coverage_df.empty:
-        raise ValidationError(
+        raise ValueError(
             "pl.gene_body_coverage: coverage_df is empty — did "
             "pp.coverage_profile yield any transcripts above `min_counts`?"
         )
@@ -99,11 +99,11 @@ def gene_body_coverage(
     required = ("tx_id", "bin", "depth")
     missing = [c for c in required if c not in coverage_df.columns]
     if missing:
-        raise ValidationError(
+        raise ValueError(
             f"pl.gene_body_coverage: coverage_df missing columns {missing}."
         )
     if normalize not in ("per_tx", "raw"):
-        raise ValidationError(
+        raise ValueError(
             f"pl.gene_body_coverage: normalize={normalize!r}; "
             f"expected 'per_tx' or 'raw'."
         )
@@ -127,7 +127,7 @@ def gene_body_coverage(
 
     if detailed:
         if "length_quartile" not in coverage_df.columns:
-            raise ValidationError(
+            raise ValueError(
                 "pl.gene_body_coverage: detailed=True needs the "
                 "'length_quartile' column on coverage_df."
             )

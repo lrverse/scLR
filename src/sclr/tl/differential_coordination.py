@@ -21,8 +21,6 @@ from typing import Literal, Optional, Sequence, Union
 import numpy as np
 import pandas as pd
 
-from sclr._constants import GENE, TRANSCRIPT
-from sclr._exceptions import ValidationError
 from sclr._resolvers import (
     edge_table_to_varp,
     resolve_counts_matrix,
@@ -42,7 +40,7 @@ from sclr._stats._network import (
     summarize_modules,
 )
 from sclr._stats._topology import dominant_fraction_matrix, dominant_tx_per_gene
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["differential_coordination"]
@@ -128,10 +126,10 @@ def differential_coordination(
             f"differential_coordination: method={method!r} not implemented."
         )
 
-    tx_ad = resolve_modality(ldata, TRANSCRIPT)
-    gene_ad = resolve_modality(ldata, GENE)
+    tx_ad = resolve_modality(ldata, "transcript")
+    gene_ad = resolve_modality(ldata, "gene")
     if "gene_id" not in tx_ad.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "tl.differential_coordination requires tx.var['gene_id']."
         )
 
@@ -140,12 +138,12 @@ def differential_coordination(
         require_nonnegative_int=True,
     )
     gene_groups = resolve_gene_groups(tx_ad)
-    labels = resolve_obs_groups(ldata, condition, modality=TRANSCRIPT).astype(str).to_numpy()
+    labels = resolve_obs_groups(ldata, condition, modality="transcript").astype(str).to_numpy()
     cells = tx_ad.obs_names.to_numpy()
     cells_a = list(cells[labels == str(group_a)])
     cells_b = list(cells[labels == str(group_b)])
     if not cells_a or not cells_b:
-        raise ValidationError(
+        raise ValueError(
             f"tl.differential_coordination: condition={condition!r} contains "
             f"no cells in group_a={group_a!r} ({len(cells_a)}) or "
             f"group_b={group_b!r} ({len(cells_b)})."
@@ -153,7 +151,7 @@ def differential_coordination(
 
     sub_clusters = None
     if sub_groupby is not None:
-        sub_clusters = resolve_obs_groups(ldata, sub_groupby, modality=TRANSCRIPT)
+        sub_clusters = resolve_obs_groups(ldata, sub_groupby, modality="transcript")
 
     # ------------------------------------------------------------------
     # Candidate selection (shared across conditions)
@@ -161,7 +159,7 @@ def differential_coordination(
     feature_axis_index = pd.Index(gene_ad.var_names.astype(str))
     if candidate_source == "splicing_variability":
         if candidate_key not in gene_ad.uns:
-            raise ValidationError(
+            raise ValueError(
                 f"differential_coordination: candidate_source='splicing_variability' "
                 f"but {candidate_key!r} not in gene.uns. Run sclr.tl.splicing_variability "
                 "first or pass candidate_source='all'/'list'."
@@ -175,18 +173,18 @@ def differential_coordination(
         cand = list(feature_axis_index)[:max_candidate_features]
     elif candidate_source == "list":
         if candidates is None:
-            raise ValidationError(
+            raise ValueError(
                 "differential_coordination: candidate_source='list' requires candidates=..."
             )
         valid = set(feature_axis_index)
         cand = [str(g) for g in candidates if str(g) in valid][:max_candidate_features]
     else:
-        raise ValidationError(
+        raise ValueError(
             f"differential_coordination: unknown candidate_source={candidate_source!r}."
         )
 
     if len(cand) < 3:
-        raise ValidationError(
+        raise ValueError(
             f"differential_coordination: only {len(cand)} candidate(s) — need ≥3."
         )
 
@@ -195,7 +193,7 @@ def differential_coordination(
     # ------------------------------------------------------------------
     if cached_dominant_layer is not None:
         if cached_dominant_layer not in gene_ad.layers:
-            raise ValidationError(
+            raise ValueError(
                 f"differential_coordination: cached_dominant_layer="
                 f"{cached_dominant_layer!r} not in gene.layers."
             )

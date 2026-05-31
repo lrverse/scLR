@@ -14,14 +14,14 @@ per-cell per-gene total is zero (= gene not detected in that cell).
 The result lands on the **gene** modality (one column per gene, one
 row per cell):
 
-  - ``ldata.gene.layers["isoform_entropy"]``  — cells × genes dense
+  - ``ldata.mod['gene'].layers["isoform_entropy"]``  — cells × genes dense
     ``float32`` matrix (NaN for un-expressed (cell, gene) pairs).
-  - ``ldata.gene.obs["isoform_entropy_mean"]`` — per-cell mean
+  - ``ldata.mod['gene'].obs["isoform_entropy_mean"]`` — per-cell mean
     entropy across genes with ≥ 2 detected isoforms in that cell.
 
 When ``groupby`` is set, a per-cluster comparison + Mann-Whitney U
 test is run on the per-(cell, gene) entropies and the result lands at
-``ldata.gene.uns[key_added]`` as the standard addon §2.7 payload.
+``ldata.mod['gene'].uns[key_added]`` as the standard addon §2.7 payload.
 
 Why long-read shines here
 -------------------------
@@ -43,11 +43,9 @@ import pandas as pd
 import scipy.sparse as sp
 from scipy.stats import mannwhitneyu
 
-from sclr._constants import GENE, TRANSCRIPT
-from sclr._exceptions import ValidationError
 from sclr._resolvers import resolve_group_pairs, write_uns_payload
 from sclr._stats._fdr import bh_fdr
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["isoform_diversity"]
@@ -93,20 +91,20 @@ def isoform_diversity(
         Per-(cell, gene) read total below which the entry is NaN
         (the gene is not detected in that cell).
     groupby
-        Optional column on ``ldata.gene.obs``. When provided, a
+        Optional column on ``ldata.mod['gene'].obs``. When provided, a
         per-pair Mann-Whitney U test on the per-(cell, gene) entropy
         distribution between groups is run, and the result is
-        written at ``ldata.gene.uns[key_added]`` (addon §2.7).
+        written at ``ldata.mod['gene'].uns[key_added]`` (addon §2.7).
     reference, contrasts
         Forwarded to :func:`sclr._resolvers.resolve_group_pairs`.
     layer_added
         Output layer name on the gene modality.
     obs_col_added
-        Per-cell summary column on ``ldata.gene.obs`` — the cell's
+        Per-cell summary column on ``ldata.mod['gene'].obs`` — the cell's
         mean entropy across genes with ≥ ``min_tx_per_gene``
         detected isoforms.
     key_added
-        ``ldata.gene.uns`` key when ``groupby`` is set.
+        ``ldata.mod['gene'].uns`` key when ``groupby`` is set.
     write_results_uns
         When ``groupby`` is set: whether to write the differential
         payload (set False to skip the uns write but keep the layer
@@ -122,40 +120,43 @@ def isoform_diversity(
 
     Raises
     ------
-    ValidationError
+    ValueError
         ``base`` ≤ 0 / equal to 1; thresholds non-positive;
         ``min_tx_per_gene`` < 2; missing ``var['gene_id']``;
-        ``groupby`` not in ``ldata.gene.obs``.
+        ``groupby`` not in ``ldata.mod['gene'].obs``.
     """
     if copy:
         ldata = ldata.copy()
     if base <= 0.0 or base == 1.0:
-        raise ValidationError(
+        raise ValueError(
             f"isoform_diversity: base={base!r}; must be > 0 and != 1."
         )
     if min_tx_per_gene < 2:
-        raise ValidationError(
+        raise ValueError(
             f"isoform_diversity: min_tx_per_gene={min_tx_per_gene}; "
             "must be ≥ 2 (entropy is identically 0 for a 1-iso gene)."
         )
     if min_total_per_cell_gene < 1:
-        raise ValidationError(
+        raise ValueError(
             f"isoform_diversity: min_total_per_cell_gene="
             f"{min_total_per_cell_gene}; must be ≥ 1."
         )
 
-    ldata.require(TRANSCRIPT, _caller="tl.isoform_diversity")
-    tx = ldata.tx
-    gene = ldata.gene
+    if "transcript" not in ldata.mod:
+
+
+        raise ValueError("tl.isoform_diversity" + f" requires modality {'transcript'!r}.")
+    tx = ldata.mod['transcript']
+    gene = ldata.mod['gene']
     if "gene_id" not in tx.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "isoform_diversity: mod['transcript'].var has no 'gene_id' "
             "column — required to group transcripts into genes."
         )
     if groupby is not None and groupby not in gene.obs.columns:
-        raise ValidationError(
+        raise ValueError(
             f"isoform_diversity: groupby={groupby!r} not in "
-            "ldata.gene.obs.columns."
+            "ldata.mod['gene'].obs.columns."
         )
 
     # -----------------------------------------------------------------
@@ -165,7 +166,7 @@ def isoform_diversity(
         X = tx.X
     else:
         if layer not in tx.layers:
-            raise ValidationError(
+            raise ValueError(
                 f"isoform_diversity: layer {layer!r} not in "
                 f"mod['transcript'].layers (have: {list(tx.layers)!r})."
             )
@@ -188,7 +189,7 @@ def isoform_diversity(
         if len(v) >= min_tx_per_gene
     }
 
-    # Output entropy matrix on the GENE modality: rows = cells (matches
+    # Output entropy matrix on the "gene" modality: rows = cells (matches
     # gene.obs), cols = genes in gene.var (NaN for genes without an
     # entropy estimate — including single-iso genes).
     n_cells, _ = gene.shape
@@ -243,7 +244,7 @@ def isoform_diversity(
     groups = gene.obs[groupby].astype(str).to_numpy()
     group_labels = sorted(pd.unique(groups).tolist())
     if len(group_labels) < 2:
-        raise ValidationError(
+        raise ValueError(
             f"isoform_diversity: need ≥ 2 groups in obs[{groupby!r}]; "
             f"got {group_labels!r}."
         )

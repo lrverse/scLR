@@ -13,7 +13,6 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr import LongData, TranscriptCatalog
-from sclr._exceptions import ValidationError
 from sclr.pl.tracks import tracks
 
 
@@ -213,13 +212,13 @@ class TestSideBar:
 class TestValidation:
 
     def test_side_bar_without_groupby_raises(self, ld_4cells):
-        with pytest.raises(ValidationError, match="side_bar_groupby"):
+        with pytest.raises(ValueError, match="side_bar_groupby"):
             tracks(ld_4cells, "G", side_bar="proportion", show=False)
 
     def test_side_bar_with_ax_raises(self, ld_4cells):
         fig, ax = plt.subplots()
         try:
-            with pytest.raises(ValidationError, match="ax="):
+            with pytest.raises(ValueError, match="ax="):
                 tracks(
                     ld_4cells, "G",
                     side_bar="proportion", side_bar_groupby="cluster",
@@ -229,7 +228,7 @@ class TestValidation:
             plt.close(fig)
 
     def test_unknown_side_bar_value_raises(self, ld_4cells):
-        with pytest.raises(ValidationError, match="side_bar="):
+        with pytest.raises(ValueError, match="side_bar="):
             tracks(
                 ld_4cells, "G",
                 side_bar="bogus", side_bar_groupby="cluster",
@@ -238,7 +237,7 @@ class TestValidation:
 
     def test_side_bar_unknown_groupby_raises(self, ld_4cells):
         # celltype_isoform_matrix will raise from inside.
-        with pytest.raises((ValidationError, KeyError)):
+        with pytest.raises((ValueError, KeyError)):
             tracks(
                 ld_4cells, "G",
                 side_bar="proportion", side_bar_groupby="not_a_column",
@@ -246,7 +245,7 @@ class TestValidation:
             )
 
     def test_show_n_reads_unknown_layer_raises(self, ld_4cells):
-        with pytest.raises(ValidationError, match="layer"):
+        with pytest.raises(ValueError, match="layer"):
             tracks(
                 ld_4cells, "G",
                 show_n_reads=True, n_reads_layer="bogus_layer",

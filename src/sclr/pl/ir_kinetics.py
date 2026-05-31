@@ -55,9 +55,7 @@ import pandas as pd
 import scipy.sparse as sp
 from matplotlib.axes import Axes
 
-from sclr._constants import EVENT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -138,14 +136,14 @@ def ir_kinetics(
     ldata
         Container; requires ``mod['event']`` and a prior
         :func:`sclr.tl.intron_retention` call whose results land at
-        ``ldata.event.uns[key]['results']``.
+        ``ldata.mod['event'].uns[key]['results']``.
     key
-        Key under ``ldata.event.uns`` (default ``"intron_retention"``).
+        Key under ``ldata.mod['event'].uns`` (default ``"intron_retention"``).
     mode
         ``"kinetics"`` (default) / ``"paired"`` / ``"distribution"`` —
         see the module docstring.
     groupby
-        ``ldata.gene.obs`` column. Required for ``mode="distribution"``.
+        ``ldata.mod['gene'].obs`` column. Required for ``mode="distribution"``.
         For ``mode="kinetics"`` it is optional; when ``None`` the panel
         uses the across-all-cells mean ``ψ_RI`` and colour-codes by the
         5-bucket significance of the *first* available pair in the
@@ -220,26 +218,29 @@ def ir_kinetics(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Required modality / layers / result-table missing; ``mode``
         unknown; threshold ordering wrong; ``groupby`` required but
         absent; pair ambiguous / unknown.
     """
     if not (0.0 < co_threshold < post_threshold < 1.0):
-        raise ValidationError(
+        raise ValueError(
             f"pl.ir_kinetics: thresholds must satisfy "
             "0 < co_threshold < post_threshold < 1; "
             f"got co={co_threshold!r}, post={post_threshold!r}."
         )
     if mode not in ("kinetics", "paired", "distribution"):
-        raise ValidationError(
+        raise ValueError(
             f"pl.ir_kinetics: mode={mode!r}; expected 'kinetics', "
             "'paired', or 'distribution'."
         )
     validate_category_order(category_order, caller="pl.ir_kinetics")
 
-    ldata.require(EVENT, _caller="pl.ir_kinetics")
-    ev = ldata.event
+    if "event" not in ldata.mod:
+
+
+        raise ValueError("pl.ir_kinetics" + f" requires modality {'event'!r}.")
+    ev = ldata.mod['event']
     results = _fetch_results(ev, key)
     incl_total, excl_total, mean_psi_all, per_group = _compute_event_summaries(
         ldata=ldata, ev=ev,
@@ -249,7 +250,7 @@ def ir_kinetics(
     )
     keep = (incl_total + excl_total) >= min_coverage
     if not keep.any():
-        raise ValidationError(
+        raise ValueError(
             f"pl.ir_kinetics: no RI events pass min_coverage={min_coverage} "
             "(the inclusion + exclusion total across cells). Re-run "
             "tl.intron_retention or relax the threshold."
@@ -280,7 +281,7 @@ def ir_kinetics(
     # Subset our coverage / psi vectors to those event ids in the same order.
     common_ids = pair_ids[np.isin(pair_ids, event_ids[keep])]
     if common_ids.size == 0:
-        raise ValidationError(
+        raise ValueError(
             "pl.ir_kinetics: no events overlap between tl.intron_retention "
             f"results pair {pair!r} and the coverage-filtered event set."
         )
@@ -320,13 +321,13 @@ def ir_kinetics(
         )
     # mode == "paired"
     if per_group is None:
-        raise ValidationError(
+        raise ValueError(
             "pl.ir_kinetics: mode='paired' requires groupby= so per-group "
             "mean ψ_RI vectors can be computed."
         )
     ga, gb = pair
     if ga not in per_group or gb not in per_group:
-        raise ValidationError(
+        raise ValueError(
             f"pl.ir_kinetics: pair ({ga!r}, {gb!r}) is in the result table "
             f"but at least one group is missing from obs[{groupby!r}] = "
             f"{sorted(per_group)!r}. Use the same groupby you passed to "
@@ -367,29 +368,29 @@ def ir_kinetics(
 def _fetch_results(ev, key: str) -> pd.DataFrame:
     """Fetch and validate ``ev.uns[key]['results']`` from the event modality."""
     if key not in ev.uns:
-        raise ValidationError(
-            f"pl.ir_kinetics: ldata.event.uns has no key {key!r}; "
+        raise ValueError(
+            f"pl.ir_kinetics: ldata.mod['event'].uns has no key {key!r}; "
             f"available: {sorted(ev.uns)}. Run sclr.tl.intron_retention(...) "
             "first."
         )
     payload = ev.uns[key]
     if not isinstance(payload, Mapping) or "results" not in payload:
-        raise ValidationError(
-            f"pl.ir_kinetics: ldata.event.uns[{key!r}] does not contain a "
+        raise ValueError(
+            f"pl.ir_kinetics: ldata.mod['event'].uns[{key!r}] does not contain a "
             f"'results' DataFrame (got {type(payload).__name__})."
         )
     df = payload["results"]
     if not isinstance(df, pd.DataFrame):
-        raise ValidationError(
-            f"pl.ir_kinetics: ldata.event.uns[{key!r}]['results'] must be a "
+        raise ValueError(
+            f"pl.ir_kinetics: ldata.mod['event'].uns[{key!r}]['results'] must be a "
             f"DataFrame, got {type(df).__name__}."
         )
     if df.empty:
-        raise ValidationError(
-            f"pl.ir_kinetics: ldata.event.uns[{key!r}]['results'] is empty."
+        raise ValueError(
+            f"pl.ir_kinetics: ldata.mod['event'].uns[{key!r}]['results'] is empty."
         )
     if "event_id" not in df.index.names:
-        raise ValidationError(
+        raise ValueError(
             "pl.ir_kinetics: result index must carry an 'event_id' level."
         )
     return df
@@ -411,14 +412,14 @@ def _compute_event_summaries(
     """
     inc_name, exc_name = coverage_layer_pair
     if inc_name not in ev.layers or exc_name not in ev.layers:
-        raise ValidationError(
+        raise ValueError(
             f"pl.ir_kinetics: mod['event'] is missing layer(s) "
             f"{coverage_layer_pair!r}; available: {sorted(ev.layers)}."
         )
     event_ids = list(results_index.get_level_values("event_id").unique())
     missing = [e for e in event_ids if e not in ev.var_names]
     if missing:
-        raise ValidationError(
+        raise ValueError(
             f"pl.ir_kinetics: {len(missing)} event(s) from the result table "
             "are not in mod['event'].var_names — the modality has been "
             f"reindexed. First few: {missing[:3]!r}."
@@ -463,7 +464,7 @@ def _select_pair(
 ) -> tuple[tuple[str, str], pd.DataFrame]:
     """Return ``(pair, sub_table)`` for the requested ``(group_a, group_b)``."""
     if not all(lvl in df.index.names for lvl in ("group_a", "group_b")):
-        raise ValidationError(
+        raise ValueError(
             "pl.ir_kinetics: results index must have ('group_a', 'group_b') "
             f"levels; got {df.index.names}."
         )
@@ -476,19 +477,19 @@ def _select_pair(
         if len(available) == 1:
             pair = available[0]
         else:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.ir_kinetics: multiple group pairs ({len(available)}); "
                 "pass group_a= and group_b= to disambiguate. "
                 f"Available pairs: {available[:6]}..."
             )
     elif group_a is None or group_b is None:
-        raise ValidationError(
+        raise ValueError(
             "pl.ir_kinetics: pass BOTH group_a and group_b, or neither."
         )
     else:
         pair = (group_a, group_b)
         if pair not in available:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.ir_kinetics: pair {pair!r} not in results. Available: "
                 f"{available[:6]}..."
             )
@@ -719,14 +720,14 @@ def _draw_distribution(
 ) -> Axes:
     """Render the ``mode='distribution'`` panel: per-group ECDF of mean ψ_RI."""
     if groupby is None or per_group is None:
-        raise ValidationError(
+        raise ValueError(
             "pl.ir_kinetics(mode='distribution'): requires groupby= so "
             "per-group ψ_RI distributions can be computed."
         )
     groups = get_obs_column(ldata, groupby, kwarg_name="groupby")
     group_labels = [str(g) for g in ordered_categories(groups) if str(g) in per_group]
     if not group_labels:
-        raise ValidationError(
+        raise ValueError(
             "pl.ir_kinetics(mode='distribution'): no groups overlap between "
             f"obs[{groupby!r}] and the computed per-group ψ_RI dict."
         )
@@ -790,7 +791,7 @@ def _resolve_event_labels(
     if label_col is None:
         return [str(e) for e in event_ids]
     if label_col not in ev.var.columns:
-        raise ValidationError(
+        raise ValueError(
             f"pl.ir_kinetics: label_col={label_col!r} not in mod['event'].var; "
             f"available: {list(ev.var.columns)[:8]}..."
         )

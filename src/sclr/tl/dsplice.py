@@ -25,9 +25,7 @@ from scipy.optimize import minimize
 from scipy.special import gammaln
 from scipy.stats import chi2, mannwhitneyu, ttest_ind
 
-from sclr._constants import EVENT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.tl._utils import apply_bh_per_pair, resolve_group_pairs
 
 DSPLICEMethod = Literal["t_test", "wilcoxon", "beta_binomial"]
@@ -50,7 +48,7 @@ def dsplice(
     Parameters
     ----------
     groupby
-        Column in ``ldata.gene.obs``.
+        Column in ``ldata.mod["gene"].obs``.
     method
         One of ``"t_test"``, ``"wilcoxon"``, ``"beta_binomial"``.
     reference
@@ -65,23 +63,26 @@ def dsplice(
     event_types
         Optional subset; default: all events present.
     key_added
-        ``ldata.event.uns[key_added]``.
+        ``ldata.mod["event"].uns[key_added]``.
 
     Raises
     ------
-    ModalityMissingError
+    ValueError
         Event modality not present.
-    ValidationError
+    ValueError
         Method unknown, or no event passes coverage filters.
     """
     if copy:
         ldata = ldata.copy()
 
-    ldata.require(EVENT, _caller="tl.dsplice")
-    ev = ldata.event
+    if "event" not in ldata.mod:
 
-    if groupby not in ldata.gene.obs.columns:
-        raise ValidationError(
+
+        raise ValueError("tl.dsplice" + f" requires modality {'event'!r}.")
+    ev = ldata.mod["event"]
+
+    if groupby not in ldata.mod["gene"].obs.columns:
+        raise ValueError(
             f"tl.dsplice: groupby={groupby!r} not in gene.obs.columns."
         )
 
@@ -105,10 +106,10 @@ def dsplice(
             incl = incl.toarray()
             excl = excl.toarray()
 
-    groups = ldata.gene.obs[groupby].astype(str).to_numpy()
+    groups = ldata.mod["gene"].obs[groupby].astype(str).to_numpy()
     group_labels = sorted(pd.unique(groups).tolist())
     if len(group_labels) < 2:
-        raise ValidationError("tl.dsplice: need ≥2 groups.")
+        raise ValueError("tl.dsplice: need ≥2 groups.")
     pairs = resolve_group_pairs(group_labels, reference)
 
     dispatch = {
@@ -117,7 +118,7 @@ def dsplice(
         "beta_binomial": _dsplice_bb,
     }
     if method not in dispatch:
-        raise ValidationError(
+        raise ValueError(
             f"tl.dsplice: method={method!r}; expected one of {list(dispatch)}."
         )
     fn = dispatch[method]

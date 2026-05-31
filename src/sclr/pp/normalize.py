@@ -31,9 +31,7 @@ import scipy.sparse as sp
 from anndata import AnnData
 from mudata import MuData
 
-from sclr._constants import GENE, TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 # ---------------------------------------------------------------------------
@@ -44,7 +42,7 @@ from sclr.core.longdata import LongData
 def normalize_total(
     data: Union[AnnData, LongData],
     *,
-    modality: str = GENE,
+    modality: str = "gene",
     target_sum: Optional[float] = 1e4,
     layer: Optional[str] = None,
     key_added: Optional[str] = None,
@@ -82,7 +80,7 @@ def normalize_total(
 
     Raises
     ------
-    ValidationError
+    ValueError
         ``copy=True`` paired with ``inplace=False``;
         ``inplace=False`` with LongData input;
         ``target_sum=None`` and every cell has zero counts;
@@ -92,7 +90,7 @@ def normalize_total(
         something else entirely.
     """
     if copy and not inplace:
-        raise ValidationError(
+        raise ValueError(
             "normalize_total: `copy=True` is not compatible with `inplace=False`."
         )
 
@@ -109,15 +107,17 @@ def normalize_total(
 
     if isinstance(data, LongData):
         if not inplace:
-            raise ValidationError(
+            raise ValueError(
                 "normalize_total: `inplace=False` is not supported for "
                 "LongData input. Use `copy=True` to get a new LongData, or "
-                "pass the AnnData directly (`ldata.gene`) for scanpy-style "
+                "pass the AnnData directly (`ldata.mod['gene']`) for scanpy-style "
                 "`inplace=False` semantics."
             )
         if copy:
             data = data.copy()
-        data.require(modality, _caller="pp.normalize_total")
+        if modality not in data.mod:
+
+            raise ValueError("pp.normalize_total" + f" requires modality {modality!r}.")
         _normalize_total_inplace(
             data.mod[modality], target_sum=target_sum, layer=layer,
             key_added=key_added, inplace=True,
@@ -143,7 +143,7 @@ def normalize_total(
 def log1p(
     data: Union[AnnData, LongData],
     *,
-    modality: str = GENE,
+    modality: str = "gene",
     layer: Optional[str] = None,
     base: Optional[float] = None,
     copy: bool = False,
@@ -171,7 +171,9 @@ def log1p(
     if isinstance(data, LongData):
         if copy:
             data = data.copy()
-        data.require(modality, _caller="pp.log1p")
+        if modality not in data.mod:
+
+            raise ValueError("pp.log1p" + f" requires modality {modality!r}.")
         _log1p_inplace(data.mod[modality], layer=layer, base=base)
         return data if copy else None
 
@@ -224,13 +226,13 @@ def normalize_clr(
 
     Raises
     ------
-    ValidationError
+    ValueError
         ``pseudocount`` leaves non-positive values in the input;
         ``modality`` missing for LongData input;
         ``copy=True`` with ``inplace=False``.
     """
     if copy and not inplace:
-        raise ValidationError(
+        raise ValueError(
             "normalize_clr: `copy=True` is not compatible with `inplace=False`."
         )
 
@@ -247,16 +249,18 @@ def normalize_clr(
 
     if isinstance(data, LongData):
         if modality is None:
-            raise ValidationError(
+            raise ValueError(
                 "normalize_clr: `modality` is required for LongData input."
             )
         if not inplace:
-            raise ValidationError(
+            raise ValueError(
                 "normalize_clr: `inplace=False` is not supported for LongData."
             )
         if copy:
             data = data.copy()
-        data.require(modality, _caller="pp.normalize_clr")
+        if modality not in data.mod:
+
+            raise ValueError("pp.normalize_clr" + f" requires modality {modality!r}.")
         _clr_inplace(
             data.mod[modality], layer=layer, axis=axis,
             pseudocount=pseudocount, inplace=True,
@@ -280,7 +284,7 @@ def normalize_clr(
 def normalize_proportion(
     data: Union[AnnData, LongData],
     *,
-    modality: str = TRANSCRIPT,
+    modality: str = "transcript",
     from_layer: Optional[str] = None,
     to_layer: str = "proportion",
     pseudocount: float = 0.0,
@@ -320,9 +324,9 @@ def normalize_proportion(
 
     Raises
     ------
-    ValidationError
+    ValueError
         No gene_id mapping available; ``from_layer`` missing.
-    ModalityMissingError
+    ValueError
         ``modality`` not present (LongData input).
     """
     if isinstance(data, AnnData):
@@ -338,7 +342,9 @@ def normalize_proportion(
     if isinstance(data, LongData):
         if copy:
             data = data.copy()
-        data.require(modality, _caller="pp.normalize_proportion")
+        if modality not in data.mod:
+
+            raise ValueError("pp.normalize_proportion" + f" requires modality {modality!r}.")
         from sclr.pp.aggregate import _resolve_tx_gene_mapping
         tx_gene_map = _resolve_tx_gene_mapping(data)
         _proportion_inplace(
@@ -377,7 +383,7 @@ def _normalize_total_inplace(
     if target_sum is None:
         nonzero = cell_totals[cell_totals > 0]
         if nonzero.size == 0:
-            raise ValidationError(
+            raise ValueError(
                 "normalize_total: every cell has zero total counts; "
                 "cannot infer target_sum from median."
             )
@@ -433,13 +439,13 @@ def _clr_inplace(
     inplace: bool,
 ):
     if axis not in (0, 1):
-        raise ValidationError(f"normalize_clr: axis must be 0 or 1, got {axis!r}.")
+        raise ValueError(f"normalize_clr: axis must be 0 or 1, got {axis!r}.")
 
     x = _read_xy(adata, layer=layer, caller="normalize_clr")
     arr = (x.toarray() if sp.issparse(x) else np.asarray(x)).astype(np.float64)
     arr = arr + pseudocount
     if (arr <= 0).any():
-        raise ValidationError(
+        raise ValueError(
             "normalize_clr: non-positive values after adding pseudocount; "
             "increase `pseudocount` or check for negative input."
         )
@@ -495,7 +501,7 @@ def _read_xy(adata: AnnData, *, layer: Optional[str], caller: str):
     if layer is None:
         return adata.X
     if layer not in adata.layers:
-        raise ValidationError(
+        raise ValueError(
             f"pp.{caller}: layer {layer!r} not found; available: "
             f"{sorted(adata.layers.keys())}."
         )
@@ -517,7 +523,7 @@ def _sum_axis1(x) -> np.ndarray:
 
 def _gene_mapping_for_anndata(adata: AnnData, *, caller: str) -> pd.Series:
     if "gene_id" not in adata.var.columns:
-        raise ValidationError(
+        raise ValueError(
             f"pp.{caller}: AnnData input requires var['gene_id']. For LongData "
             f"input, the catalog can be used as a fallback."
         )

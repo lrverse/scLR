@@ -16,9 +16,7 @@ import numpy as np
 import pandas as pd
 from anndata import AnnData
 
-from sclr._constants import GENE, JUNCTION, TRANSCRIPT
-from sclr._exceptions import ModalityMissingError, ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pp._utils import n_nonzero_per_col, n_nonzero_per_row, sum_per_col, sum_per_row
 
 
@@ -40,7 +38,7 @@ def filter_cells(
 
     Each threshold defaults to ``None`` (inactive). A cell survives iff it
     passes every active threshold. All thresholds are evaluated against
-    ``ldata.gene``; surviving cells are propagated to all other modalities
+    ``ldata.mod["gene"]``; surviving cells are propagated to all other modalities
     by ``obs_names`` indexing.
 
     .. note::
@@ -65,7 +63,7 @@ def filter_cells(
     min_full_length_ratio
         Minimum value of ``gene.obs['full_length_ratio']``. **Requires**
         :func:`compute_qc` (or upstream input) to have populated that
-        column; raises :class:`ValidationError` if absent.
+        column; raises :class:`ValueError` if absent.
     max_pct_mito
         Maximum allowed value of ``gene.obs['pct_mito']``. **Requires**
         :func:`compute_qc` to have populated ``pct_mito``.
@@ -81,7 +79,7 @@ def filter_cells(
 
     Raises
     ------
-    ValidationError
+    ValueError
         A computed-QC threshold is requested but the corresponding column
         is missing on ``gene.obs``, or all cells are removed by the
         combined thresholds.
@@ -89,7 +87,7 @@ def filter_cells(
     if copy:
         ldata = ldata.copy()
 
-    gene = ldata.gene
+    gene = ldata.mod["gene"]
     keep = np.ones(gene.n_obs, dtype=bool)
 
     if min_genes is not None:
@@ -114,7 +112,7 @@ def filter_cells(
     if n_keep == gene.n_obs:
         return ldata if copy else None
     if n_keep == 0:
-        raise ValidationError(
+        raise ValueError(
             f"filter_cells removed all {gene.n_obs} cells; loosen the "
             f"thresholds. Active: "
             f"min_genes={min_genes!r}, min_counts={min_counts!r}, "
@@ -177,15 +175,17 @@ def filter_transcripts(
 
     Raises
     ------
-    ModalityMissingError
+    ValueError
         ``transcript`` modality not present.
-    ValidationError
+    ValueError
         ``drop_sqanti`` requested but ``sqanti_col`` absent.
     """
-    ldata.require(TRANSCRIPT, _caller="pp.filter_transcripts")
+    if "transcript" not in ldata.mod:
+
+        raise ValueError("pp.filter_transcripts" + f" requires modality {'transcript'!r}.")
     return _filter_features(
         ldata,
-        modality=TRANSCRIPT,
+        modality="transcript",
         min_cells=min_cells,
         min_counts=min_counts,
         min_prevalence=min_prevalence,
@@ -222,8 +222,8 @@ def filter_genes(
         threshold. When True, any gene that has at least one transcript
         with an IR-suggestive biotype (in ``ir_biotype_keywords``) is
         whitelisted — kept regardless of the min_cells / min_counts
-        thresholds. Requires ``ldata.tx.var["biotype"]`` and
-        ``ldata.tx.var["gene_id"]``.
+        thresholds. Requires ``ldata.mod["transcript"].var["biotype"]`` and
+        ``ldata.mod["transcript"].var["gene_id"]``.
     ir_biotype_keywords
         Substrings (case-insensitive) that identify IR biotypes in
         ``tx.var["biotype"]``. Default covers GENCODE's
@@ -233,33 +233,33 @@ def filter_genes(
 
     Raises
     ------
-    ModalityMissingError
+    ValueError
         ``gene`` modality not present (impossible under the LongData
         contract — but kept for symmetry).
     """
     if copy:
         ldata = ldata.copy()
-    ad = ldata.gene
+    ad = ldata.mod["gene"]
     keep_var = np.ones(ad.n_vars, dtype=bool)
     keep_var &= n_nonzero_per_col(ad.X) >= min_cells
     keep_var &= sum_per_col(ad.X) >= min_counts
     if min_prevalence is not None:
         if not 0.0 <= min_prevalence <= 1.0:
-            raise ValidationError(
+            raise ValueError(
                 f"filter_genes: min_prevalence must be in [0, 1], got "
                 f"{min_prevalence!r}."
             )
         prevalence = n_nonzero_per_col(ad.X).astype(float) / max(ad.n_obs, 1)
         keep_var &= prevalence >= min_prevalence
     if whitelist_ir:
-        if TRANSCRIPT not in ldata.mod:
-            raise ValidationError(
+        if "transcript" not in ldata.mod:
+            raise ValueError(
                 "filter_genes(whitelist_ir=True) needs the transcript "
                 "modality (to look up biotypes of host gene's transcripts)."
             )
-        tx_var = ldata.tx.var
+        tx_var = ldata.mod["transcript"].var
         if "biotype" not in tx_var.columns or "gene_id" not in tx_var.columns:
-            raise ValidationError(
+            raise ValueError(
                 "filter_genes(whitelist_ir=True) needs both "
                 "tx.var['biotype'] and tx.var['gene_id']."
             )
@@ -303,26 +303,28 @@ def filter_junctions(
 
     Raises
     ------
-    ModalityMissingError
+    ValueError
         ``junction`` modality not present.
     """
-    ldata.require(JUNCTION, _caller="pp.filter_junctions")
+    if "junction" not in ldata.mod:
+
+        raise ValueError("pp.filter_junctions" + f" requires modality {'junction'!r}.")
     if copy:
         ldata = ldata.copy()
-    jc = ldata.jc
+    jc = ldata.mod["junction"]
     keep_var = np.ones(jc.n_vars, dtype=bool)
     keep_var &= n_nonzero_per_col(jc.X) >= min_cells
     keep_var &= sum_per_col(jc.X) >= min_counts
     if canonical_only:
         if "canonical" not in jc.var.columns:
-            raise ValidationError(
+            raise ValueError(
                 "filter_junctions(canonical_only=True) requires the "
                 "'canonical' column on the junction modality's var."
             )
         keep_var &= jc.var["canonical"].astype(bool).to_numpy()
     if drop_novel:
         if "novel" not in jc.var.columns:
-            raise ValidationError(
+            raise ValueError(
                 "filter_junctions(drop_novel=True) requires the 'novel' "
                 "column on the junction modality's var."
             )
@@ -358,21 +360,21 @@ def _filter_features(
     keep_var &= sum_per_col(ad.X) >= min_counts
     if min_prevalence is not None:
         if not 0.0 <= min_prevalence <= 1.0:
-            raise ValidationError(
+            raise ValueError(
                 f"{caller}: min_prevalence must be in [0, 1], got {min_prevalence!r}."
             )
         prevalence = n_nonzero_per_col(ad.X).astype(float) / max(ad.n_obs, 1)
         keep_var &= prevalence >= min_prevalence
     if drop_novel:
         if novel_col not in ad.var.columns:
-            raise ValidationError(
+            raise ValueError(
                 f"{caller}(drop_novel=True) requires the {novel_col!r} "
                 f"column on {modality!r}.var."
             )
         keep_var &= ~ad.var[novel_col].astype(bool).to_numpy()
     if drop_sqanti:
         if sqanti_col not in ad.var.columns:
-            raise ValidationError(
+            raise ValueError(
                 f"{caller}(drop_sqanti=...) requires the {sqanti_col!r} "
                 f"column on {modality!r}.var. Run "
                 f"catalog.classify_sqanti(reference_catalog) first."
@@ -403,7 +405,7 @@ def _apply_var_mask(ad: AnnData, mask: np.ndarray) -> None:
 
 def _require_obs_col(ad: AnnData, col: str, fn_name: str, threshold_kw: str) -> None:
     if col not in ad.obs.columns:
-        raise ValidationError(
+        raise ValueError(
             f"{fn_name}({threshold_kw}=...) requires gene.obs[{col!r}] — "
             f"run pp.compute_qc first."
         )

@@ -1,8 +1,8 @@
 """Spatial scatter overlay for :class:`LongData`.
 
 Auto-routes ``value`` to the right modality (gene / transcript /
-junction / event) or to a ``ldata.gene.obs`` column, then draws a 2-D
-scatter at ``ldata.gene.obsm[spatial_key]``. When an external
+junction / event) or to a ``ldata.mod['gene'].obs`` column, then draws a 2-D
+scatter at ``ldata.mod['gene'].obsm[spatial_key]``. When an external
 :class:`spatialdata.SpatialData` is supplied via ``sdata=``, the call
 is delegated to :func:`squidpy.pl.spatial_scatter` so tissue images,
 shapes, and the rich squidpy plotting surface come along. If squidpy
@@ -27,9 +27,7 @@ import scipy.sparse as sp
 from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 
-from sclr._constants import GENE
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._palettes import CmapSpec, PaletteSpec, resolve_cmap, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -83,18 +81,18 @@ def spatial(
     Parameters
     ----------
     ldata
-        Container. ``ldata.gene.obsm[spatial_key]`` must exist as a
+        Container. ``ldata.mod['gene'].obsm[spatial_key]`` must exist as a
         ``(n_cells, 2)`` array.
     value
         Anything that resolves to a single column of numbers or
         categories: a feature ID (gene / transcript / junction / event)
-        or a ``ldata.gene.obs`` column name. Disambiguate with
+        or a ``ldata.mod['gene'].obs`` column name. Disambiguate with
         ``modality=`` when collisions are possible.
     modality
         Explicit modality lookup. ``None`` (default) auto-routes via
         :func:`sclr.pl._utils.dispatch_value_to_modality`.
     spatial_key
-        Key under ``ldata.gene.obsm`` holding the ``(n_cells, 2)``
+        Key under ``ldata.mod['gene'].obsm`` holding the ``(n_cells, 2)``
         coordinate matrix.
     sdata
         Optional :class:`spatialdata.SpatialData` instance for tissue
@@ -226,17 +224,17 @@ def spatial(
 
 
 def _get_spatial_coords(ldata: LongData, spatial_key: str) -> np.ndarray:
-    gene = ldata.mod[GENE]
+    gene = ldata.mod["gene"]
     if spatial_key not in gene.obsm:
-        raise ValidationError(
-            f"pl.spatial: ldata.gene.obsm has no key {spatial_key!r}; "
+        raise ValueError(
+            f"pl.spatial: ldata.mod['gene'].obsm has no key {spatial_key!r}; "
             f"available: {list(gene.obsm)}. Spatial coordinates must be "
             f"populated upstream (e.g. by the reader, or via "
-            f"`ldata.gene.obsm[{spatial_key!r}] = coords`)."
+            f"`ldata.mod['gene'].obsm[{spatial_key!r}] = coords`)."
         )
     coords = np.asarray(gene.obsm[spatial_key])
     if coords.ndim != 2 or coords.shape[1] < 2:
-        raise ValidationError(
+        raise ValueError(
             f"pl.spatial: obsm[{spatial_key!r}] must have shape "
             f"(n_cells, ≥2); got {coords.shape}."
         )
@@ -253,7 +251,7 @@ def _extract_values(
 ) -> tuple[Union[np.ndarray, pd.Series], bool]:
     """Return ``(values, is_cat)``."""
     if source == "obs":
-        col = ldata.mod[GENE].obs[value]
+        col = ldata.mod["gene"].obs[value]
         return col.copy(), is_categorical(col)
 
     assert mod_name is not None
@@ -263,7 +261,7 @@ def _extract_values(
         mat = ad.X
     else:
         if layer not in ad.layers:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.spatial: layer {layer!r} not found on mod[{mod_name!r}]; "
                 f"available: {sorted(ad.layers)}."
             )
@@ -327,7 +325,7 @@ def _delegate_to_squidpy(
     import squidpy as sq
 
     if source == "obs":
-        adata = ldata.mod[GENE]
+        adata = ldata.mod["gene"]
     else:
         assert mod_name is not None
         adata = ldata.mod[mod_name]

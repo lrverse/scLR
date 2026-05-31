@@ -51,10 +51,8 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from sclr._constants import EVENT, JUNCTION
-from sclr._exceptions import ValidationError
 from sclr._resolvers import resolve_modality
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["cluster_by_splicing"]
@@ -108,7 +106,7 @@ def _interleave_value_and_indicator(
     Column layout: ``[value_0, indicator_0, value_1, indicator_1, ...]``.
     """
     if values.shape != indicator.shape:
-        raise ValidationError(
+        raise ValueError(
             f"_interleave: shapes differ — values={values.shape}, "
             f"indicator={indicator.shape}."
         )
@@ -136,7 +134,7 @@ def _resolve_feature_matrix(
     """
     ad = resolve_modality(ldata, on)
     if input_layer not in ad.layers:
-        raise ValidationError(
+        raise ValueError(
             f"cluster_by_splicing: input_layer={input_layer!r} not in "
             f"{on}.layers. Run sclr.pp.knn_impute_psi first or set "
             "auto_impute=True."
@@ -151,7 +149,7 @@ def _resolve_feature_matrix(
     if not use_indicator_features:
         return imputed
     if indicator_layer is None or indicator_layer not in ad.layers:
-        raise ValidationError(
+        raise ValueError(
             "cluster_by_splicing: use_indicator_features=True but "
             f"indicator_layer={indicator_layer!r} is missing from "
             f"{on}.layers. Either re-run pp.knn_impute_psi with "
@@ -285,12 +283,12 @@ def cluster_by_splicing(
     """
     if copy:
         ldata = ldata.copy()
-    if on not in (EVENT, JUNCTION):
-        raise ValidationError(
+    if on not in ("event", "junction"):
+        raise ValueError(
             f"tl.cluster_by_splicing: on={on!r} must be 'event' or 'junction'."
         )
     if cluster not in ("spectral", "agglomerative", "kmeans"):
-        raise ValidationError(
+        raise ValueError(
             f"tl.cluster_by_splicing: cluster={cluster!r} must be "
             "'spectral', 'agglomerative', or 'kmeans'."
         )
@@ -298,7 +296,7 @@ def cluster_by_splicing(
     ad = resolve_modality(ldata, on)
     if input_layer not in ad.layers:
         if not auto_impute:
-            raise ValidationError(
+            raise ValueError(
                 f"tl.cluster_by_splicing: input_layer={input_layer!r} not in "
                 f"{on}.layers and auto_impute=False. Run "
                 "sclr.pp.knn_impute_psi(ldata, on=..., layer_added=...) first."

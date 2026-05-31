@@ -22,7 +22,6 @@ from anndata import AnnData
 import sclr.pl as pl
 import sclr.tl as tl
 from sclr import LongData
-from sclr._exceptions import ValidationError
 
 
 @pytest.fixture
@@ -123,12 +122,12 @@ class TestSmoke:
 
 class TestPayloadResolution:
     def test_missing_payload_raises(self, ldata_region_markers):
-        del ldata_region_markers.gene.uns["region_isoform_marker"]
-        with pytest.raises(ValidationError, match="no result payload"):
+        del ldata_region_markers.mod["gene"].uns["region_isoform_marker"]
+        with pytest.raises(ValueError, match="no result payload"):
             pl.region_marker_grid(ldata_region_markers, show=False)
 
     def test_unknown_key_raises(self, ldata_region_markers):
-        with pytest.raises(ValidationError, match="no result payload"):
+        with pytest.raises(ValueError, match="no result payload"):
             pl.region_marker_grid(
                 ldata_region_markers, key="not_a_key", show=False,
             )
@@ -151,25 +150,25 @@ class TestOptions:
         plt.close(ax.figure)
 
     def test_invalid_color_by_raises(self, ldata_region_markers):
-        with pytest.raises(ValidationError, match="color_by"):
+        with pytest.raises(ValueError, match="color_by"):
             pl.region_marker_grid(
                 ldata_region_markers, color_by="bogus", show=False,
             )
 
     def test_invalid_size_metric_raises(self, ldata_region_markers):
-        with pytest.raises(ValidationError, match="size_metric"):
+        with pytest.raises(ValueError, match="size_metric"):
             pl.region_marker_grid(
                 ldata_region_markers, size_metric="bogus", show=False,
             )
 
     def test_invalid_aggregate_pairs_raises(self, ldata_region_markers):
-        with pytest.raises(ValidationError, match="aggregate_pairs"):
+        with pytest.raises(ValueError, match="aggregate_pairs"):
             pl.region_marker_grid(
                 ldata_region_markers, aggregate_pairs="bogus", show=False,
             )
 
     def test_top_k_zero_raises(self, ldata_region_markers):
-        with pytest.raises(ValidationError, match="top_k"):
+        with pytest.raises(ValueError, match="top_k"):
             pl.region_marker_grid(
                 ldata_region_markers, top_k=0, show=False,
             )
@@ -204,7 +203,7 @@ class TestMeanPsiColoring:
         plt.close(ax.figure)
 
     def test_requires_region_key(self, ldata_region_markers):
-        with pytest.raises(ValidationError, match="region_key"):
+        with pytest.raises(ValueError, match="region_key"):
             pl.region_marker_grid(
                 ldata_region_markers, color_by="mean_psi", show=False,
             )
@@ -227,7 +226,7 @@ class TestRegionOrder:
         plt.close(ax.figure)
 
     def test_incomplete_region_order_raises(self, ldata_region_markers):
-        with pytest.raises(ValidationError, match="region_order omits"):
+        with pytest.raises(ValueError, match="region_order omits"):
             pl.region_marker_grid(
                 ldata_region_markers,
                 region_order=["cortex"],  # missing striatum, cerebellum

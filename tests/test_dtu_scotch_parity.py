@@ -342,7 +342,7 @@ class TestEndToEndDtu:
     def test_dtu_surfaces_scotch_columns(self):
         ld = _make_long_data_for_dtu(seed=7)
         tl.dtu(ld, groupby="group", method="dirichlet_multinomial")
-        res = ld.gene.uns["dtu"]["tables"]["results"]
+        res = ld.mod["gene"].uns["dtu"]["tables"]["results"]
         # G1 (real shift) must be significant; G2 (no shift) must not.
         g1 = res.xs("G1", level="gene_id")
         g2 = res.xs("G2", level="gene_id")
@@ -359,13 +359,13 @@ class TestEndToEndDtu:
             ld, groupby="group", method="dirichlet_multinomial",
             rare_isoform_threshold=0.4,
         )
-        df_hi = ld.gene.uns["dtu"]["tables"]["results"].copy()
+        df_hi = ld.mod["gene"].uns["dtu"]["tables"]["results"].copy()
         ld2 = _make_long_data_for_dtu(seed=8)
         tl.dtu(
             ld2, groupby="group", method="dirichlet_multinomial",
             rare_isoform_threshold=0.01,
         )
-        df_lo = ld2.gene.uns["dtu"]["tables"]["results"]
+        df_lo = ld2.mod["gene"].uns["dtu"]["tables"]["results"]
         # The high threshold may filter genes out entirely (when no
         # isoform clears the 40 % bar), so align on the common index
         # before comparing.

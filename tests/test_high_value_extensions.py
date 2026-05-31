@@ -96,7 +96,7 @@ class TestCoordinatedSplicingEventMode:
             n_perms=200, min_shared_cells=20, random_state=0,
             detect_modules=False,
         )
-        scores = ld.event.uns["coordinated_splicing"]["tables"]["scores"]
+        scores = ld.mod["event"].uns["coordinated_splicing"]["tables"]["scores"]
         top = scores.copy()
         top["abs_z"] = top["z_score"].abs()
         top = top.sort_values("abs_z", ascending=False).head(6)
@@ -115,7 +115,7 @@ class TestCoordinatedSplicingEventMode:
             candidate_source="all", n_perms=100, random_state=0,
             detect_modules=False,
         )
-        p = ld.event.uns["coordinated_splicing"]
+        p = ld.mod["event"].uns["coordinated_splicing"]
         assert p["source_modality"] == "event"
         assert p["feature_axis"] == "event"
         assert "scores" in p["tables"]
@@ -138,7 +138,7 @@ class TestSwitchMultiContrast:
             ld_sw, along="cell_type", method="jsd_chi2",
             contrasts="pairwise", key_added="sw_pw",
         )
-        df = ld_sw.gene.uns["sw_pw"]["tables"]["results"]
+        df = ld_sw.mod["gene"].uns["sw_pw"]["tables"]["results"]
         pair_counts = (
             df.reset_index().groupby(["group_a", "group_b"]).size()
         )
@@ -146,13 +146,13 @@ class TestSwitchMultiContrast:
         assert len(pair_counts) == 6
 
     def test_one_vs_rest_runs_K_minus_1(self, ld_sw):
-        ref = ld_sw.gene.obs["cell_type"].unique()[0]
+        ref = ld_sw.mod["gene"].obs["cell_type"].unique()[0]
         sclr.tl.switch(
             ld_sw, along="cell_type", method="delta_pi_ttest",
             contrasts="one_vs_rest", ref_state=ref,
             min_delta_pi=0.0, key_added="sw_ovr",
         )
-        df = ld_sw.gene.uns["sw_ovr"]["tables"]["results"]
+        df = ld_sw.mod["gene"].uns["sw_ovr"]["tables"]["results"]
         pair_counts = df.reset_index().groupby(["group_a", "group_b"]).size()
         # K-1 contrasts from a single reference
         assert len(pair_counts) == 3
@@ -161,13 +161,13 @@ class TestSwitchMultiContrast:
             assert a == ref
 
     def test_explicit_pair_list(self, ld_sw):
-        states = list(ld_sw.gene.obs["cell_type"].unique())[:3]
+        states = list(ld_sw.mod["gene"].obs["cell_type"].unique())[:3]
         pairs = [(states[0], states[1]), (states[1], states[2])]
         sclr.tl.switch(
             ld_sw, along="cell_type", method="jsd_chi2",
             contrasts=pairs, key_added="sw_explicit",
         )
-        df = ld_sw.gene.uns["sw_explicit"]["tables"]["results"]
+        df = ld_sw.mod["gene"].uns["sw_explicit"]["tables"]["results"]
         pair_counts = df.reset_index().groupby(["group_a", "group_b"]).size()
         assert len(pair_counts) == 2
 
@@ -187,12 +187,12 @@ class TestSwitchMultiContrast:
 class TestKnnImputePsi:
     def test_fills_nans(self):
         ld = _build_event_longdata(n_cells=120, n_events=20, seed=0)
-        n_nan_before = int(np.isnan(ld.event.X).sum())
+        n_nan_before = int(np.isnan(ld.mod["event"].X).sum())
         assert n_nan_before > 0
         sclr.pp.knn_impute_psi(ld, on="event", n_neighbors=10, n_iter=3)
-        imputed = ld.event.layers["psi_imputed"]
+        imputed = ld.mod["event"].layers["psi_imputed"]
         assert np.isnan(imputed).sum() < n_nan_before
-        assert ld.event.uns["psi_imputation"]["n_originally_nan"] == n_nan_before
+        assert ld.mod["event"].uns["psi_imputation"]["n_originally_nan"] == n_nan_before
 
     def test_writes_indicator_layer(self):
         """SCASL canonical layout: an originally-NaN indicator layer
@@ -202,20 +202,20 @@ class TestKnnImputePsi:
         we no longer carry forward."""
         ld = _build_event_longdata(n_cells=80, n_events=15, seed=0)
         sclr.pp.knn_impute_psi(ld, on="event", n_neighbors=5, n_iter=2)
-        assert "psi_observed_mask" in ld.event.layers
-        ind = np.asarray(ld.event.layers["psi_observed_mask"])
-        assert ind.shape == ld.event.X.shape
+        assert "psi_observed_mask" in ld.mod["event"].layers
+        ind = np.asarray(ld.mod["event"].layers["psi_observed_mask"])
+        assert ind.shape == ld.mod["event"].X.shape
         # Indicator is 1 where the original X was NaN, else 0
-        orig_nan = np.isnan(np.asarray(ld.event.X))
+        orig_nan = np.isnan(np.asarray(ld.mod["event"].X))
         np.testing.assert_array_equal(ind.astype(bool), orig_nan)
 
     def test_no_dense_x_mutation(self):
         ld = _build_event_longdata(n_cells=80, n_events=15, seed=0)
-        X_before = ld.event.X.copy()
+        X_before = ld.mod["event"].X.copy()
         sclr.pp.knn_impute_psi(ld, on="event", n_neighbors=8, n_iter=2)
         # Original .X must remain untouched (NaN coverage preserved)
         np.testing.assert_array_equal(
-            np.isnan(X_before), np.isnan(ld.event.X),
+            np.isnan(X_before), np.isnan(ld.mod["event"].X),
         )
 
 
@@ -272,19 +272,19 @@ class TestClusterBySplicing:
         )
         from sklearn.metrics import adjusted_rand_score
         ari = adjusted_rand_score(
-            true_prog, ld.event.obs["splicing_cluster"].astype(str).to_numpy(),
+            true_prog, ld.mod["event"].obs["splicing_cluster"].astype(str).to_numpy(),
         )
         assert ari > 0.5
 
     def test_auto_impute_when_layer_missing(self):
         ld = _build_event_longdata(n_cells=60, n_events=12, seed=0)
-        assert "psi_imputed" not in ld.event.layers
+        assert "psi_imputed" not in ld.mod["event"].layers
         sclr.tl.cluster_by_splicing(
             ld, on="event", cluster="kmeans", k=2,
             n_pca=4, random_state=0,
         )
-        assert "psi_imputed" in ld.event.layers
-        assert "splicing_cluster" in ld.event.obs.columns
+        assert "psi_imputed" in ld.mod["event"].layers
+        assert "splicing_cluster" in ld.mod["event"].obs.columns
 
 
 # ---------------------------------------------------------------------------
@@ -333,7 +333,7 @@ class TestSpatialIsoformTest:
             n_neighbors=6, n_permutations=150, random_state=0,
             fdr_threshold=0.1,
         )
-        res = ld.gene.uns["spatial_isoform_test"]["tables"]["per_feature"]
+        res = ld.mod["gene"].uns["spatial_isoform_test"]["tables"]["per_feature"]
         # Gene0 should be top by Moran's I
         gene0 = res.loc["ENSG00000000"]
         assert gene0["statistic"] > 0.5
@@ -343,7 +343,7 @@ class TestSpatialIsoformTest:
         ld = make_synthetic_longdata(
             n_cells=60, n_genes=8, seed=0, add_gene_sr=False,
         )
-        ld.gene.obsm["spatial"] = np.random.RandomState(0).rand(ld.n_obs, 2)
+        ld.mod["gene"].obsm["spatial"] = np.random.RandomState(0).rand(ld.n_obs, 2)
         with pytest.raises(ImportError, match="splisosm"):
             sclr.tl.spatial_isoform_test(
                 ld, modality="transcript", method="hsic-ir",

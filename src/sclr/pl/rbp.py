@@ -16,8 +16,7 @@ import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._utils import _finalize_fig, clean_axis
 
 
@@ -48,18 +47,18 @@ def rbp_association_dotplot(
         Number of RBPs (per target) to rank.
     """
     if key not in ldata.uns:
-        raise ValidationError(
+        raise ValueError(
             f"rbp_association_dotplot: ldata.uns has no key {key!r}."
         )
     df = ldata.uns[key]["tables"]["per_target_rbp"]
     if df.empty:
-        raise ValidationError(
+        raise ValueError(
             "rbp_association_dotplot: empty per_target_rbp table."
         )
     if target_id is not None:
         df = df[df["target_id"].astype(str) == str(target_id)]
         if df.empty:
-            raise ValidationError(
+            raise ValueError(
                 f"rbp_association_dotplot: target_id={target_id!r} has no rows."
             )
 

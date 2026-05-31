@@ -22,7 +22,7 @@ import scipy.sparse as sp
 pysam = pytest.importorskip("pysam")
 
 from sclr import TranscriptCatalog
-from sclr._exceptions import CatalogError, ValidationError
+import sclr
 
 
 # ---------------------------------------------------------------------------
@@ -155,20 +155,20 @@ def fasta_canonical(tmp_path, cat_two_strand):
 
 class TestMaxEntCorrectness:
     def test_plus_strand_canonical_scores(self, cat_two_strand, fasta_canonical):
-        df = cat_two_strand.score_motifs(str(fasta_canonical), method="maxent")
+        df = sclr.tl.score_motifs(cat_two_strand, str(fasta_canonical), method="maxent")
         row = df.loc["chr1:201-1999:+"]
         assert round(row["maxent_5p"], 2) == 10.86
         assert round(row["maxent_3p"], 2) == 2.89
 
     def test_minus_strand_canonical_scores(self, cat_two_strand, fasta_canonical):
-        df = cat_two_strand.score_motifs(str(fasta_canonical), method="maxent")
+        df = sclr.tl.score_motifs(cat_two_strand, str(fasta_canonical), method="maxent")
         row = df.loc["chr1:5101-6999:-"]
         # Same canonical sequences planted in mRNA orientation → same scores
         assert round(row["maxent_5p"], 2) == 10.86
         assert round(row["maxent_3p"], 2) == 2.89
 
     def test_writes_columns_to_catalog(self, cat_two_strand, fasta_canonical):
-        cat_two_strand.score_motifs(str(fasta_canonical), method="maxent")
+        sclr.tl.score_motifs(cat_two_strand, str(fasta_canonical), method="maxent")
         assert "maxent_5p" in cat_two_strand.junctions.columns
         assert "maxent_3p" in cat_two_strand.junctions.columns
         # Score columns should be float dtype, no NaN here
@@ -176,7 +176,7 @@ class TestMaxEntCorrectness:
         assert cat_two_strand.junctions["maxent_3p"].notna().all()
 
     def test_write_false_does_not_mutate(self, cat_two_strand, fasta_canonical):
-        df = cat_two_strand.score_motifs(
+        df = sclr.tl.score_motifs(cat_two_strand, 
             str(fasta_canonical), method="maxent", write=False,
         )
         assert "maxent_5p" not in cat_two_strand.junctions.columns
@@ -194,7 +194,7 @@ class TestEdgeAndMismatch:
         # Catalog uses 'chr1' but FASTA uses '1' → no junction matches.
         fasta = _write_fasta(tmp_path, "N" * 8000, name="1")
         with pytest.warns(UserWarning, match="chrom-naming mismatch"):
-            df = cat_two_strand.score_motifs(str(fasta), method="maxent")
+            df = sclr.tl.score_motifs(cat_two_strand, str(fasta), method="maxent")
         assert df["maxent_5p"].isna().all()
         assert df["maxent_3p"].isna().all()
 
@@ -203,7 +203,7 @@ class TestEdgeAndMismatch:
         # First junction (~1999) should still score.
         fasta = _write_fasta(tmp_path, "A" * 3000)
         with pytest.warns(UserWarning, match="truncated"):
-            df = cat_two_strand.score_motifs(str(fasta), method="maxent")
+            df = sclr.tl.score_motifs(cat_two_strand, str(fasta), method="maxent")
         # The - strand junction is off-chrom → NaN
         assert np.isnan(df.loc["chr1:5101-6999:-", "maxent_5p"])
         # The + strand junction has flanks inside [0, 3000) so it scores
@@ -218,18 +218,18 @@ class TestEdgeAndMismatch:
 
 class TestValidation:
     def test_unknown_method_raises(self, cat_two_strand, fasta_canonical):
-        with pytest.raises(ValidationError, match="method"):
-            cat_two_strand.score_motifs(str(fasta_canonical), method="bogus")
+        with pytest.raises(ValueError, match="method"):
+            sclr.tl.score_motifs(cat_two_strand, str(fasta_canonical), method="bogus")
 
     def test_missing_fasta_raises(self, cat_two_strand, tmp_path):
         bad = tmp_path / "does_not_exist.fa"
         with pytest.raises(FileNotFoundError):
-            cat_two_strand.score_motifs(str(bad), method="maxent")
+            sclr.tl.score_motifs(cat_two_strand, str(bad), method="maxent")
 
     def test_empty_junctions_raises(self, cat_two_strand, fasta_canonical):
         cat_two_strand.junctions = cat_two_strand.junctions.iloc[0:0]
-        with pytest.raises(CatalogError, match="empty"):
-            cat_two_strand.score_motifs(str(fasta_canonical), method="maxent")
+        with pytest.raises(ValueError, match="empty"):
+            sclr.tl.score_motifs(cat_two_strand, str(fasta_canonical), method="maxent")
 
 
 # ---------------------------------------------------------------------------
@@ -294,7 +294,7 @@ class TestSpliceAI:
         self, cat_central_junction, fasta_random_long,
     ):
         with pytest.warns(UserWarning, match="CC BY-NC"):
-            df = cat_central_junction.score_motifs(
+            df = sclr.tl.score_motifs(cat_central_junction, 
                 str(fasta_random_long), method="spliceai",
                 spliceai_n_jobs_models=1,   # 1-model ensemble keeps the test fast
                 spliceai_batch_size=2,
@@ -309,15 +309,15 @@ class TestSpliceAI:
         assert "spliceai_donor" in cat_central_junction.junctions.columns
 
     def test_invalid_n_models_raises(self, cat_central_junction, fasta_random_long):
-        with pytest.raises(ValidationError, match="n_jobs_models"):
-            cat_central_junction.score_motifs(
+        with pytest.raises(ValueError, match="n_jobs_models"):
+            sclr.tl.score_motifs(cat_central_junction, 
                 str(fasta_random_long), method="spliceai",
                 spliceai_n_jobs_models=99,
             )
 
     def test_invalid_batch_size_raises(self, cat_central_junction, fasta_random_long):
-        with pytest.raises(ValidationError, match="batch_size"):
-            cat_central_junction.score_motifs(
+        with pytest.raises(ValueError, match="batch_size"):
+            sclr.tl.score_motifs(cat_central_junction, 
                 str(fasta_random_long), method="spliceai",
                 spliceai_batch_size=0,
             )

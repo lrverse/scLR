@@ -1,10 +1,10 @@
-"""Per-gene alt-TSS / alt-TES visualization.
+"""Per-gene alt-"tss" / alt-"tes" visualization.
 
-:func:`tss_arch` renders, for one gene, vertical bars at each TSS (or
-TES) peak's genomic position; bar height ∝ total read support; and
+:func:`tss_arch` renders, for one gene, vertical bars at each "tss" (or
+"tes") peak's genomic position; bar height ∝ total read support; and
 optionally stacks the bar by per-cluster usage when ``groupby`` is
 given. The x-axis is intron-compressed via
-:class:`~sclr.core.coords.GenomicMapper` so a transcript-axis ``pl.tracks``
+:class:`~lrdata._core.coords.GenomicMapper` so a transcript-axis ``pl.tracks``
 panel can share it directly.
 
 For the multi-track IGV-style view (sashimi + coverage + tracks +
@@ -27,10 +27,8 @@ import pandas as pd
 import scipy.sparse as sp
 from matplotlib.axes import Axes
 
-from sclr._constants import TES, TSS
-from sclr._exceptions import ValidationError
-from sclr.core.coords import GenomicMapper
-from sclr.core.longdata import LongData
+from lrdata._core.coords import GenomicMapper
+from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -46,7 +44,7 @@ def tss_arch(
     ldata: LongData,
     gene: str,
     *,
-    modality: Literal["tss", "tes"] = TSS,
+    modality: Literal["tss", "tes"] = "tss",
     groupby: Optional[str] = None,
     mapper: Optional[GenomicMapper] = None,
     intron_scale: float = 0.15,
@@ -59,7 +57,7 @@ def tss_arch(
     show: bool = True,
     save: Union[str, Path, None] = None,
 ) -> Axes:
-    """Per-gene alt-TSS / alt-TES bar plot at genomic positions.
+    """Per-gene alt-"tss" / alt-"tes" bar plot at genomic positions.
 
     Parameters
     ----------
@@ -71,14 +69,14 @@ def tss_arch(
     modality
         ``"tss"`` (default) or ``"tes"``.
     groupby
-        Optional ``ldata.gene.obs`` column. When given, each bar
+        Optional ``ldata.mod['gene'].obs`` column. When given, each bar
         stacks per-group contributions coloured by ``palette``. When
         ``None``, a single bar per peak coloured by ``color`` (or the
         first palette colour).
     mapper
         Shared :class:`GenomicMapper`. ``None`` (default) builds one
         from the gene's exon union via
-        ``catalog.coords.from_gene(gene)``.
+        ``GenomicMapper.from_gene(catalog, gene)``.
     intron_scale, collapse_introns
         Forwarded to ``catalog.coords.from_gene`` when ``mapper`` is
         not supplied.
@@ -86,8 +84,8 @@ def tss_arch(
         Palette spec for the per-group stack colours.
     color
         Fallback single colour when ``groupby`` is ``None``. Defaults
-        to the first palette colour (or ``"seagreen"`` for TSS /
-        ``"indianred"`` for TES).
+        to the first palette colour (or ``"seagreen"`` for "tss" /
+        ``"indianred"`` for "tes").
     normalize
         ``"counts"`` (default) — bar heights are absolute read counts.
         ``"proportion"`` — each bar is normalised so per-gene siblings
@@ -106,43 +104,43 @@ def tss_arch(
 
     Raises
     ------
-    CatalogError
+    ValueError
         ``ldata`` has no catalog.
-    ValidationError
+    ValueError
         ``modality`` not in ``{"tss", "tes"}``, ``gene`` not in
         catalog, modality absent from ``ldata.mod``, ``groupby``
-        not in ``ldata.gene.obs``, ``normalize`` not recognised.
+        not in ``ldata.mod['gene'].obs``, ``normalize`` not recognised.
     """
-    if modality not in (TSS, TES):
-        raise ValidationError(
-            f"pl.tss_arch: modality={modality!r}; expected {TSS!r} or {TES!r}."
+    if modality not in ("tss", "tes"):
+        raise ValueError(
+            f"pl.tss_arch: modality={modality!r}; expected 'tss' or 'tes'."
         )
     if normalize not in ("counts", "proportion"):
-        raise ValidationError(
+        raise ValueError(
             f"pl.tss_arch: normalize={normalize!r}; "
             "expected 'counts' or 'proportion'."
         )
     require_catalog(ldata, "tss_arch")
     cat = ldata.catalog
     if gene not in cat.genes.index:
-        raise ValidationError(
+        raise ValueError(
             f"pl.tss_arch: gene={gene!r} not in catalog.genes."
         )
     if modality not in ldata.mod:
-        raise ValidationError(
+        raise ValueError(
             f"pl.tss_arch: ldata.mod[{modality!r}] not present. Build it "
             f"via lr.bam.recover_tss_tes_from_bam(ldata, bam_paths, "
-            f"end='{'5p' if modality == TSS else '3p'}')."
+            f"end='{'5p' if modality == 'tss' else '3p'}')."
         )
-    if groupby is not None and groupby not in ldata.gene.obs.columns:
-        raise ValidationError(
-            f"pl.tss_arch: groupby={groupby!r} not in ldata.gene.obs.columns."
+    if groupby is not None and groupby not in ldata.mod['gene'].obs.columns:
+        raise ValueError(
+            f"pl.tss_arch: groupby={groupby!r} not in ldata.mod['gene'].obs.columns."
         )
 
     mod = ldata.mod[modality]
-    pos_col = "tss_position" if modality == TSS else "tes_position"
+    pos_col = "tss_position" if modality == "tss" else "tes_position"
     if pos_col not in mod.var.columns:
-        raise ValidationError(
+        raise ValueError(
             f"pl.tss_arch: mod[{modality!r}].var has no {pos_col!r} column."
         )
 
@@ -160,7 +158,7 @@ def tss_arch(
 
     # Build mapper if missing.
     if mapper is None:
-        mapper = cat.coords.from_gene(
+        mapper = GenomicMapper.from_gene(cat, 
             gene, intron_scale=intron_scale, collapse_introns=collapse_introns,
         )
 
@@ -199,7 +197,7 @@ def tss_arch(
         if normalize == "proportion":
             tot = peak_totals.sum()
             peak_totals = peak_totals / tot if tot > 0 else peak_totals
-        default_color = "seagreen" if modality == TSS else "indianred"
+        default_color = "seagreen" if modality == "tss" else "indianred"
         bar_color = color or default_color
         ax.bar(
             disp_x, peak_totals,
@@ -216,9 +214,9 @@ def tss_arch(
                     ha="center", va="bottom", fontsize=6.5, color="black",
                 )
     else:
-        groups = ldata.gene.obs[groupby].astype(str).to_numpy()
+        groups = ldata.mod['gene'].obs[groupby].astype(str).to_numpy()
         group_labels = [str(g) for g in ordered_categories(
-            ldata.gene.obs[groupby]
+            ldata.mod['gene'].obs[groupby]
         )]
         # cells × peaks: split by group, sum
         per_group = np.zeros(
@@ -273,7 +271,7 @@ def tss_arch(
         "Σ reads" if normalize == "counts" else "fraction within gene",
         fontsize=8,
     )
-    label = "TSS" if modality == TSS else "TES"
+    label = "tss" if modality == "tss" else "tes"
     ax.set_title(f"{gene} — alt-{label} usage", fontsize=10)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)

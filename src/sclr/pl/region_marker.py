@@ -14,7 +14,7 @@ The function understands both output flavours of
 :func:`sclr.tl.region_isoform_marker`:
 
 1. **DIE mode** (``method="die"``, the canonical / default path): the
-   payload at ``ldata.gene.uns[key]`` is the addon §2.7 envelope with
+   payload at ``ldata.mod['gene'].uns[key]`` is the addon §2.7 envelope with
    a ``"results"`` :class:`~pandas.DataFrame` indexed by
    ``(gene_id, group_a, group_b)``. The top-K selection runs per
    ``group_a`` (= region) using the most-significant ``(R, *)``
@@ -47,9 +47,7 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize, TwoSlopeNorm
 from matplotlib.lines import Line2D
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._palettes import resolve_cmap
 from sclr.pl._utils import (
     _finalize_ax,
@@ -68,7 +66,7 @@ def region_marker_grid(
     ldata: LongData,
     *,
     key: str = "region_isoform_marker",
-    modality: str = TRANSCRIPT,
+    modality: str = "transcript",
     region_key: Optional[str] = None,
     top_k: int = 5,
     color_by: ColorBy = "delta_pi",
@@ -105,7 +103,7 @@ def region_marker_grid(
     Parameters
     ----------
     ldata
-        Container; reads either ``ldata.gene.uns[key]`` (DIE mode) or
+        Container; reads either ``ldata.mod['gene'].uns[key]`` (DIE mode) or
         ``ldata.mod[modality].uns[key]`` (scanpy mode), in that order.
     key
         Key used in :func:`sclr.tl.region_isoform_marker`; default
@@ -114,7 +112,7 @@ def region_marker_grid(
         Isoform-bearing modality (default ``"transcript"``). Used for
         scanpy-mode payload lookup and for ``color_by="mean_psi"``.
     region_key
-        ``ldata.gene.obs`` column carrying region labels. Required for
+        ``ldata.mod['gene'].obs`` column carrying region labels. Required for
         ``color_by="mean_psi"`` so per-region mean PSI can be computed
         from the modality directly; for other ``color_by`` modes
         the region label comes from the result table (``group_a``).
@@ -170,7 +168,7 @@ def region_marker_grid(
     label_with
         How to label isoform columns. ``"isoform_id"`` is the raw
         modality var name; ``"gene_name"`` uses
-        ``ldata.gene.var["gene_name"]`` (falling back to ``gene_id``);
+        ``ldata.mod['gene'].var["gene_name"]`` (falling back to ``gene_id``);
         ``"gene_id"`` uses the gene id verbatim.
     region_order, isoform_order
         Override the auto-derived order. Must be permutations of the
@@ -209,27 +207,27 @@ def region_marker_grid(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Result payload not found in either location; payload shape
         unrecognised; ``color_by="mean_psi"`` but ``region_key`` is
         missing; transposed axis order mismatched, etc.
     """
     if color_by not in ("delta_pi", "mean_psi", "logfoldchange"):
-        raise ValidationError(
+        raise ValueError(
             f"pl.region_marker_grid: color_by={color_by!r}; expected "
             "'delta_pi', 'mean_psi', or 'logfoldchange'."
         )
     if size_metric not in ("neg_log_p", "significance", "constant"):
-        raise ValidationError(
+        raise ValueError(
             f"pl.region_marker_grid: size_metric={size_metric!r}; expected "
             "'neg_log_p', 'significance', or 'constant'."
         )
     if aggregate_pairs not in ("best", "first", "mean"):
-        raise ValidationError(
+        raise ValueError(
             f"pl.region_marker_grid: aggregate_pairs={aggregate_pairs!r}."
         )
     if top_k < 1:
-        raise ValidationError(
+        raise ValueError(
             f"pl.region_marker_grid: top_k must be ≥ 1; got {top_k}."
         )
 
@@ -401,17 +399,17 @@ def _resolve_payload(
 ) -> tuple[pd.DataFrame, str]:
     """Return ``(long-form (region, isoform_id, effect, pvalue) table, source label)``.
 
-    Looks for the DIE payload at ``ldata.gene.uns[key]`` first; falls
+    Looks for the DIE payload at ``ldata.mod['gene'].uns[key]`` first; falls
     back to scanpy's ``rank_genes_groups`` payload at
     ``ldata.mod[modality].uns[key]``.
     """
-    if key in ldata.gene.uns:
-        payload = ldata.gene.uns[key]
+    if key in ldata.mod['gene'].uns:
+        payload = ldata.mod['gene'].uns[key]
         if isinstance(payload, Mapping) and "results" in payload:
             df = payload["results"]
             if not isinstance(df, pd.DataFrame):
-                raise ValidationError(
-                    f"pl.region_marker_grid: ldata.gene.uns[{key!r}]"
+                raise ValueError(
+                    f"pl.region_marker_grid: ldata.mod['gene'].uns[{key!r}]"
                     f"['results'] must be a DataFrame, got "
                     f"{type(df).__name__}."
                 )
@@ -425,9 +423,9 @@ def _resolve_payload(
             return _scanpy_payload_to_long(
                 payload, color_by=color_by, pvalue_col=pvalue_col,
             ), "scanpy"
-    raise ValidationError(
+    raise ValueError(
         f"pl.region_marker_grid: no result payload found at "
-        f"ldata.gene.uns[{key!r}] (DIE path) nor at "
+        f"ldata.mod['gene'].uns[{key!r}] (DIE path) nor at "
         f"ldata.mod[{modality!r}].uns[{key!r}] (scanpy path). Run "
         "sclr.tl.region_isoform_marker(...) first."
     )
@@ -447,23 +445,23 @@ def _die_payload_to_long(
     the comparison; used as a tie-breaker).
     """
     if "delta_pi" not in df.columns and color_by == "delta_pi":
-        raise ValidationError(
+        raise ValueError(
             "pl.region_marker_grid: DIE results lack a 'delta_pi' column; "
             "re-run tl.region_isoform_marker with method='die'."
         )
     if color_by == "logfoldchange":
-        raise ValidationError(
+        raise ValueError(
             "pl.region_marker_grid: color_by='logfoldchange' is the scanpy "
             "mode; the DIE payload uses 'delta_pi'. Pass color_by='delta_pi' "
             "or rerun region_isoform_marker with method='wilcoxon' / 'binom'."
         )
     if pvalue_col not in df.columns:
-        raise ValidationError(
+        raise ValueError(
             f"pl.region_marker_grid: pvalue_col={pvalue_col!r} not in DIE "
             f"results. Available: {list(df.columns)[:8]}..."
         )
     if "top_isoform_id" not in df.columns:
-        raise ValidationError(
+        raise ValueError(
             "pl.region_marker_grid: DIE results lack 'top_isoform_id' "
             "(was the table written by an older scLR?)."
         )
@@ -487,7 +485,7 @@ def _die_payload_to_long(
     keep = sub["isoform_id"].notna() & sub["region"].notna()
     sub = sub.loc[keep].copy()
     if sub.empty:
-        raise ValidationError(
+        raise ValueError(
             "pl.region_marker_grid: DIE results contain no rows with a "
             "non-null (region, top_isoform_id)."
         )
@@ -533,7 +531,7 @@ def _scanpy_payload_to_long(
     eff_key = "logfoldchanges" if color_by != "mean_psi" else "scores"
     eff = payload.get(eff_key)
     if names is None or pvals is None or eff is None:
-        raise ValidationError(
+        raise ValueError(
             "pl.region_marker_grid: scanpy payload missing 'names' / "
             f"{pvalue_col!r} / {eff_key!r}. Got keys: "
             f"{sorted(payload.keys())[:8]}..."
@@ -556,7 +554,7 @@ def _scanpy_payload_to_long(
                 "pvalue": float(pvals[region][i]),
             })
     if not rows:
-        raise ValidationError(
+        raise ValueError(
             "pl.region_marker_grid: scanpy payload yielded no usable rows."
         )
     return pd.DataFrame(rows)
@@ -611,7 +609,7 @@ def _resolve_axis_order(
 ) -> list[str]:
     """Return ``user_order`` filtered to the present labels, or ``present`` itself.
 
-    Raises :class:`ValidationError` if ``user_order`` omits any value
+    Raises :class:`ValueError` if ``user_order`` omits any value
     present in the data — the user explicitly requested an order, so a
     silent drop would be misleading.
     """
@@ -620,7 +618,7 @@ def _resolve_axis_order(
     present_set = set(present)
     missing = [v for v in present if v not in user_order]
     if missing:
-        raise ValidationError(
+        raise ValueError(
             f"pl.region_marker_grid: {axis}_order omits {len(missing)} "
             f"present value(s); first few: {missing[:5]!r}."
         )
@@ -719,18 +717,18 @@ def _compute_mean_psi_matrix(
 ) -> np.ndarray:
     """Per-(region, isoform) mean PSI of the chosen ``modality``."""
     if region_key is None:
-        raise ValidationError(
+        raise ValueError(
             "pl.region_marker_grid(color_by='mean_psi'): pass region_key= to "
             "tell the function which obs column to group cells by."
         )
     if modality not in ldata.mod:
-        raise ValidationError(
+        raise ValueError(
             f"pl.region_marker_grid: modality {modality!r} not in ldata.mod."
         )
     ad = ldata.mod[modality]
     missing_iso = [i for i in isoform_ids if i not in ad.var_names]
     if missing_iso:
-        raise ValidationError(
+        raise ValueError(
             f"pl.region_marker_grid: {len(missing_iso)} isoforms from the "
             f"result table are not in mod[{modality!r}].var_names; first "
             f"few: {missing_iso[:5]!r}."
@@ -740,7 +738,7 @@ def _compute_mean_psi_matrix(
         X = ad.X
     else:
         if psi_layer not in ad.layers:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.region_marker_grid: layer {psi_layer!r} not on "
                 f"mod[{modality!r}]. Available: {sorted(ad.layers)}."
             )
@@ -786,7 +784,7 @@ def _isoform_labels(
     if label_with == "gene_id":
         return gene_ids
     # gene_name
-    gene_ad = ldata.gene
+    gene_ad = ldata.mod['gene']
     if "gene_name" not in gene_ad.var.columns:
         return gene_ids
     out: list[str] = []

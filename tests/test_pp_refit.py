@@ -10,7 +10,6 @@ from anndata import AnnData
 
 import sclr.pp as pp
 from sclr import LongData
-from sclr._exceptions import ValidationError
 
 
 def _make_ld_for_refit():
@@ -56,10 +55,10 @@ class TestReplaceMode:
         )
         pp.refit_quantification(ld, quant, mode="replace")
         # .X is now the refit
-        new_X = ld.tx.X.toarray() if sp.issparse(ld.tx.X) else np.asarray(ld.tx.X)
+        new_X = ld.mod['transcript'].X.toarray() if sp.issparse(ld.mod['transcript'].X) else np.asarray(ld.mod['transcript'].X)
         np.testing.assert_allclose(new_X, refit, rtol=1e-5)
         # Detection counts preserved in layer
-        det = ld.tx.layers["counts_detection"]
+        det = ld.mod['transcript'].layers["counts_detection"]
         det_arr = det.toarray() if sp.issparse(det) else np.asarray(det)
         np.testing.assert_array_equal(
             det_arr,
@@ -67,11 +66,11 @@ class TestReplaceMode:
                      dtype=np.float32),
         )
         # em_counts layer carries the refit
-        em = ld.tx.layers["em_counts"]
+        em = ld.mod['transcript'].layers["em_counts"]
         em_arr = em.toarray() if sp.issparse(em) else np.asarray(em)
         np.testing.assert_allclose(em_arr, refit, rtol=1e-5)
         # uns metadata recorded
-        meta = ld.tx.uns["refit_quantification"]
+        meta = ld.mod['transcript'].uns["refit_quantification"]
         assert meta["mode"] == "replace"
         assert meta["n_overlap_cells"] == 3
         assert meta["n_unknown_tx_dropped"] == 0
@@ -86,7 +85,7 @@ class TestReplaceMode:
         )
         pp.refit_quantification(ld, refit_df, mode="replace")
         # No crash; em_counts has refit.
-        em = ld.tx.layers["em_counts"]
+        em = ld.mod['transcript'].layers["em_counts"]
         em_arr = em.toarray() if sp.issparse(em) else np.asarray(em)
         assert em_arr[0, 0] == 20
 
@@ -102,13 +101,13 @@ class TestReplaceMode:
             ld, refit_df, mode="replace", drop_unknown_tx=True,
         )
         # T_NEW silently dropped; T3, T4 columns get 0 (no quant for them).
-        new_X = ld.tx.X.toarray()
+        new_X = ld.mod['transcript'].X.toarray()
         # T1 col gets refit value 1/4/7
         assert list(new_X[:, 0]) == [1.0, 4.0, 7.0]
         # T3 col (not in quant) -> 0
         assert list(new_X[:, 2]) == [0.0, 0.0, 0.0]
         # n_unknown_tx_dropped counted
-        assert ld.tx.uns["refit_quantification"]["n_unknown_tx_dropped"] == 1
+        assert ld.mod['transcript'].uns["refit_quantification"]["n_unknown_tx_dropped"] == 1
 
     def test_unknown_tx_default_raises(self):
         ld = _make_ld_for_refit()
@@ -117,7 +116,7 @@ class TestReplaceMode:
             index=["c1", "c2", "c3"],
             columns=["T1", "T2", "T_NEW"],
         )
-        with pytest.raises(ValidationError, match="NOT in ldata.tx.var_names"):
+        with pytest.raises(ValueError, match=r"NOT in ldata\.mod\['transcript'\]\.var_names"):
             pp.refit_quantification(ld, refit_df, mode="replace")
 
     def test_no_cell_overlap_raises(self):
@@ -127,7 +126,7 @@ class TestReplaceMode:
             index=["foreign_cell"],
             columns=["T1", "T2", "T3", "T4"],
         )
-        with pytest.raises(ValidationError, match="no cell overlap"):
+        with pytest.raises(ValueError, match="no cell overlap"):
             pp.refit_quantification(ld, refit_df, mode="replace")
 
     def test_partial_cell_overlap_raises(self):
@@ -138,7 +137,7 @@ class TestReplaceMode:
             index=["c1", "c2"],
             columns=["T1", "T2", "T3", "T4"],
         )
-        with pytest.raises(ValidationError, match="quant matrix covers"):
+        with pytest.raises(ValueError, match="quant matrix covers"):
             pp.refit_quantification(ld, refit_df, mode="replace")
 
     def test_cell_order_reversed_handled(self):
@@ -151,7 +150,7 @@ class TestReplaceMode:
             columns=["T1", "T2", "T3", "T4"],
         )
         pp.refit_quantification(ld, refit_df, mode="replace")
-        new_X = ld.tx.X.toarray()
+        new_X = ld.mod['transcript'].X.toarray()
         # c1 row of the result should match the LAST row of the quant df.
         np.testing.assert_array_equal(new_X[0], [1, 2, 3, 4])
         np.testing.assert_array_equal(new_X[2], [7, 8, 9, 10])
@@ -181,7 +180,7 @@ class TestWeightedAvgMode:
             [10, 0, 5, 1], [0, 8, 3, 0], [4, 4, 0, 2],
         ], dtype=np.float32)
         expected = 0.5 * det + 0.5 * refit
-        new_X = ld.tx.X.toarray() if sp.issparse(ld.tx.X) else np.asarray(ld.tx.X)
+        new_X = ld.mod['transcript'].X.toarray() if sp.issparse(ld.mod['transcript'].X) else np.asarray(ld.mod['transcript'].X)
         np.testing.assert_allclose(new_X, expected, rtol=1e-5)
 
     def test_infreps_3d_bootstraps(self):
@@ -203,7 +202,7 @@ class TestWeightedAvgMode:
             ld, quant, mode="weighted_avg", infreps=infreps,
         )
         # No exceptions, em_counts intact.
-        em = ld.tx.layers["em_counts"]
+        em = ld.mod['transcript'].layers["em_counts"]
         em_arr = em.toarray() if sp.issparse(em) else np.asarray(em)
         np.testing.assert_allclose(em_arr, refit, rtol=1e-5)
 
@@ -215,7 +214,7 @@ class TestWeightedAvgMode:
             columns=["T1", "T2", "T3", "T4"],
         )
         bad_infreps = np.ones((10, 10), dtype=np.float32)  # wrong shape
-        with pytest.raises(ValidationError, match="shape"):
+        with pytest.raises(ValueError, match="shape"):
             pp.refit_quantification(
                 ld, refit_df, mode="weighted_avg", infreps=bad_infreps,
             )
@@ -229,7 +228,7 @@ class TestWeightedAvgMode:
 class TestErrors:
     def test_unknown_mode_raises(self):
         ld = _make_ld_for_refit()
-        with pytest.raises(ValidationError, match="mode="):
+        with pytest.raises(ValueError, match="mode="):
             pp.refit_quantification(
                 ld, pd.DataFrame(np.zeros((3, 4)),
                                  index=["c1", "c2", "c3"],
@@ -239,7 +238,7 @@ class TestErrors:
 
     def test_bad_quant_type_raises(self):
         ld = _make_ld_for_refit()
-        with pytest.raises(ValidationError, match="quant must be"):
+        with pytest.raises(ValueError, match="quant must be"):
             pp.refit_quantification(ld, "not a matrix", mode="replace")
 
     def test_copy_returns_new_object(self):
@@ -252,5 +251,5 @@ class TestErrors:
         )
         new = pp.refit_quantification(ld, refit_df, mode="replace", copy=True)
         assert new is not ld
-        assert "em_counts" in new.tx.layers
-        assert "em_counts" not in ld.tx.layers
+        assert "em_counts" in new.mod["transcript"].layers
+        assert "em_counts" not in ld.mod['transcript'].layers

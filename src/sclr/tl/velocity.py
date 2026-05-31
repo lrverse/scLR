@@ -4,12 +4,12 @@ Two public functions, **identical algorithm** (a scVelo delegate),
 **different feature axis**:
 
 - :func:`gene_velocity` runs scVelo's kinetic model on
-  ``ldata.gene`` using ``mod['gene'].layers['unspliced' / 'spliced']``.
+  ``ldata.mod["gene"]`` using ``mod['gene'].layers['unspliced' / 'spliced']``.
   Mirrors a standard scVelo workflow with long-read-derived u/s
   layers. Convenience over algorithmic novelty.
 
 - :func:`isoform_velocity` does the same per-feature operation on
-  ``ldata.tx`` — **per-transcript** velocity. This is the long-read
+  ``ldata.mod["transcript"]`` — **per-transcript** velocity. This is the long-read
   niche: short reads simply cannot produce per-(cell, transcript)
   unspliced / spliced counts at honest resolution.
 
@@ -49,10 +49,8 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._constants import GENE, TRANSCRIPT
-from sclr._exceptions import ValidationError
 from sclr._resolvers import write_uns_payload
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["gene_velocity", "isoform_velocity"]
@@ -83,12 +81,12 @@ def gene_velocity(
 ) -> Optional[LongData]:
     """Gene-level RNA velocity via :mod:`scvelo`.
 
-    Reads ``ldata.gene.layers['unspliced']`` and ``['spliced']`` (populated
+    Reads ``ldata.mod["gene"].layers['unspliced']`` and ``['spliced']`` (populated
     by :func:`sclr.bam.classify_nascent_mature` with
     ``aggregate_to_gene=True``), fits scVelo's kinetic model, writes
     per-(cell, gene) ``velocity`` layer back, and lifts the model
     summary into the canonical addon §2.7 payload at
-    ``ldata.gene.uns[key_added]``.
+    ``ldata.mod["gene"].uns[key_added]``.
 
     Parameters
     ----------
@@ -104,7 +102,7 @@ def gene_velocity(
         Forwarded to :func:`scvelo.tl.velocity` (``min_shared_counts``).
         Genes below this co-expression threshold are skipped.
     use_rep
-        Embedding key on ``ldata.gene.obsm`` to use for the moments
+        Embedding key on ``ldata.mod["gene"].obsm`` to use for the moments
         k-NN. Default ``"X_pca"``; pass ``None`` to let scvelo build
         a fresh PCA from the spliced layer (slower for large data).
     n_pcs
@@ -121,7 +119,7 @@ def gene_velocity(
         Forwarded to :func:`scvelo.tl.velocity` (allows per-cluster
         γ — only meaningful with ``mode="dynamical"`` typically).
     key_added
-        Key written into ``ldata.gene.uns[key_added]``.
+        Key written into ``ldata.mod["gene"].uns[key_added]``.
     copy
         Standard scLR semantics.
 
@@ -130,12 +128,12 @@ def gene_velocity(
     ``ldata`` (or a copy when ``copy=True``); ``None`` otherwise. The
     in-place mutations are:
 
-    - ``ldata.gene.layers["velocity"]`` — per-(cell, gene) velocity
+    - ``ldata.mod["gene"].layers["velocity"]`` — per-(cell, gene) velocity
       estimate written by :func:`scvelo.tl.velocity`.
     - Per-gene ``var`` columns written by scVelo (``velocity_gamma``,
       ``velocity_r2``, ``velocity_genes``, …) — left in place for
       direct scVelo-compatible inspection.
-    - ``ldata.gene.uns[key_added]`` — addon §2.7 payload with keys
+    - ``ldata.mod["gene"].uns[key_added]`` — addon §2.7 payload with keys
       ``params`` (echo of the resolved knob set), ``summary``
       (``n_features_total``, ``n_features_kept``, ``n_cells``,
       ``mode``), and ``tables['fits']`` — a per-gene DataFrame indexed
@@ -154,7 +152,7 @@ def gene_velocity(
     ------
     ImportError
         scVelo not installed — install via ``pip install sclr[velocity]``.
-    ValidationError
+    ValueError
         ``mod['gene']`` missing required ``unspliced`` / ``spliced``
         layers; either layer sums to zero; ``mode`` not one of
         ``{"steady_state", "deterministic", "stochastic", "dynamical"}``.
@@ -163,7 +161,7 @@ def gene_velocity(
         ldata = ldata.copy()
     _run_velocity(
         ldata=ldata,
-        level=GENE,
+        level="gene",
         mode=mode,
         n_neighbors=n_neighbors,
         min_shared_counts=min_shared_counts,
@@ -195,12 +193,12 @@ def isoform_velocity(
 ) -> Optional[LongData]:
     """Transcript-level RNA velocity via :mod:`scvelo` — long-read niche.
 
-    Reads ``ldata.tx.layers['unspliced']`` and ``['spliced']``
+    Reads ``ldata.mod["transcript"].layers['unspliced']`` and ``['spliced']``
     (populated by :func:`sclr.bam.classify_nascent_mature` directly,
     without ``aggregate_to_gene``), fits scVelo per-transcript, writes
     per-(cell, transcript) ``velocity`` layer, and lifts the model
     summary into the addon §2.7 payload at
-    ``ldata.tx.uns[key_added]``.
+    ``ldata.mod["transcript"].uns[key_added]``.
 
     Caveats specific to per-transcript velocity
     -------------------------------------------
@@ -226,11 +224,11 @@ def isoform_velocity(
     -------
     ``ldata`` (or a copy when ``copy=True``); ``None`` otherwise.
     Mutations mirror :func:`gene_velocity` exactly, but on
-    ``ldata.tx``:
+    ``ldata.mod["transcript"]``:
 
-    - ``ldata.tx.layers["velocity"]`` — per-(cell, transcript) velocity.
+    - ``ldata.mod["transcript"].layers["velocity"]`` — per-(cell, transcript) velocity.
     - Per-transcript ``var`` columns written by scVelo.
-    - ``ldata.tx.uns[key_added]`` — addon §2.7 payload. The fits
+    - ``ldata.mod["transcript"].uns[key_added]`` — addon §2.7 payload. The fits
       table is indexed by ``tx_id`` (transcript identifier) — see
       :func:`gene_velocity` for the full column list (identical, the
       only difference is the index name).
@@ -239,7 +237,7 @@ def isoform_velocity(
     ------
     ImportError
         scVelo not installed — install via ``pip install sclr[velocity]``.
-    ValidationError
+    ValueError
         ``mod['transcript']`` missing required ``unspliced`` /
         ``spliced`` layers; either layer sums to zero; ``mode``
         unknown.
@@ -248,7 +246,7 @@ def isoform_velocity(
         ldata = ldata.copy()
     _run_velocity(
         ldata=ldata,
-        level=TRANSCRIPT,
+        level="transcript",
         mode=mode,
         n_neighbors=n_neighbors,
         min_shared_counts=min_shared_counts,
@@ -285,21 +283,25 @@ def _run_velocity(
 ) -> None:
     """Single source of truth for the scVelo pipeline at any level."""
     if mode not in ("steady_state", "deterministic", "stochastic", "dynamical"):
-        raise ValidationError(
+        raise ValueError(
             f"velocity: mode={mode!r}; expected one of "
             "'steady_state' / 'deterministic' / 'stochastic' / 'dynamical'."
         )
     scv = _import_scvelo()
-    if level == GENE:
-        ldata.require(GENE, _caller="tl.gene_velocity")
-        ad = ldata.gene
+    if level == "gene":
+        if "gene" not in ldata.mod:
+
+            raise ValueError("tl.gene_velocity" + f" requires modality {'gene'!r}.")
+        ad = ldata.mod["gene"]
         caller = "tl.gene_velocity"
-    elif level == TRANSCRIPT:
-        ldata.require(TRANSCRIPT, _caller="tl.isoform_velocity")
-        ad = ldata.tx
+    elif level == "transcript":
+        if "transcript" not in ldata.mod:
+
+            raise ValueError("tl.isoform_velocity" + f" requires modality {'transcript'!r}.")
+        ad = ldata.mod["transcript"]
         caller = "tl.isoform_velocity"
     else:
-        raise ValidationError(
+        raise ValueError(
             f"_run_velocity: unknown level={level!r}."
         )
     _check_velocity_layers(ad, caller=caller)
@@ -364,7 +366,7 @@ def _check_velocity_layers(ad: AnnData, *, caller: str) -> None:
     """Validate that u/s layers exist and are non-empty."""
     for layer in ("unspliced", "spliced"):
         if layer not in ad.layers:
-            raise ValidationError(
+            raise ValueError(
                 f"{caller}: required layer {layer!r} not present. Run "
                 "sclr.bam.classify_nascent_mature(ldata, bam_paths, ...) "
                 "first — that populates both 'unspliced' and 'spliced'."
@@ -374,7 +376,7 @@ def _check_velocity_layers(ad: AnnData, *, caller: str) -> None:
     u_total = float(u.sum()) if sp.issparse(u) else float(np.asarray(u).sum())
     s_total = float(s.sum()) if sp.issparse(s) else float(np.asarray(s).sum())
     if u_total <= 0 or s_total <= 0:
-        raise ValidationError(
+        raise ValueError(
             f"{caller}: layers['unspliced'].sum()={u_total:g}, "
             f"layers['spliced'].sum()={s_total:g}. At least one is "
             "empty — the BAM walk produced no usable molecules. Check "
@@ -398,7 +400,7 @@ def _lift_scvelo_payload(
     indexed by feature_id and surface it via
     :func:`write_uns_payload`.
     """
-    feature_id_col = "gene_id" if level == GENE else "tx_id"
+    feature_id_col = "gene_id" if level == "gene" else "tx_id"
     feature_index = pd.Index(
         list(ad.var_names.astype(str)), name=feature_id_col,
     )

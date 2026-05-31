@@ -19,7 +19,7 @@ two-step orchestration:
 
 This module never invents data: when the spatial side carries fewer
 spots than the LR side (or vice-versa), the intersection is taken
-and missing rows are reported as ``ValidationError`` rather than
+and missing rows are reported as ``ValueError`` rather than
 silently zeroed — the caller decides whether to subset or harmonize
 barcodes first.
 """
@@ -32,9 +32,9 @@ from typing import Any, Callable, Mapping, Optional
 import numpy as np
 import pandas as pd
 
-from sclr._exceptions import ValidationError
 from sclr.core.io import attach_gene_sr
-from sclr.core.longdata import LongData
+from sclr.pp.sections import mirror_obsm
+from lrdata import LongData, TranscriptCatalog
 
 
 # ---------------------------------------------------------------------------
@@ -66,7 +66,7 @@ def _coerce_coords_df(
     elif isinstance(coords, pd.DataFrame):
         df = coords.copy()
     else:
-        raise ValidationError(
+        raise ValueError(
             f"coords must be a DataFrame or file path; got {type(coords).__name__}."
         )
 
@@ -80,7 +80,7 @@ def _coerce_coords_df(
     })
     if out["barcode"].duplicated().any():
         n = int(out["barcode"].duplicated().sum())
-        raise ValidationError(
+        raise ValueError(
             f"coords table has {n} duplicate barcode rows. Deduplicate first."
         )
     return out
@@ -94,7 +94,7 @@ def _pick_one_column(df: pd.DataFrame, candidates: tuple[str, ...]) -> str:
     for c in candidates:
         if c in df.columns:
             return c
-    raise ValidationError(
+    raise ValueError(
         f"coords table is missing all of {candidates!r}; "
         f"have {list(df.columns)!r}. Pass the column name explicitly "
         f"(e.g. `barcode_col=`, `x_col=`, `y_col=`)."
@@ -113,17 +113,17 @@ def _attach_spatial(
     Parameters
     ----------
     require_all
-        When True (default), every ``ldata.gene.obs_name`` must have a
+        When True (default), every ``ldata.mod["gene"].obs_name`` must have a
         row in ``coords_df``. Mismatches raise — silently dropping
         spots would hide data corruption. Set False to intersect (keep
         only cells with coords; remaining cells dropped from LongData).
     """
     coords_by_bc = dict(zip(coords_df["barcode"], zip(coords_df["x"], coords_df["y"])))
-    cells = list(ldata.gene.obs_names)
+    cells = list(ldata.mod["gene"].obs_names)
     missing = [c for c in cells if c not in coords_by_bc]
     if missing:
         if require_all:
-            raise ValidationError(
+            raise ValueError(
                 f"_attach_spatial: {len(missing)} cells in LongData have no "
                 f"coords row (first few: {missing[:3]!r}). "
                 f"Either supply a complete coords table or pass "
@@ -131,17 +131,17 @@ def _attach_spatial(
             )
         keep = [c for c in cells if c in coords_by_bc]
         if not keep:
-            raise ValidationError(
+            raise ValueError(
                 "_attach_spatial: no overlap between LongData cells and "
                 "coords table."
             )
         ldata = _intersect_cells(ldata, keep)
 
     arr = np.asarray(
-        [coords_by_bc[c] for c in ldata.gene.obs_names], dtype=np.float64
+        [coords_by_bc[c] for c in ldata.mod["gene"].obs_names], dtype=np.float64
     )
-    ldata.gene.obsm["spatial"] = arr
-    ldata.mirror_obsm("spatial")
+    ldata.mod["gene"].obsm["spatial"] = arr
+    mirror_obsm(ldata, "spatial")
     if spatial_uns is not None:
         ldata.uns["spatial"] = spatial_uns
     return ldata
@@ -158,12 +158,41 @@ def _intersect_cells(ldata: LongData, keep: list[str]) -> LongData:
 
 def _validate_lr_reader_result(obj: Any, reader_name: str) -> LongData:
     if not isinstance(obj, LongData):
-        raise ValidationError(
+        raise ValueError(
             f"{reader_name}: lr_reader must return a LongData; got "
             f"{type(obj).__name__}. Pass a callable like `sclr.read_flames` "
             f"or `sclr.read_isoquant`."
         )
     return obj
+
+
+def _forwarded_contract_kwargs(
+    *,
+    catalog: "TranscriptCatalog | None",
+    bam_path: "str | Path | None",
+    sample_name: "str | None",
+    sample_col: str,
+    sample_meta: "Mapping[str, Any] | None",
+) -> dict[str, Any]:
+    """Pack scLR Reader Contract kwargs into a forwarding dict.
+
+    Only includes entries whose value is non-default, so that an
+    explicit ``lr_kwargs`` from the caller still wins via
+    ``setdefault``. ``sample_col`` is forwarded only when it deviates
+    from the default ``"sample_name"``.
+    """
+    out: dict[str, Any] = {}
+    if catalog is not None:
+        out["catalog"] = catalog
+    if bam_path is not None:
+        out["bam_path"] = bam_path
+    if sample_name is not None:
+        out["sample_name"] = sample_name
+    if sample_col != "sample_name":
+        out["sample_col"] = sample_col
+    if sample_meta is not None:
+        out["sample_meta"] = sample_meta
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -182,6 +211,11 @@ def read_visium_lr(
     count_file: str = "filtered_feature_bc_matrix.h5",
     load_images: bool = True,
     require_all_spots: bool = False,
+    catalog: "TranscriptCatalog | None" = None,
+    bam_path: "str | Path | None" = None,
+    sample_name: "str | None" = None,
+    sample_col: str = "sample_name",
+    sample_meta: "Mapping[str, Any] | None" = None,
 ) -> LongData:
     """Joint 10x Visium (short-read) + long-read reader.
 
@@ -221,7 +255,7 @@ def read_visium_lr(
     ------
     ImportError
         ``scanpy`` is not available.
-    ValidationError
+    ValueError
         ``lr_reader`` returned a non-LongData, or cells have no overlap
         with Visium spots after barcode harmonization.
     """
@@ -236,8 +270,14 @@ def read_visium_lr(
     )
     sr.var_names_make_unique()
 
+    merged_lr_kwargs = dict(lr_kwargs or {})
+    for k, v in _forwarded_contract_kwargs(
+        catalog=catalog, bam_path=bam_path, sample_name=sample_name,
+        sample_col=sample_col, sample_meta=sample_meta,
+    ).items():
+        merged_lr_kwargs.setdefault(k, v)
     ldata = _validate_lr_reader_result(
-        lr_reader(lr_path, **(lr_kwargs or {})),
+        lr_reader(lr_path, **merged_lr_kwargs),
         reader_name="read_visium_lr",
     )
 
@@ -247,7 +287,7 @@ def read_visium_lr(
     )
 
     if "spatial" not in sr.obsm:
-        raise ValidationError(
+        raise ValueError(
             "read_visium_lr: scanpy.read_visium produced an AnnData "
             "without obsm['spatial']. Pass load_images=True and ensure "
             "Space Ranger output is complete."
@@ -281,6 +321,11 @@ def read_slide_seq_lr(
     y_col: str | None = None,
     sep: str = ",",
     require_all_spots: bool = False,
+    catalog: "TranscriptCatalog | None" = None,
+    bam_path: "str | Path | None" = None,
+    sample_name: "str | None" = None,
+    sample_col: str = "sample_name",
+    sample_meta: "Mapping[str, Any] | None" = None,
 ) -> LongData:
     """Joint Curio Slide-seq (V1/V2) + long-read reader.
 
@@ -302,12 +347,22 @@ def read_slide_seq_lr(
         Use ``"\\t"`` for TSV.
     require_all_spots
         See :func:`read_visium_lr`.
+    catalog, bam_path, sample_name, sample_col, sample_meta
+        Forwarded to ``lr_reader`` per the scLR Reader Contract. Use
+        ``lr_kwargs`` instead if you want to override the same kwarg
+        with a different value per-reader.
     """
     coords_df = _coerce_coords_df(
         coords, barcode_col=barcode_col, x_col=x_col, y_col=y_col, sep=sep
     )
+    merged_lr_kwargs = dict(lr_kwargs or {})
+    for k, v in _forwarded_contract_kwargs(
+        catalog=catalog, bam_path=bam_path, sample_name=sample_name,
+        sample_col=sample_col, sample_meta=sample_meta,
+    ).items():
+        merged_lr_kwargs.setdefault(k, v)
     ldata = _validate_lr_reader_result(
-        lr_reader(lr_path, **(lr_kwargs or {})),
+        lr_reader(lr_path, **merged_lr_kwargs),
         reader_name="read_slide_seq_lr",
     )
     return _attach_spatial(ldata, coords_df, require_all=require_all_spots)
@@ -329,6 +384,11 @@ def read_stereo_lr(
     y_col: str | None = None,
     sep: str = "\t",
     require_all_spots: bool = False,
+    catalog: "TranscriptCatalog | None" = None,
+    bam_path: "str | Path | None" = None,
+    sample_name: "str | None" = None,
+    sample_col: str = "sample_name",
+    sample_meta: "Mapping[str, Any] | None" = None,
 ) -> LongData:
     """Joint Stereo-seq (BGI) + long-read reader.
 
@@ -337,12 +397,24 @@ def read_stereo_lr(
     reader takes the resulting per-bin coords TSV (columns
     ``barcode`` / ``x`` / ``y``, or your own names via ``*_col``)
     plus the LR matrix.
+
+    Parameters
+    ----------
+    catalog, bam_path, sample_name, sample_col, sample_meta
+        Forwarded to ``lr_reader`` per the scLR Reader Contract; see
+        :func:`read_slide_seq_lr`.
     """
     coords_df = _coerce_coords_df(
         coords, barcode_col=barcode_col, x_col=x_col, y_col=y_col, sep=sep
     )
+    merged_lr_kwargs = dict(lr_kwargs or {})
+    for k, v in _forwarded_contract_kwargs(
+        catalog=catalog, bam_path=bam_path, sample_name=sample_name,
+        sample_col=sample_col, sample_meta=sample_meta,
+    ).items():
+        merged_lr_kwargs.setdefault(k, v)
     ldata = _validate_lr_reader_result(
-        lr_reader(lr_path, **(lr_kwargs or {})),
+        lr_reader(lr_path, **merged_lr_kwargs),
         reader_name="read_stereo_lr",
     )
     return _attach_spatial(ldata, coords_df, require_all=require_all_spots)
@@ -366,6 +438,11 @@ def read_slide_tags(
     y_col: str | None = None,
     sep: str = ",",
     require_all_spots: bool = False,
+    catalog: "TranscriptCatalog | None" = None,
+    bam_path: "str | Path | None" = None,
+    sample_name: "str | None" = None,
+    sample_col: str = "sample_name",
+    sample_meta: "Mapping[str, Any] | None" = None,
 ):
     """Slide-tags adapter.
 
@@ -398,14 +475,14 @@ def read_slide_tags(
     missing = [c for c in snrna_cells if c not in coords_by_bc]
     if missing:
         if require_all_spots:
-            raise ValidationError(
+            raise ValueError(
                 f"read_slide_tags: {len(missing)} snRNA cells have no "
                 f"coords. Either drop them upstream or pass "
                 f"require_all_spots=False to intersect."
             )
         keep = [c for c in snrna_cells if c in coords_by_bc]
         if not keep:
-            raise ValidationError(
+            raise ValueError(
                 "read_slide_tags: no overlap between snRNA cells and coords."
             )
         snrna = snrna[keep].copy()
@@ -419,12 +496,18 @@ def read_slide_tags(
         return snrna
 
     if lr_path is None:
-        raise ValidationError(
+        raise ValueError(
             "read_slide_tags: `lr_reader` supplied without `lr_path`. "
             "Pass both or neither."
         )
+    merged_lr_kwargs = dict(lr_kwargs or {})
+    for k, v in _forwarded_contract_kwargs(
+        catalog=catalog, bam_path=bam_path, sample_name=sample_name,
+        sample_col=sample_col, sample_meta=sample_meta,
+    ).items():
+        merged_lr_kwargs.setdefault(k, v)
     ldata = _validate_lr_reader_result(
-        lr_reader(lr_path, **(lr_kwargs or {})),
+        lr_reader(lr_path, **merged_lr_kwargs),
         reader_name="read_slide_tags",
     )
     attach_gene_sr(

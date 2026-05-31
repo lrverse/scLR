@@ -17,7 +17,6 @@ import pytest
 
 import sclr.pl as pl
 from sclr import LongData
-from sclr._exceptions import ModalityMissingError, ValidationError
 
 
 # ---------------------------------------------------------------------------
@@ -39,11 +38,11 @@ def ldata_spatial_with_obs(ldata_spatial):
     """Add a categorical 'region' and a continuous 'score' obs column."""
     n = ldata_spatial.n_obs
     rng = np.random.default_rng(1)
-    ldata_spatial.gene.obs["region"] = pd.Categorical(
+    ldata_spatial.mod["gene"].obs["region"] = pd.Categorical(
         rng.choice(["A", "B", "C"], size=n),
         categories=["A", "B", "C"], ordered=False,
     )
-    ldata_spatial.gene.obs["score"] = rng.normal(0, 1, n)
+    ldata_spatial.mod["gene"].obs["score"] = rng.normal(0, 1, n)
     return ldata_spatial
 
 
@@ -54,7 +53,7 @@ def ldata_spatial_with_obs(ldata_spatial):
 
 class TestSmoke:
     def test_continuous_gene_value(self, ldata_spatial):
-        gene_id = ldata_spatial.gene.var_names[0]
+        gene_id = ldata_spatial.mod["gene"].var_names[0]
         ax = pl.spatial(ldata_spatial, value=gene_id, show=False)
         assert ax is not None
         plt.close(ax.figure)
@@ -73,14 +72,14 @@ class TestSmoke:
         plt.close(ax.figure)
 
     def test_passes_ax(self, ldata_spatial):
-        gene_id = ldata_spatial.gene.var_names[0]
+        gene_id = ldata_spatial.mod["gene"].var_names[0]
         fig, ax = plt.subplots()
         out = pl.spatial(ldata_spatial, value=gene_id, ax=ax, show=False)
         assert out is ax
         plt.close(fig)
 
     def test_saves_file(self, ldata_spatial, tmp_path):
-        gene_id = ldata_spatial.gene.var_names[0]
+        gene_id = ldata_spatial.mod["gene"].var_names[0]
         out = tmp_path / "sp.png"
         ax = pl.spatial(ldata_spatial, value=gene_id, show=False, save=out)
         assert out.exists() and out.stat().st_size > 0
@@ -94,18 +93,18 @@ class TestSmoke:
 
 class TestDispatch:
     def test_explicit_modality_override(self, ldata_spatial):
-        tx_id = ldata_spatial.tx.var_names[0]
+        tx_id = ldata_spatial.mod["transcript"].var_names[0]
         ax = pl.spatial(
             ldata_spatial, value=tx_id, modality="transcript", show=False,
         )
         plt.close(ax.figure)
 
     def test_modality_override_missing_raises(self, ldata_spatial):
-        with pytest.raises(ModalityMissingError):
+        with pytest.raises(ValueError):
             pl.spatial(ldata_spatial, value="anything", modality="junction", show=False)
 
     def test_value_not_found_raises(self, ldata_spatial):
-        with pytest.raises(ValidationError, match="not found"):
+        with pytest.raises(ValueError, match="not found"):
             pl.spatial(ldata_spatial, value="DEFINITELY_NOT_REAL", show=False)
 
     def test_obs_first_routes_to_obs(self, ldata_spatial_with_obs):
@@ -157,8 +156,8 @@ class TestContinuous:
 
     def test_nan_drawn_with_na_color(self, ldata_spatial_with_obs):
         # Make some scores NaN
-        ldata_spatial_with_obs.gene.obs["score"] = (
-            ldata_spatial_with_obs.gene.obs["score"]
+        ldata_spatial_with_obs.mod["gene"].obs["score"] = (
+            ldata_spatial_with_obs.mod["gene"].obs["score"]
             .where(np.arange(ldata_spatial_with_obs.n_obs) >= 5)  # first 5 → NaN
         )
         ax = pl.spatial(
@@ -266,19 +265,19 @@ class TestFrame:
 class TestCoordinates:
     def test_missing_obsm_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ValidationError, match="obsm"):
+        with pytest.raises(ValueError, match="obsm"):
             pl.spatial(ld, value=gene_adata.var_names[0], show=False)
 
     def test_obsm_wrong_shape_raises(self, ldata_spatial):
-        ldata_spatial.gene.obsm["spatial"] = np.zeros((ldata_spatial.n_obs, 1))
-        with pytest.raises(ValidationError, match="shape"):
-            pl.spatial(ldata_spatial, value=ldata_spatial.gene.var_names[0], show=False)
+        ldata_spatial.mod["gene"].obsm["spatial"] = np.zeros((ldata_spatial.n_obs, 1))
+        with pytest.raises(ValueError, match="shape"):
+            pl.spatial(ldata_spatial, value=ldata_spatial.mod["gene"].var_names[0], show=False)
 
     def test_custom_spatial_key(self, ldata_spatial):
         # Move coords to a custom key
-        ldata_spatial.gene.obsm["X_spatial"] = ldata_spatial.gene.obsm.pop("spatial")
+        ldata_spatial.mod["gene"].obsm["X_spatial"] = ldata_spatial.mod["gene"].obsm.pop("spatial")
         ax = pl.spatial(
-            ldata_spatial, value=ldata_spatial.gene.var_names[0],
+            ldata_spatial, value=ldata_spatial.mod["gene"].var_names[0],
             spatial_key="X_spatial", show=False,
         )
         plt.close(ax.figure)
@@ -292,9 +291,9 @@ class TestCoordinates:
 class TestLayer:
     def test_layer_reads_alternate_data(self, ldata_spatial):
         # Make a "log" layer that's clearly different from X
-        ldata_spatial.tx.layers["log"] = ldata_spatial.tx.X.copy()
-        ldata_spatial.tx.layers["log"].data = np.log1p(ldata_spatial.tx.layers["log"].data)
-        tx_id = ldata_spatial.tx.var_names[0]
+        ldata_spatial.mod["transcript"].layers["log"] = ldata_spatial.mod["transcript"].X.copy()
+        ldata_spatial.mod["transcript"].layers["log"].data = np.log1p(ldata_spatial.mod["transcript"].layers["log"].data)
+        tx_id = ldata_spatial.mod["transcript"].var_names[0]
         ax = pl.spatial(
             ldata_spatial, value=tx_id, modality="transcript",
             layer="log", show=False,
@@ -302,8 +301,8 @@ class TestLayer:
         plt.close(ax.figure)
 
     def test_unknown_layer_raises(self, ldata_spatial):
-        tx_id = ldata_spatial.tx.var_names[0]
-        with pytest.raises(ValidationError, match="layer"):
+        tx_id = ldata_spatial.mod["transcript"].var_names[0]
+        with pytest.raises(ValueError, match="layer"):
             pl.spatial(
                 ldata_spatial, value=tx_id, modality="transcript",
                 layer="not_a_layer", show=False,

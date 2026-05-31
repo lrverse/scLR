@@ -34,8 +34,6 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from sclr._constants import GENE, GENE_SR
-from sclr._exceptions import ValidationError
 from sclr._resolvers import (
     resolve_counts_matrix,
     resolve_gene_groups,
@@ -50,7 +48,7 @@ from sclr._stats._rbp import (
     rbp_target_correlation,
 )
 from sclr._stats._topology import dominant_fraction_matrix, dominant_tx_per_gene
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["rbp_association"]
@@ -77,7 +75,7 @@ def _expression_matrix(
         X = ad.X
     else:
         if layer not in ad.layers:
-            raise ValidationError(
+            raise ValueError(
                 f"rbp_association: expression_layer={layer!r} not in "
                 f"{expression_modality}.layers (have "
                 f"{sorted(ad.layers.keys())})."
@@ -94,20 +92,20 @@ def _module_activity_matrix(
     ldata: LongData,
     *,
     target_key: str,
-    feature_modality: str = GENE,
+    feature_modality: str = "gene",
     counts_layer: Optional[str] = None,
     cached_dominant_layer: Optional[str] = None,
 ) -> pd.DataFrame:
     """Per-cell mean dominant-tx fraction over each module's member genes.
 
-    Reads modules from ``ldata.gene.uns[target_key]["tables"]["modules"]``
+    Reads modules from ``ldata.mod["gene"].uns[target_key]["tables"]["modules"]``
     (long-form: module, feature_id) and the dominant-fraction matrix
     from either the cached gene layer or recomputed transiently from
     transcript counts.
     """
     mod_ad = resolve_modality(ldata, feature_modality)
     if target_key not in mod_ad.uns:
-        raise ValidationError(
+        raise ValueError(
             f"rbp_association: target='module' but {target_key!r} not "
             f"in {feature_modality}.uns. Run sclr.tl.coordinated_splicing first."
         )
@@ -120,8 +118,7 @@ def _module_activity_matrix(
         arr = np.asarray(mod_ad.layers[cached_dominant_layer], dtype=np.float64)
         dfm = pd.DataFrame(arr, index=mod_ad.obs_names, columns=mod_ad.var_names)
     else:
-        from sclr._constants import TRANSCRIPT
-        tx_ad = resolve_modality(ldata, TRANSCRIPT)
+        tx_ad = resolve_modality(ldata, "transcript")
         gene_groups = resolve_gene_groups(tx_ad)
         dom = dominant_tx_per_gene(
             tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
@@ -152,13 +149,12 @@ def _feature_usage_matrix(
     cached_dominant_layer: Optional[str] = None,
 ) -> pd.DataFrame:
     """Per-cell dominant-tx fraction for an explicit list of gene_ids."""
-    from sclr._constants import TRANSCRIPT
-    gene_ad = resolve_modality(ldata, GENE)
+    gene_ad = resolve_modality(ldata, "gene")
     if cached_dominant_layer is not None and cached_dominant_layer in gene_ad.layers:
         arr = np.asarray(gene_ad.layers[cached_dominant_layer], dtype=np.float64)
         dfm = pd.DataFrame(arr, index=gene_ad.obs_names, columns=gene_ad.var_names)
         return dfm.loc[:, [g for g in feature_ids if g in dfm.columns]]
-    tx_ad = resolve_modality(ldata, TRANSCRIPT)
+    tx_ad = resolve_modality(ldata, "transcript")
     gene_groups = resolve_gene_groups(tx_ad)
     dom = dominant_tx_per_gene(
         tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
@@ -177,7 +173,7 @@ def rbp_association(
     target: Literal["module", "feature", "differential_feature"] = "module",
     target_key: Optional[str] = None,
     target_features: Optional[Sequence[str]] = None,
-    expression_modality: str = GENE,
+    expression_modality: str = "gene",
     expression_layer: Optional[str] = None,
     rbp_list: Union[str, Sequence[str]] = "curated_splicing_human",
     groupby: Optional[str] = None,
@@ -237,14 +233,14 @@ def rbp_association(
         rbp_genes=rbp_genes, layer=expression_layer,
     )
     if expr.empty:
-        raise ValidationError(
+        raise ValueError(
             "rbp_association: no requested RBP gene symbol is present in "
             f"mod[{expression_modality!r}].var_names. Pass a different "
             "expression_modality or a list compatible with your panel."
         )
 
     cluster_labels = (
-        resolve_obs_groups(ldata, groupby, modality=GENE)
+        resolve_obs_groups(ldata, groupby, modality="gene")
         if groupby is not None else None
     )
 
@@ -257,7 +253,7 @@ def rbp_association(
             cached_dominant_layer=cached_dominant_layer,
         )
         if target_matrix.empty:
-            raise ValidationError(
+            raise ValueError(
                 "rbp_association: target='module' but no module activity "
                 f"found in gene.uns[{target_key!r}]. Run "
                 "sclr.tl.coordinated_splicing with detect_modules=True."
@@ -268,12 +264,12 @@ def rbp_association(
             cluster_labels=cluster_labels,
             min_cells_per_group=min_cells_per_group,
             target_type="module",
-            target_modality=GENE,
+            target_modality="gene",
             expression_modality=expression_modality,
         )
     elif target == "feature":
         if target_features is None:
-            raise ValidationError(
+            raise ValueError(
                 "rbp_association: target='feature' requires target_features=..."
             )
         target_matrix = _feature_usage_matrix(
@@ -282,7 +278,7 @@ def rbp_association(
             cached_dominant_layer=cached_dominant_layer,
         )
         if target_matrix.empty:
-            raise ValidationError(
+            raise ValueError(
                 "rbp_association: no usable target features after dominant-"
                 "fraction computation."
             )
@@ -292,12 +288,12 @@ def rbp_association(
             cluster_labels=cluster_labels,
             min_cells_per_group=min_cells_per_group,
             target_type="feature",
-            target_modality=GENE,
+            target_modality="gene",
             expression_modality=expression_modality,
         )
     elif target == "differential_feature":
         if not all([condition, group_a, group_b, target_features]):
-            raise ValidationError(
+            raise ValueError(
                 "rbp_association: target='differential_feature' requires "
                 "condition=, group_a=, group_b=, target_features=."
             )
@@ -306,7 +302,7 @@ def rbp_association(
             counts_layer=counts_layer,
             cached_dominant_layer=cached_dominant_layer,
         )
-        cond_series = resolve_obs_groups(ldata, condition, modality=GENE)
+        cond_series = resolve_obs_groups(ldata, condition, modality="gene")
         res = rbp_differential_correlation(
             target_matrix=target_matrix,
             expression_matrix=expr,
@@ -314,11 +310,11 @@ def rbp_association(
             group_a=str(group_a), group_b=str(group_b),
             min_cells_per_group=min_cells_per_group,
             target_type="differential_feature",
-            target_modality=GENE,
+            target_modality="gene",
             expression_modality=expression_modality,
         )
     else:
-        raise ValidationError(
+        raise ValueError(
             f"rbp_association: unknown target={target!r}."
         )
 

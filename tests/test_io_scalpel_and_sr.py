@@ -18,8 +18,8 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr import LongData, attach_gene_sr, read_scalpel, read_visium_sr
-from sclr._constants import VAR_APA_COLS, VAR_GENE_SR_COLS
-from sclr._exceptions import ValidationError
+from sclr.core.io import VAR_GENE_SR_COLS
+from sclr.bam.apa import VAR_APA_COLS
 
 
 # ---------------------------------------------------------------------------
@@ -126,7 +126,7 @@ class TestReadScalpel:
         # Rename to add a second file; require sample= to disambiguate.
         second = tmp_path / "other_APADGE.txt"
         second.write_text(scalpel_apadge_file.read_text())
-        with pytest.raises(ValidationError, match="multiple"):
+        with pytest.raises(ValueError, match="multiple"):
             read_scalpel(tmp_path)
         # Pin to the original via sample=
         ad = read_scalpel(tmp_path, sample="demo")
@@ -134,10 +134,10 @@ class TestReadScalpel:
 
     def test_attach_to_ldata(self, scalpel_apadge_file, ldata_3cells):
         ad = read_scalpel(scalpel_apadge_file, ldata=ldata_3cells)
-        assert ldata_3cells.has_apa
-        # Cells aligned to ldata.gene.obs_names order
-        assert list(ldata_3cells.apa.obs_names) == list(ldata_3cells.gene.obs_names)
-        assert ad is ldata_3cells.apa
+        assert ("apa" in ldata_3cells.mod)
+        # Cells aligned to ldata.mod["gene"].obs_names order
+        assert list(ldata_3cells.mod["apa"].obs_names) == list(ldata_3cells.mod["gene"].obs_names)
+        assert ad is ldata_3cells.mod["apa"]
 
     def test_attach_with_missing_cells_uses_zero_rows(self, tmp_path, ldata_3cells):
         # SCALPEL output only covers 2 of the 3 ldata cells.
@@ -151,8 +151,8 @@ class TestReadScalpel:
         f = tmp_path / "subset_APADGE.txt"
         df.to_csv(f, sep="\t")
         read_scalpel(f, ldata=ldata_3cells)
-        X = np.asarray(ldata_3cells.apa.X.todense(), dtype=np.int32).ravel()
-        cells = list(ldata_3cells.apa.obs_names)
+        X = np.asarray(ldata_3cells.mod["apa"].X.todense(), dtype=np.int32).ravel()
+        cells = list(ldata_3cells.mod["apa"].obs_names)
         assert X[cells.index("cell_0001-1")] == 5
         assert X[cells.index("cell_0002-1")] == 10
         # Missing cell got a zero row.
@@ -166,7 +166,7 @@ class TestReadScalpel:
         )
         f = tmp_path / "off_APADGE.txt"
         df.to_csv(f, sep="\t")
-        with pytest.raises(ValidationError, match="no overlap"):
+        with pytest.raises(ValueError, match="no overlap"):
             read_scalpel(f, ldata=ldata_3cells)
 
     def test_missing_separator_raises(self, tmp_path):
@@ -176,7 +176,7 @@ class TestReadScalpel:
         )
         f = tmp_path / "bad_APADGE.txt"
         df.to_csv(f, sep="\t")
-        with pytest.raises(ValidationError, match=r"\*\*\*"):
+        with pytest.raises(ValueError, match=r"\*\*\*"):
             read_scalpel(f)
 
 
@@ -255,13 +255,13 @@ class TestAttachGeneSr:
             var=pd.DataFrame(index=[f"SR_GENE_{i}" for i in range(4)]),
         )
         attach_gene_sr(ldata_3cells, sr, platform="Illumina-Visium")
-        assert ldata_3cells.has_gene_sr
-        assert list(ldata_3cells.gene_sr.obs_names) == list(
-            ldata_3cells.gene.obs_names
+        assert ("gene_sr" in ldata_3cells.mod)
+        assert list(ldata_3cells.mod["gene_sr"].obs_names) == list(
+            ldata_3cells.mod["gene"].obs_names
         )
-        assert (ldata_3cells.gene_sr.var["platform"] == "Illumina-Visium").all()
+        assert (ldata_3cells.mod["gene_sr"].var["platform"] == "Illumina-Visium").all()
         for col in VAR_GENE_SR_COLS:
-            assert col in ldata_3cells.gene_sr.var.columns
+            assert col in ldata_3cells.mod["gene_sr"].var.columns
 
     def test_attaches_with_zero_rows_for_missing_cells(self, ldata_3cells):
         # SR has only 2 of 3 cells. Missing cell becomes a zero row.
@@ -271,8 +271,8 @@ class TestAttachGeneSr:
             var=pd.DataFrame(index=[f"SR_GENE_{i}" for i in range(4)]),
         )
         attach_gene_sr(ldata_3cells, sr)
-        X = np.asarray(ldata_3cells.gene_sr.X.todense(), dtype=np.float32)
-        cells = list(ldata_3cells.gene_sr.obs_names)
+        X = np.asarray(ldata_3cells.mod["gene_sr"].X.todense(), dtype=np.float32)
+        cells = list(ldata_3cells.mod["gene_sr"].obs_names)
         i_missing = cells.index("cell_0003-1")
         assert X[i_missing].sum() == 0
         i_present = cells.index("cell_0001-1")
@@ -288,7 +288,7 @@ class TestAttachGeneSr:
         )
         attach_gene_sr(ldata_3cells, sr)
         # After harmonization, the gene_sr obs_names are aligned to LR canonical.
-        assert "cell_0001-1" in ldata_3cells.gene_sr.obs_names
+        assert "cell_0001-1" in ldata_3cells.mod["gene_sr"].obs_names
 
     def test_no_overlap_raises(self, ldata_3cells):
         sr = AnnData(
@@ -296,5 +296,5 @@ class TestAttachGeneSr:
             obs=pd.DataFrame(index=["foreign_bc_1", "foreign_bc_2"]),
             var=pd.DataFrame(index=["SR_A"]),
         )
-        with pytest.raises(ValidationError, match="no cell overlap"):
+        with pytest.raises(ValueError, match="no cell overlap"):
             attach_gene_sr(ldata_3cells, sr)

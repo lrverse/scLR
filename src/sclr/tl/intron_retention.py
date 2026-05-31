@@ -14,7 +14,7 @@ from typing import Optional
 
 import pandas as pd
 
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.tl.dsplice import DSPLICEMethod, dsplice
 
 
@@ -47,14 +47,14 @@ def intron_retention(
         key_added=key_added, copy=False,
     )
 
-    if ldata.has_events and key_added in ldata.event.uns:
-        ri_var = ldata.event.var
+    if ("event" in ldata.mod) and key_added in ldata.mod["event"].uns:
+        ri_var = ldata.mod["event"].var
         if "ri_approximate" in ri_var.columns:
-            res = ldata.event.uns[key_added]["results"]
+            res = ldata.mod["event"].uns[key_added]["results"]
             if len(res) > 0:
                 flag_map = dict(zip(ri_var.index, ri_var["ri_approximate"].astype(bool)))
                 res = res.copy()
                 res["approximate"] = res.index.get_level_values("event_id").map(flag_map)
-                ldata.event.uns[key_added]["results"] = res
+                ldata.mod["event"].uns[key_added]["results"] = res
 
     return ldata if copy else None

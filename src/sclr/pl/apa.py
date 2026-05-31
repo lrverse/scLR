@@ -32,9 +32,7 @@ import scipy.sparse as sp
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from sclr._constants import APA
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -105,7 +103,7 @@ def apa_volcano(
 ) -> Axes:
     """Volcano plot of :func:`sclr.tl.apa_test` results for one group pair.
 
-    The result table at ``ldata.apa.uns[key]['results']`` carries one
+    The result table at ``ldata.mod['apa'].uns[key]['results']`` carries one
     row per ``(gene_id, group_a, group_b)``. Each row's ``delta_pi``
     measures the magnitude of the dominant-site shift between groups
     (signed by which group the dominant site is up in); ``top_site_id``
@@ -116,9 +114,9 @@ def apa_volcano(
     Parameters
     ----------
     ldata
-        Container; reads ``ldata.apa.uns[key]['results']``.
+        Container; reads ``ldata.mod['apa'].uns[key]['results']``.
     key
-        Key under ``ldata.apa.uns`` (default ``"apa_test"``; matches the
+        Key under ``ldata.mod['apa'].uns`` (default ``"apa_test"``; matches the
         ``key_added`` default of :func:`sclr.tl.apa_test`).
     group_a, group_b
         The pairwise comparison to plot. If both are ``None`` and the
@@ -139,7 +137,7 @@ def apa_volcano(
         ``"p"`` / ``"effect"`` — see :func:`sclr.pl.dtu_volcano`).
         Eligible points are those categorised as ``up`` or ``down``.
     label_col
-        Column on ``ldata.gene.var`` used as the gene-label text. ``None``
+        Column on ``ldata.mod['gene'].var`` used as the gene-label text. ``None``
         labels with the raw ``gene_id``; ``"gene_name"`` is typical.
     label_with_site
         When True, append the row's ``top_site_id`` to each gene label
@@ -175,8 +173,8 @@ def apa_volcano(
 
     Raises
     ------
-    ValidationError
-        APA results missing, columns missing, group pair ambiguous /
+    ValueError
+        "apa" results missing, columns missing, group pair ambiguous /
         not found, ``category_order`` invalid, ``label_with_site=True``
         but the result table lacks ``top_site_id``.
     """
@@ -185,7 +183,7 @@ def apa_volcano(
     _validate_columns(sub, pvalue_col, effect_col)
     validate_category_order(category_order, caller="pl.apa_volcano")
     if label_with_site and "top_site_id" not in sub.columns:
-        raise ValidationError(
+        raise ValueError(
             "pl.apa_volcano: label_with_site=True but result table has no "
             "'top_site_id' column. Re-run tl.apa_test with a recent scLR "
             "version, or pass label_with_site=False."
@@ -202,7 +200,7 @@ def apa_volcano(
         ax,
         figsize=figsize,
         frameon=True,
-        title=title if title is not None else f"APA: {ga} vs {gb}",
+        title=title if title is not None else f"apa: {ga} vs {gb}",
         xlabel=(
             xlabel if xlabel is not None
             else f"{effect_col} ({gb} − {ga}, dominant polyA site)"
@@ -295,7 +293,7 @@ def apa_pie(
 ) -> Figure:
     """Per-group pie/donut of polyA-site usage for a single gene.
 
-    For each unique value of ``ldata.gene.obs[groupby]``, one pie is
+    For each unique value of ``ldata.mod['gene'].obs[groupby]``, one pie is
     drawn whose slices are the gene's polyA sites — sorted by overall
     usage, with the long tail (anything beyond ``top_n`` sites) collapsed
     into an ``"_other"`` slice. Colours are stable across panels so the
@@ -306,13 +304,13 @@ def apa_pie(
     ldata
         Container; ``mod["apa"]`` must be present.
     gene
-        Gene ID; selects polyA sites via ``ldata.apa.var["gene_id"]``.
+        Gene ID; selects polyA sites via ``ldata.mod['apa'].var["gene_id"]``.
     groupby
-        Column on ``ldata.gene.obs`` carrying the categorical
+        Column on ``ldata.mod['gene'].obs`` carrying the categorical
         partitioning (cluster, region, condition, …).
     sites
         Optional explicit list of site IDs to keep (must all live in
-        ``ldata.apa.var_names`` and belong to ``gene``). Overrides the
+        ``ldata.mod['apa'].var_names`` and belong to ``gene``). Overrides the
         automatic ``top_n`` selection — when given, all listed sites
         are kept and ``_other`` collapses the residual.
     layer
@@ -373,32 +371,34 @@ def apa_pie(
 
     Raises
     ------
-    ValidationError
-        APA modality missing, ``groupby`` not in ``gene.obs``, ``gene``
+    ValueError
+        "apa" modality missing, ``groupby`` not in ``gene.obs``, ``gene``
         has no polyA sites, ``layer`` unknown, ``aggregate`` /
         ``donut_width`` invalid.
     """
-    ldata.require(APA, _caller="pl.apa_pie")
-    apa_ad = ldata.apa
+    if "apa" not in ldata.mod:
+
+        raise ValueError("pl.apa_pie requires modality 'apa'.")
+    apa_ad = ldata.mod['apa']
     if "gene_id" not in apa_ad.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "pl.apa_pie: mod['apa'].var has no 'gene_id' column. The "
             "SCALPEL and bam.recover_apa_from_bam readers populate it."
         )
     groups = get_obs_column(ldata, groupby, kwarg_name="groupby")
     if aggregate not in ("sum", "mean_proportion"):
-        raise ValidationError(
+        raise ValueError(
             f"pl.apa_pie: aggregate={aggregate!r}; expected 'sum' or "
             "'mean_proportion'."
         )
     if donut and not (0.0 < donut_width < 1.0):
-        raise ValidationError(
+        raise ValueError(
             f"pl.apa_pie: donut_width={donut_width!r}; expected a value in (0, 1)."
         )
 
     site_ids = _resolve_apa_sites(apa_ad, gene, sites)
     if not site_ids:
-        raise ValidationError(
+        raise ValueError(
             f"pl.apa_pie: gene {gene!r} has no polyA sites in mod['apa']."
         )
 
@@ -465,7 +465,7 @@ def apa_pie(
         )
 
     agg_pretty = "Σ counts" if aggregate == "sum" else "mean π̄"
-    fig.suptitle(f"{gene} — APA usage by {groupby} ({agg_pretty})", fontsize=11)
+    fig.suptitle(f"{gene} — apa usage by {groupby} ({agg_pretty})", fontsize=11)
     fig.tight_layout(rect=(0, 0, 0.97 if legend else 1.0, 0.96))
     return _finalize_fig(fig, show=show, save=save)
 
@@ -476,34 +476,34 @@ def apa_pie(
 
 
 def _fetch_apa_results(ldata: LongData, key: str) -> pd.DataFrame:
-    """Fetch and validate ``ldata.apa.uns[key]['results']`` for plotting."""
-    if APA not in ldata.mod:
-        raise ValidationError(
+    """Fetch and validate ``ldata.mod['apa'].uns[key]['results']`` for plotting."""
+    if "apa" not in ldata.mod:
+        raise ValueError(
             "pl.apa_volcano: ldata has no mod['apa']. Build it with "
             "sclr.read_scalpel or sclr.bam.recover_apa_from_bam, then run "
             "sclr.tl.apa_test."
         )
-    apa_ad = ldata.apa
+    apa_ad = ldata.mod['apa']
     if key not in apa_ad.uns:
-        raise ValidationError(
-            f"pl.apa_volcano: ldata.apa.uns has no key {key!r}; available: "
+        raise ValueError(
+            f"pl.apa_volcano: ldata.mod['apa'].uns has no key {key!r}; available: "
             f"{sorted(apa_ad.uns)}. Run sclr.tl.apa_test(...) first."
         )
     payload = apa_ad.uns[key]
     if not isinstance(payload, Mapping) or "results" not in payload:
-        raise ValidationError(
-            f"pl.apa_volcano: ldata.apa.uns[{key!r}] does not contain a "
+        raise ValueError(
+            f"pl.apa_volcano: ldata.mod['apa'].uns[{key!r}] does not contain a "
             f"'results' DataFrame (got {type(payload).__name__})."
         )
     df = payload["results"]
     if not isinstance(df, pd.DataFrame):
-        raise ValidationError(
-            f"pl.apa_volcano: ldata.apa.uns[{key!r}]['results'] must be a "
+        raise ValueError(
+            f"pl.apa_volcano: ldata.mod['apa'].uns[{key!r}]['results'] must be a "
             f"DataFrame, got {type(df).__name__}."
         )
     if df.empty:
-        raise ValidationError(
-            f"pl.apa_volcano: ldata.apa.uns[{key!r}]['results'] is empty — "
+        raise ValueError(
+            f"pl.apa_volcano: ldata.mod['apa'].uns[{key!r}]['results'] is empty — "
             "nothing to plot. tl.apa_test may have rejected every gene "
             "(check min_reads / min_sites_per_gene)."
         )
@@ -518,7 +518,7 @@ def _select_pair(
     """Return ``(subset, group_a, group_b)`` for the requested pair."""
     pair_levels = ("group_a", "group_b")
     if not all(lvl in df.index.names for lvl in pair_levels):
-        raise ValidationError(
+        raise ValueError(
             f"pl.apa_volcano: results index must have levels {pair_levels}; "
             f"got {df.index.names}."
         )
@@ -533,20 +533,20 @@ def _select_pair(
         if len(available_pairs) == 1:
             ga, gb = available_pairs[0]
         else:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.apa_volcano: multiple group pairs in results "
                 f"({len(available_pairs)}); pass group_a= and group_b= "
                 f"to disambiguate. Available pairs: {available_pairs[:6]}..."
             )
     elif group_a is None or group_b is None:
-        raise ValidationError(
+        raise ValueError(
             "pl.apa_volcano: pass BOTH group_a and group_b, or neither "
             "(in which case the pair is auto-detected when unique)."
         )
     else:
         ga, gb = group_a, group_b
         if (ga, gb) not in available_pairs:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.apa_volcano: pair ({ga!r}, {gb!r}) not in results. "
                 f"Available pairs: {available_pairs[:6]}..."
             )
@@ -559,19 +559,19 @@ def _validate_columns(sub: pd.DataFrame, pvalue_col: str, effect_col: str) -> No
     """Raise if the per-pair sub-table lacks ``pvalue_col`` or ``effect_col``."""
     missing = [c for c in (pvalue_col, effect_col) if c not in sub.columns]
     if missing:
-        raise ValidationError(
+        raise ValueError(
             f"pl.apa_volcano: result columns missing: {missing!r}; "
             f"available: {sorted(sub.columns)}."
         )
 
 
 def _row_gene_ids(sub: pd.DataFrame) -> np.ndarray:
-    """Return the per-row gene_id array from the per-pair APA sub-table."""
+    """Return the per-row gene_id array from the per-pair "apa" sub-table."""
     if "gene_id" in sub.index.names:
         return sub.index.get_level_values("gene_id").to_numpy()
     if "gene_id" in sub.columns:
         return sub["gene_id"].to_numpy()
-    raise ValidationError(
+    raise ValueError(
         "pl.apa_volcano: result table has no gene_id column nor index level."
     )
 
@@ -587,11 +587,11 @@ def _build_labels(
     if label_col is None:
         names: list[str] = [str(g) for g in gene_ids]
     else:
-        var = ldata.gene.var
+        var = ldata.mod['gene'].var
         if label_col not in var.columns:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.apa_volcano: label_col={label_col!r} not in "
-                f"ldata.gene.var.columns; available: "
+                f"ldata.mod['gene'].var.columns; available: "
                 f"{list(var.columns)[:8]}..."
             )
         series = var[label_col]
@@ -627,18 +627,18 @@ def _resolve_apa_sites(
     if sites is None:
         return gene_site_ids
     if not gene_site_ids:
-        raise ValidationError(
+        raise ValueError(
             f"pl.apa_pie: gene {gene!r} has no polyA sites in mod['apa']."
         )
     bad = [s for s in sites if s not in apa_ad.var_names]
     if bad:
-        raise ValidationError(
+        raise ValueError(
             f"pl.apa_pie: sites not in mod['apa'].var_names: {bad!r}."
         )
     gene_set = set(gene_site_ids)
     wrong_gene = [s for s in sites if s not in gene_set]
     if wrong_gene:
-        raise ValidationError(
+        raise ValueError(
             f"pl.apa_pie: sites {wrong_gene!r} are not assigned to "
             f"gene {gene!r}."
         )
@@ -651,7 +651,7 @@ def _dense_subset(apa_ad, site_ids: list[str], *, layer: Optional[str]) -> np.nd
         X = apa_ad[:, site_ids].X
     else:
         if layer not in apa_ad.layers:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.apa_pie: layer {layer!r} not found on mod['apa']; "
                 f"available: {sorted(apa_ad.layers)}."
             )

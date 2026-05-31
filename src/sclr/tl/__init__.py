@@ -1,4 +1,13 @@
-"""Analysis tools for :class:`~sclr.LongData`.
+"""Analysis tools for :class:`~lrdata.LongData`.
+
+Catalog-enrichment (module-level on a :class:`~lrdata.TranscriptCatalog`,
+not methods on the catalog itself, mirroring muon's ``muon.tl.*``):
+
+- :func:`classify_sqanti` — SQANTI3-style novelty category per transcript
+- :func:`predict_productivity` — FLAIR-style PRO/PTC/NST/NGO labels
+- :func:`score_motifs` — MaxEntScan / SpliceAI splice-site scores
+
+Differential / state analyses on a :class:`~lrdata.LongData`:
 
 - :func:`dtu` — differential transcript usage (4 methods)
 - :func:`die` — Joglekar/Tilgner DIE (top-K isoforms + Fisher/χ²)
@@ -26,11 +35,14 @@ from sclr.tl.dtu_vs_dge import classify_dtu_vs_dge
 from sclr.tl.embed import joint_embedding
 from sclr.tl.intron_retention import intron_retention
 from sclr.tl.isoform_diversity import isoform_diversity
+from sclr.tl.junction_motif import score_motifs
 from sclr.tl.markers import markers
+from sclr.tl.productivity import predict_productivity
 from sclr.tl.rbp_association import rbp_association
 from sclr.tl.region import celltype_isoform_matrix, region_isoform_marker
 from sclr.tl.spatial_isoform_test import spatial_isoform_test
 from sclr.tl.splicing_variability import splicing_variability
+from sclr.tl.sqanti import classify_sqanti
 from sclr.tl.switch import switch
 from sclr.tl.traj_switch import traj_switch
 from sclr.tl.velocity import gene_velocity, isoform_velocity
@@ -42,6 +54,7 @@ __all__ = [
     "apa_test",
     "celltype_isoform_matrix",
     "classify_dtu_vs_dge",
+    "classify_sqanti",
     "cluster_by_splicing",
     "coordinated_splicing",
     "die",
@@ -49,16 +62,18 @@ __all__ = [
     "differential_variability",
     "dsplice",
     "dtu",
+    "gene_velocity",
     "intron_retention",
     "isoform_diversity",
+    "isoform_velocity",
     "joint_embedding",
     "markers",
+    "predict_productivity",
     "rbp_association",
     "region_isoform_marker",
+    "score_motifs",
     "spatial_isoform_test",
     "splicing_variability",
-    "gene_velocity",
-    "isoform_velocity",
     "switch",
     "traj_switch",
     "wnn",

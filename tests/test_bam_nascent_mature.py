@@ -57,7 +57,6 @@ from anndata import AnnData
 pysam = pytest.importorskip("pysam")
 
 from sclr import LongData, TranscriptCatalog, bam
-from sclr._exceptions import CatalogError, ValidationError
 
 
 REF_NAME = "chr1"
@@ -122,7 +121,7 @@ def cat_two_tx():
 
 
 @pytest.fixture
-def ld_2cells(cat_two_tx):
+def ld_2cells(cat_two_tx, classify_bam):
     obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS)
     gene_ad = AnnData(
         X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
@@ -134,8 +133,11 @@ def ld_2cells(cat_two_tx):
         var=pd.DataFrame({"gene_id": ["G", "G"]},
                         index=["TX_short", "TX_long"]),
     )
-    return LongData({"gene": gene_ad, "transcript": tx_ad},
-                    catalog=cat_two_tx)
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad},
+                  catalog=cat_two_tx)
+    ld.obs["raw_barcode"] = RAW_BCS
+    ld.add_bam(str(classify_bam), sample_name="sample1")
+    return ld
 
 
 def _make_header():
@@ -231,29 +233,29 @@ def classify_bam(tmp_path):
 
 class TestSmoke:
     def test_returns_anndata_tuple(self, ld_2cells, classify_bam):
-        out = bam.classify_nascent_mature(ld_2cells, str(classify_bam))
+        out = bam.classify_nascent_mature(ld_2cells)
         assert isinstance(out, tuple) and len(out) == 2
         tx_ad, gene_ad = out
-        assert tx_ad is ld_2cells.tx
-        assert gene_ad is ld_2cells.gene
+        assert tx_ad is ld_2cells.mod["transcript"]
+        assert gene_ad is ld_2cells.mod["gene"]
 
     def test_layers_attached(self, ld_2cells, classify_bam):
-        bam.classify_nascent_mature(ld_2cells, str(classify_bam))
-        assert "unspliced" in ld_2cells.tx.layers
-        assert "spliced" in ld_2cells.tx.layers
+        bam.classify_nascent_mature(ld_2cells)
+        assert "unspliced" in ld_2cells.mod["transcript"].layers
+        assert "spliced" in ld_2cells.mod["transcript"].layers
         # gene-level layers attached by default
-        assert "unspliced" in ld_2cells.gene.layers
-        assert "spliced" in ld_2cells.gene.layers
+        assert "unspliced" in ld_2cells.mod["gene"].layers
+        assert "spliced" in ld_2cells.mod["gene"].layers
 
     def test_aggregate_to_gene_false_skips_gene_layers(self, ld_2cells, classify_bam):
-        ld_2cells.gene.layers.pop("unspliced", None)
-        ld_2cells.gene.layers.pop("spliced", None)
+        ld_2cells.mod["gene"].layers.pop("unspliced", None)
+        ld_2cells.mod["gene"].layers.pop("spliced", None)
         _, gene_ret = bam.classify_nascent_mature(
-            ld_2cells, str(classify_bam), aggregate_to_gene=False,
+            ld_2cells, aggregate_to_gene=False,
         )
         assert gene_ret is None
-        assert "unspliced" not in ld_2cells.gene.layers
-        assert "spliced" not in ld_2cells.gene.layers
+        assert "unspliced" not in ld_2cells.mod["gene"].layers
+        assert "spliced" not in ld_2cells.mod["gene"].layers
 
 
 # ---------------------------------------------------------------------------
@@ -267,40 +269,40 @@ def _dense(layer):
 
 class TestCountsGroundTruth:
     def test_short_mature_counts(self, ld_2cells, classify_bam):
-        bam.classify_nascent_mature(ld_2cells, str(classify_bam))
-        spliced = _dense(ld_2cells.tx.layers["spliced"])
+        bam.classify_nascent_mature(ld_2cells)
+        spliced = _dense(ld_2cells.mod["transcript"].layers["spliced"])
         # cell A, TX_short: 10 short_mature + 1 dedup-cluster molecule
         # (3 reads voted majority-mature → 1 molecule)
-        cell_a_idx = list(ld_2cells.tx.obs_names).index(CELLS[0])
-        tx_short_idx = list(ld_2cells.tx.var_names).index("TX_short")
+        cell_a_idx = list(ld_2cells.mod["transcript"].obs_names).index(CELLS[0])
+        tx_short_idx = list(ld_2cells.mod["transcript"].var_names).index("TX_short")
         # 10 short_mature reads (each unique UMI → each emits 1 molecule)
         # + 1 dedup_short cluster = 11 mature molecules
         assert spliced[cell_a_idx, tx_short_idx] == 11
 
     def test_long_mature_counts(self, ld_2cells, classify_bam):
-        bam.classify_nascent_mature(ld_2cells, str(classify_bam))
-        spliced = _dense(ld_2cells.tx.layers["spliced"])
-        cell_a_idx = list(ld_2cells.tx.obs_names).index(CELLS[0])
-        tx_long_idx = list(ld_2cells.tx.var_names).index("TX_long")
+        bam.classify_nascent_mature(ld_2cells)
+        spliced = _dense(ld_2cells.mod["transcript"].layers["spliced"])
+        cell_a_idx = list(ld_2cells.mod["transcript"].obs_names).index(CELLS[0])
+        tx_long_idx = list(ld_2cells.mod["transcript"].var_names).index("TX_long")
         # 6 long_mature reads → 6 molecules
         assert spliced[cell_a_idx, tx_long_idx] == 6
 
     def test_short_retained_counts(self, ld_2cells, classify_bam):
-        bam.classify_nascent_mature(ld_2cells, str(classify_bam))
-        unspliced = _dense(ld_2cells.tx.layers["unspliced"])
-        cell_a_idx = list(ld_2cells.tx.obs_names).index(CELLS[0])
-        tx_short_idx = list(ld_2cells.tx.var_names).index("TX_short")
+        bam.classify_nascent_mature(ld_2cells)
+        unspliced = _dense(ld_2cells.mod["transcript"].layers["unspliced"])
+        cell_a_idx = list(ld_2cells.mod["transcript"].obs_names).index(CELLS[0])
+        tx_short_idx = list(ld_2cells.mod["transcript"].var_names).index("TX_short")
         # 4 short_retained + 2 short_both_ret = 6 nascent molecules on TX_short
         # (no-CIGAR-N reads are compatible with both; tie-break picks
         # first-iter = TX_short)
         assert unspliced[cell_a_idx, tx_short_idx] == 6
 
     def test_cell_b_independence(self, ld_2cells, classify_bam):
-        bam.classify_nascent_mature(ld_2cells, str(classify_bam))
-        spliced = _dense(ld_2cells.tx.layers["spliced"])
-        cell_b_idx = list(ld_2cells.tx.obs_names).index(CELLS[1])
-        tx_short_idx = list(ld_2cells.tx.var_names).index("TX_short")
-        tx_long_idx = list(ld_2cells.tx.var_names).index("TX_long")
+        bam.classify_nascent_mature(ld_2cells)
+        spliced = _dense(ld_2cells.mod["transcript"].layers["spliced"])
+        cell_b_idx = list(ld_2cells.mod["transcript"].obs_names).index(CELLS[1])
+        tx_short_idx = list(ld_2cells.mod["transcript"].var_names).index("TX_short")
+        tx_long_idx = list(ld_2cells.mod["transcript"].var_names).index("TX_long")
         assert spliced[cell_b_idx, tx_short_idx] == 5
         assert spliced[cell_b_idx, tx_long_idx] == 3
 
@@ -312,7 +314,7 @@ class TestCountsGroundTruth:
 
 class TestUmiDedup:
     def test_majority_mature_in_dedup_cluster(self, ld_2cells, classify_bam):
-        bam.classify_nascent_mature(ld_2cells, str(classify_bam))
+        bam.classify_nascent_mature(ld_2cells)
         # The UMI_dup cluster has 2 mature + 1 retained on TX_short.
         # Majority → mature → spliced += 1 (already counted under
         # test_short_mature_counts as the +1 in the 10+1 = 11 total).
@@ -334,14 +336,14 @@ class TestUmiDedup:
 
 class TestDropCategories:
     def test_novel_intron_reads_dropped(self, ld_2cells, classify_bam):
-        bam.classify_nascent_mature(ld_2cells, str(classify_bam))
+        bam.classify_nascent_mature(ld_2cells)
         m = ld_2cells.uns["nascent_mature_metrics"]
         # Exactly 3 novel_intron reads (CIGAR introduces (201, 400) which
         # isn't in any annotated transcript of G).
         assert m["n_reads_novel_introns"] == 3
 
     def test_one_exon_reads_dropped_as_no_span(self, ld_2cells, classify_bam):
-        bam.classify_nascent_mature(ld_2cells, str(classify_bam))
+        bam.classify_nascent_mature(ld_2cells)
         m = ld_2cells.uns["nascent_mature_metrics"]
         # The 5 one-exon reads have empty r_set (no CIGAR-N) AND span
         # [100, 200], which doesn't include either intron of either
@@ -357,9 +359,9 @@ class TestDropCategories:
 
 class TestGeneAggregation:
     def test_gene_layer_equals_sum_of_tx(self, ld_2cells, classify_bam):
-        bam.classify_nascent_mature(ld_2cells, str(classify_bam))
-        gene_spliced = _dense(ld_2cells.gene.layers["spliced"])
-        tx_spliced = _dense(ld_2cells.tx.layers["spliced"])
+        bam.classify_nascent_mature(ld_2cells)
+        gene_spliced = _dense(ld_2cells.mod["gene"].layers["spliced"])
+        tx_spliced = _dense(ld_2cells.mod["transcript"].layers["spliced"])
         # G is the only gene, both transcripts belong to G.
         assert gene_spliced[:, 0].sum() == tx_spliced.sum()
 
@@ -372,25 +374,39 @@ class TestGeneAggregation:
 class TestValidation:
     def test_missing_catalog_raises(self, ld_2cells, classify_bam):
         # Strip the catalog
-        ld_2cells.uns.pop("catalog", None)
-        with pytest.raises(CatalogError, match="catalog"):
-            bam.classify_nascent_mature(ld_2cells, str(classify_bam))
+        ld_2cells.catalog = None
+        with pytest.raises(ValueError, match="catalog"):
+            bam.classify_nascent_mature(ld_2cells)
 
     def test_unknown_gene_raises(self, ld_2cells, classify_bam):
-        with pytest.raises(ValidationError, match="unknown gene_id"):
+        with pytest.raises(ValueError, match="unknown gene_id"):
             bam.classify_nascent_mature(
-                ld_2cells, str(classify_bam), genes=["G", "G_not_real"],
+                ld_2cells, genes=["G", "G_not_real"],
             )
 
     def test_min_reads_per_umi_too_small_raises(self, ld_2cells, classify_bam):
-        with pytest.raises(ValidationError, match="min_reads_per_umi"):
+        with pytest.raises(ValueError, match="min_reads_per_umi"):
             bam.classify_nascent_mature(
-                ld_2cells, str(classify_bam), min_reads_per_umi=0,
+                ld_2cells, min_reads_per_umi=0,
             )
 
-    def test_empty_bam_paths_raises(self, ld_2cells):
-        with pytest.raises(ValidationError, match="bam_paths"):
-            bam.classify_nascent_mature(ld_2cells, [])
+    def test_no_bam_provenance_raises(self, cat_two_tx):
+        """LongData without add_bam should fail when running classify."""
+        obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS)
+        gene_ad = AnnData(
+            X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
+            obs=obs, var=pd.DataFrame(index=["G"]),
+        )
+        tx_ad = AnnData(
+            X=sp.csr_matrix(np.ones((2, 2), dtype=np.float32)),
+            obs=obs,
+            var=pd.DataFrame({"gene_id": ["G", "G"]},
+                            index=["TX_short", "TX_long"]),
+        )
+        ld_no_bam = LongData({"gene": gene_ad, "transcript": tx_ad},
+                             catalog=cat_two_tx)
+        with pytest.raises(ValueError, match="ldata.bams"):
+            bam.classify_nascent_mature(ld_no_bam)
 
 
 # ---------------------------------------------------------------------------
@@ -457,13 +473,13 @@ class TestDetainedFilter:
         #   - 2 short_both_ret reads: retained = {(201, 499), (601, 899)},
         #     (201, 499) NOT in detained → still nascent
         bam.classify_nascent_mature(
-            ld_2cells, str(classify_bam),
+            ld_2cells,
             exclude_detained_introns=detained_df_partial,
         )
-        u = _dense(ld_2cells.tx.layers["unspliced"])
-        s = _dense(ld_2cells.tx.layers["spliced"])
-        cell_a = list(ld_2cells.tx.obs_names).index(CELLS[0])
-        tx_short = list(ld_2cells.tx.var_names).index("TX_short")
+        u = _dense(ld_2cells.mod["transcript"].layers["unspliced"])
+        s = _dense(ld_2cells.mod["transcript"].layers["spliced"])
+        cell_a = list(ld_2cells.mod["transcript"].obs_names).index(CELLS[0])
+        tx_short = list(ld_2cells.mod["transcript"].var_names).index("TX_short")
         # short_both_ret remains nascent (2 reads, each unique UMI → 2 mol)
         assert u[cell_a, tx_short] == 2
         # spliced: 10 short_mature + 1 dedup molecule + 4 rescued = 15
@@ -473,13 +489,13 @@ class TestDetainedFilter:
         self, ld_2cells, classify_bam, detained_df_full,
     ):
         bam.classify_nascent_mature(
-            ld_2cells, str(classify_bam),
+            ld_2cells,
             exclude_detained_introns=detained_df_full,
         )
-        u = _dense(ld_2cells.tx.layers["unspliced"])
-        s = _dense(ld_2cells.tx.layers["spliced"])
-        cell_a = list(ld_2cells.tx.obs_names).index(CELLS[0])
-        tx_short = list(ld_2cells.tx.var_names).index("TX_short")
+        u = _dense(ld_2cells.mod["transcript"].layers["unspliced"])
+        s = _dense(ld_2cells.mod["transcript"].layers["spliced"])
+        cell_a = list(ld_2cells.mod["transcript"].obs_names).index(CELLS[0])
+        tx_short = list(ld_2cells.mod["transcript"].var_names).index("TX_short")
         # 0 nascent for cell A on TX_short (both retained intron sets
         # are subsets of the detained catalog)
         assert u[cell_a, tx_short] == 0
@@ -490,7 +506,7 @@ class TestDetainedFilter:
         self, ld_2cells, classify_bam, detained_df_partial,
     ):
         bam.classify_nascent_mature(
-            ld_2cells, str(classify_bam),
+            ld_2cells,
             exclude_detained_introns=detained_df_partial,
         )
         m = ld_2cells.uns["nascent_mature_metrics"]
@@ -508,7 +524,7 @@ class TestDetainedFilter:
         # BED format: chrom \t start_0based \t end_excl
         bed.write_text("chr1\t600\t899\n")
         bam.classify_nascent_mature(
-            ld_2cells, str(classify_bam),
+            ld_2cells,
             exclude_detained_introns=str(bed),
         )
         m = ld_2cells.uns["nascent_mature_metrics"]
@@ -520,45 +536,45 @@ class TestDetainedFilter:
         bad = pd.DataFrame({"chrom": ["1"], "start": [600], "end": [899]})
         with pytest.warns(UserWarning, match="chrom-naming mismatch"):
             bam.classify_nascent_mature(
-                ld_2cells, str(classify_bam),
+                ld_2cells,
                 exclude_detained_introns=bad,
             )
 
     def test_dataframe_missing_columns_raises(self, ld_2cells, classify_bam):
         bad = pd.DataFrame({"chrom": ["chr1"], "start": [600]})  # missing 'end'
-        with pytest.raises(ValidationError, match="missing columns"):
+        with pytest.raises(ValueError, match="missing columns"):
             bam.classify_nascent_mature(
-                ld_2cells, str(classify_bam),
+                ld_2cells,
                 exclude_detained_introns=bad,
             )
 
     def test_invalid_input_type_raises(self, ld_2cells, classify_bam):
-        with pytest.raises(ValidationError, match="expected None"):
+        with pytest.raises(ValueError, match="expected None"):
             bam.classify_nascent_mature(
-                ld_2cells, str(classify_bam),
+                ld_2cells,
                 exclude_detained_introns=[("chr1", 600, 899)],  # list, not df
             )
 
     def test_empty_dataframe_raises(self, ld_2cells, classify_bam):
         empty = pd.DataFrame(columns=["chrom", "start", "end"])
-        with pytest.raises(ValidationError, match="zero entries"):
+        with pytest.raises(ValueError, match="zero entries"):
             bam.classify_nascent_mature(
-                ld_2cells, str(classify_bam),
+                ld_2cells,
                 exclude_detained_introns=empty,
             )
 
     def test_bad_width_raises(self, ld_2cells, classify_bam):
         bad = pd.DataFrame({"chrom": ["chr1"], "start": [600], "end": [500]})
-        with pytest.raises(ValidationError, match="end <= start"):
+        with pytest.raises(ValueError, match="end <= start"):
             bam.classify_nascent_mature(
-                ld_2cells, str(classify_bam),
+                ld_2cells,
                 exclude_detained_introns=bad,
             )
 
     def test_missing_file_raises(self, ld_2cells, classify_bam, tmp_path):
         with pytest.raises(FileNotFoundError, match="not found"):
             bam.classify_nascent_mature(
-                ld_2cells, str(classify_bam),
+                ld_2cells,
                 exclude_detained_introns=str(tmp_path / "missing.bed"),
             )
 
@@ -566,10 +582,10 @@ class TestDetainedFilter:
         # Pass-through: with explicit None we get the same numbers as
         # the no-arg call. This anchors backward compatibility.
         bam.classify_nascent_mature(
-            ld_2cells, str(classify_bam),
+            ld_2cells,
             exclude_detained_introns=None,
         )
-        u = _dense(ld_2cells.tx.layers["unspliced"])
-        cell_a = list(ld_2cells.tx.obs_names).index(CELLS[0])
-        tx_short = list(ld_2cells.tx.var_names).index("TX_short")
+        u = _dense(ld_2cells.mod["transcript"].layers["unspliced"])
+        cell_a = list(ld_2cells.mod["transcript"].obs_names).index(CELLS[0])
+        tx_short = list(ld_2cells.mod["transcript"].var_names).index("TX_short")
         assert u[cell_a, tx_short] == 6   # 4 + 2 — unchanged by None

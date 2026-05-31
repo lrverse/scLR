@@ -1,6 +1,6 @@
 """RNA-editing visualisation — ``editing_track`` and ``editing_pie``.
 
-Two complementary views of :data:`~sclr._constants.EDITING` modality
+Two complementary views of :data:`~sclr._constants."editing"` modality
 data (typically populated via :func:`sclr.bam.recover_editing_from_bam`):
 
 - :func:`editing_track` — per-gene-body lollipop track. Each editing
@@ -8,7 +8,7 @@ data (typically populated via :func:`sclr.bam.recover_editing_from_bam`):
   the mean (or per-group mean) editing ratio across cells; stem **dot
   colour** encodes either the mean ratio (continuous) or the site's
   region (categorical). Composable with :func:`sclr.pl.tracks` via the
-  shared :class:`~sclr.core.coords.GenomicMapper`.
+  shared :class:`~lrdata._core.coords.GenomicMapper`.
 
 - :func:`editing_pie` — per-site molecular composition (edited vs
   unedited reads) faceted by a categorical ``groupby``. Mirrors the
@@ -35,10 +35,8 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
 
-from sclr._constants import EDITING
-from sclr._exceptions import ValidationError
-from sclr.core.coords import GenomicMapper
-from sclr.core.longdata import LongData
+from lrdata._core.coords import GenomicMapper
+from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_cmap, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -107,12 +105,12 @@ def editing_track(
     gene
         Gene ID; must be in ``ldata.catalog.genes.index``.
     groupby
-        Optional ``ldata.gene.obs`` column. When given, each site is
+        Optional ``ldata.mod["gene"].obs`` column. When given, each site is
         drawn as a tight cluster of stems (one per group, side-by-side),
         with stems coloured by ``palette``. ``color_by`` is ignored in
         this mode (group colour wins).
     mapper
-        Shared :class:`~sclr.core.coords.GenomicMapper`. ``None``
+        Shared :class:`~lrdata._core.coords.GenomicMapper`. ``None``
         (default) builds one from the gene's exon union via
         :meth:`GenomicMapper.from_gene`.
     intron_scale, collapse_introns
@@ -179,28 +177,30 @@ def editing_track(
 
     Raises
     ------
-    CatalogError
+    ValueError
         ``ldata`` has no catalog.
-    ValidationError
+    ValueError
         Editing modality missing, gene not in catalog, ``groupby`` not
         in ``gene.obs``, ``color_by`` unknown.
     """
     require_catalog(ldata, "editing_track")
-    ldata.require(EDITING, _caller="pl.editing_track")
+    if "editing" not in ldata.mod:
+
+        raise ValueError("pl.editing_track" + f" requires modality {'editing'!r}.")
     cat = ldata.catalog
     if gene not in cat.genes.index:
-        raise ValidationError(
+        raise ValueError(
             f"pl.editing_track: gene={gene!r} not in catalog.genes."
         )
     if color_by not in ("mean_ratio", "region", "edit_type"):
-        raise ValidationError(
+        raise ValueError(
             f"pl.editing_track: color_by={color_by!r}; expected "
             "'mean_ratio', 'region', or 'edit_type'."
         )
 
-    ed = ldata.mod[EDITING]
+    ed = ldata.mod["editing"]
     if "gene_id" not in ed.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "pl.editing_track: mod['editing'].var has no 'gene_id' column."
         )
 
@@ -212,7 +212,7 @@ def editing_track(
         )
 
     if mapper is None:
-        mapper = cat.coords.from_gene(
+        mapper = GenomicMapper.from_gene(cat, 
             gene, intron_scale=intron_scale, collapse_introns=collapse_introns,
         )
 
@@ -428,7 +428,7 @@ def editing_pie(
         "all CDS sites of gene X" summary. Pass a list of length 1 when
         you want a single-site pie but prefer the list interface.
     groupby
-        ``ldata.gene.obs`` column carrying the categorical partitioning.
+        ``ldata.mod["gene"].obs`` column carrying the categorical partitioning.
     mode
         ``"molecule"`` or ``"cell"``; see above.
     cell_edited_threshold
@@ -461,22 +461,24 @@ def editing_pie(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Editing modality missing; sites not in ``mod['editing']``;
         ``mode`` unknown; ``groupby`` missing; ``donut_width`` invalid.
     """
-    ldata.require(EDITING, _caller="pl.editing_pie")
-    ed = ldata.mod[EDITING]
+    if "editing" not in ldata.mod:
+
+        raise ValueError("pl.editing_pie" + f" requires modality {'editing'!r}.")
+    ed = ldata.mod["editing"]
     if mode not in ("molecule", "cell"):
-        raise ValidationError(
+        raise ValueError(
             f"pl.editing_pie: mode={mode!r}; expected 'molecule' or 'cell'."
         )
     if donut and not (0.0 < donut_width < 1.0):
-        raise ValidationError(
+        raise ValueError(
             f"pl.editing_pie: donut_width={donut_width!r}; expected a value in (0, 1)."
         )
     if "edited" not in ed.layers or "unedited" not in ed.layers:
-        raise ValidationError(
+        raise ValueError(
             "pl.editing_pie: mod['editing'] is missing the required "
             "'edited' / 'unedited' layers. Re-run "
             "sclr.bam.recover_editing_from_bam to (re-)build it."
@@ -484,7 +486,7 @@ def editing_pie(
     sites_list = [sites] if isinstance(sites, str) else list(sites)
     bad = [s for s in sites_list if s not in ed.var_names]
     if bad:
-        raise ValidationError(
+        raise ValueError(
             f"pl.editing_pie: sites not in mod['editing'].var_names: {bad!r}."
         )
     groups = get_obs_column(ldata, groupby, kwarg_name="groupby")

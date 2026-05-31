@@ -15,8 +15,8 @@ import pytest
 import scipy.sparse as sp
 
 from sclr import TranscriptCatalog
-from sclr._exceptions import ValidationError
-from sclr.core.coords import GenomicMapper
+import sclr
+from lrdata._core.coords import GenomicMapper
 
 
 # ---------------------------------------------------------------------------
@@ -138,24 +138,24 @@ def cat_for_productivity():
 
 class TestPredictProductivity:
     def test_pro_ptc_ngo(self, cat_for_productivity):
-        s = cat_for_productivity.predict_productivity()
+        s = sclr.tl.predict_productivity(cat_for_productivity)
         assert s["Tx_PRO"] == "PRO"
         assert s["Tx_PTC"] == "PTC"
         assert s["Tx_NGO"] == "NGO"
 
     def test_monoexonic_is_pro(self, cat_for_productivity):
         # Single-exon tx never triggers NMD rule.
-        s = cat_for_productivity.predict_productivity()
+        s = sclr.tl.predict_productivity(cat_for_productivity)
         assert s["Tx_MONO"] == "PRO"
 
     def test_writes_categorical(self, cat_for_productivity):
-        cat_for_productivity.predict_productivity()
+        sclr.tl.predict_productivity(cat_for_productivity)
         c = cat_for_productivity.transcripts["productivity"]
         assert isinstance(c.dtype, pd.CategoricalDtype)
         assert set(c.cat.categories) == {"PRO", "PTC", "NST", "NGO"}
 
     def test_nmd_column(self, cat_for_productivity):
-        cat_for_productivity.predict_productivity()
+        sclr.tl.predict_productivity(cat_for_productivity)
         nmd = cat_for_productivity.transcripts["nmd"]
         assert nmd.loc["Tx_PTC"] == True  # noqa: E712
         assert nmd.loc["Tx_PRO"] == False
@@ -193,7 +193,7 @@ class TestPredictProductivity:
                  "end": 950, "strand": "-", "frame": 0},
             ],
         )
-        s = cat.predict_productivity()
+        s = sclr.tl.predict_productivity(cat)
         assert s["Tx_M_PRO"] == "PRO"
         assert s["Tx_M_PTC"] == "PTC"
 
@@ -222,7 +222,7 @@ class TestPredictProductivity:
                  "end": 546, "strand": "+", "frame": 0},
             ],
         )
-        assert cat.predict_productivity()["T"] == "PRO"
+        assert sclr.tl.predict_productivity(cat)["T"] == "PRO"
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +319,7 @@ def sqanti_query():
 
 class TestClassifySqanti:
     def test_six_categories(self, sqanti_query, sqanti_ref):
-        df = sqanti_query.classify_sqanti(sqanti_ref)
+        df = sclr.tl.classify_sqanti(sqanti_query, sqanti_ref)
         assert df.loc["Q_FSM", "sqanti_category"] == "FSM"
         assert df.loc["Q_ISM", "sqanti_category"] == "ISM"
         assert df.loc["Q_NIC", "sqanti_category"] == "NIC"
@@ -328,13 +328,13 @@ class TestClassifySqanti:
         assert df.loc["Q_ANTI", "sqanti_category"] == "Antisense"
 
     def test_fsm_reference_match_subcat(self, sqanti_query, sqanti_ref):
-        df = sqanti_query.classify_sqanti(sqanti_ref)
+        df = sclr.tl.classify_sqanti(sqanti_query, sqanti_ref)
         # Same TSS/polyA → reference_match
         assert df.loc["Q_FSM", "sqanti_subcategory"] == "reference_match"
         assert df.loc["Q_FSM", "reference_tx_id"] == "ENSREF1"
 
     def test_ism_subcat_is_fragment(self, sqanti_query, sqanti_ref):
-        df = sqanti_query.classify_sqanti(sqanti_ref)
+        df = sclr.tl.classify_sqanti(sqanti_query, sqanti_ref)
         sub = df.loc["Q_ISM", "sqanti_subcategory"]
         # Q_ISM agrees with ref on the first junction and lacks the
         # last one. In SQANTI3 nomenclature the query IS the 5' fragment
@@ -343,7 +343,7 @@ class TestClassifySqanti:
         assert sub == "5prime_fragment"
 
     def test_all_canonical_junctions(self, sqanti_query, sqanti_ref):
-        df = sqanti_query.classify_sqanti(sqanti_ref)
+        df = sclr.tl.classify_sqanti(sqanti_query, sqanti_ref)
         # All synthetic junctions have canonical=True
         for tx in ("Q_FSM", "Q_ISM", "Q_NIC", "Q_NNC"):
             assert df.loc[tx, "all_canonical_junctions"] == True  # noqa: E712
@@ -351,7 +351,7 @@ class TestClassifySqanti:
         assert df.loc["Q_INTER", "all_canonical_junctions"] == True  # noqa: E712
 
     def test_columns_written_to_catalog(self, sqanti_query, sqanti_ref):
-        sqanti_query.classify_sqanti(sqanti_ref)
+        sclr.tl.classify_sqanti(sqanti_query, sqanti_ref)
         for col in (
             "sqanti_category", "sqanti_subcategory", "reference_tx_id",
             "RTS_stage", "intra_priming_flag", "all_canonical_junctions",
@@ -360,7 +360,7 @@ class TestClassifySqanti:
             assert col in sqanti_query.transcripts.columns
 
     def test_no_write_returns_df(self, sqanti_query, sqanti_ref):
-        df = sqanti_query.classify_sqanti(sqanti_ref, write=False)
+        df = sclr.tl.classify_sqanti(sqanti_query, sqanti_ref, write=False)
         assert "sqanti_category" not in sqanti_query.transcripts.columns
         assert "sqanti_category" in df.columns
 
@@ -432,24 +432,24 @@ class TestGenomicMapper:
                  "start": 5000, "end": 5299, "strand": "+"},
             ],
         )
-        m = cat.coords.from_gene("G1", intron_scale=0.1)
+        m = GenomicMapper.from_gene(cat, "G1", intron_scale=0.1)
         # genomic_extent: leftmost exon start to rightmost exon end+1 (half-open).
         assert m.genomic_extent[0] == 1000
         assert m.display_extent[0] == 0.0
 
     def test_validation_overlapping_spans_raises(self):
-        with pytest.raises(ValidationError, match="overlap"):
+        with pytest.raises(ValueError, match="overlap"):
             GenomicMapper([
                 (100, 200, "exon"),
                 (150, 300, "exon"),  # starts before previous end
             ])
 
     def test_validation_unknown_kind(self):
-        with pytest.raises(ValidationError, match="kind"):
+        with pytest.raises(ValueError, match="kind"):
             GenomicMapper([(100, 200, "unknown")])  # type: ignore[arg-type]
 
     def test_validation_zero_length(self):
-        with pytest.raises(ValidationError, match="non-positive"):
+        with pytest.raises(ValueError, match="non-positive"):
             GenomicMapper([(100, 100, "exon")])
 
     def test_tick_positions(self):

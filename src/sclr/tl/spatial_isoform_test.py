@@ -28,8 +28,6 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from sclr._constants import EVENT, GENE, JUNCTION, TRANSCRIPT
-from sclr._exceptions import ValidationError
 from sclr._resolvers import (
     resolve_counts_matrix,
     resolve_gene_groups,
@@ -46,7 +44,7 @@ from sclr._stats._topology import (
     dominant_fraction_matrix,
     dominant_tx_per_gene,
 )
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["spatial_isoform_test"]
@@ -70,10 +68,10 @@ def _build_feature_matrix(
         be stored (gene for transcript-grouped tests; event / junction
         otherwise).
     """
-    if modality == TRANSCRIPT:
-        tx_ad = resolve_modality(ldata, TRANSCRIPT)
+    if modality == "transcript":
+        tx_ad = resolve_modality(ldata, "transcript")
         gene_groups = resolve_gene_groups(tx_ad)
-        gene_ad = resolve_modality(ldata, GENE)
+        gene_ad = resolve_modality(ldata, "gene")
         dom = dominant_tx_per_gene(
             tx_ad, counts_layer=layer, gene_groups=gene_groups,
         )
@@ -82,18 +80,18 @@ def _build_feature_matrix(
             dominant_tx=dom, min_total_count=min_total_count,
             genes=list(gene_ad.var_names),
         )
-        return fm, GENE
-    if modality == EVENT:
-        ad = resolve_modality(ldata, EVENT)
+        return fm, "gene"
+    if modality == "event":
+        ad = resolve_modality(ldata, "event")
         X = ad.X if layer is None else ad.layers[layer]
         arr = X.toarray() if sp.issparse(X) else np.asarray(X)
         fm = pd.DataFrame(
             np.asarray(arr, dtype=np.float64),
             index=ad.obs_names, columns=ad.var_names,
         )
-        return fm, EVENT
-    if modality == JUNCTION:
-        ad = resolve_modality(ldata, JUNCTION)
+        return fm, "event"
+    if modality == "junction":
+        ad = resolve_modality(ldata, "junction")
         if layer is None:
             X = ad.X
         else:
@@ -103,8 +101,8 @@ def _build_feature_matrix(
             np.asarray(arr, dtype=np.float64),
             index=ad.obs_names, columns=ad.var_names,
         )
-        return fm, JUNCTION
-    raise ValidationError(
+        return fm, "junction"
+    raise ValueError(
         f"spatial_isoform_test: unsupported modality={modality!r}."
     )
 
@@ -123,10 +121,10 @@ def _resolve_spatial_coords(
         coords = ad.obsm[spatial_key]
     elif spatial_key in ldata.obsm:
         coords = ldata.obsm[spatial_key]
-    elif spatial_key in resolve_modality(ldata, GENE).obsm:
-        coords = resolve_modality(ldata, GENE).obsm[spatial_key]
+    elif spatial_key in resolve_modality(ldata, "gene").obsm:
+        coords = resolve_modality(ldata, "gene").obsm[spatial_key]
     else:
-        raise ValidationError(
+        raise ValueError(
             f"spatial_isoform_test: spatial_key={spatial_key!r} not found in "
             f"{modality}.obsm, ldata.obsm, or gene.obsm. "
             "Populate with `pp.mirror_obsm(ldata, 'spatial')` or attach a "
@@ -134,7 +132,7 @@ def _resolve_spatial_coords(
         )
     coords = np.asarray(coords, dtype=np.float64)
     if coords.ndim != 2 or coords.shape[1] < 2:
-        raise ValidationError(
+        raise ValueError(
             f"spatial_isoform_test: obsm[{spatial_key!r}] must be (n_cells, ≥2), "
             f"got shape {coords.shape}."
         )
@@ -284,7 +282,7 @@ def spatial_isoform_test(
     if copy:
         ldata = ldata.copy()
     if method not in _VALID_METHODS:
-        raise ValidationError(
+        raise ValueError(
             f"spatial_isoform_test: unknown method={method!r} "
             f"(expected one of {_VALID_METHODS})."
         )
@@ -296,7 +294,7 @@ def spatial_isoform_test(
         ldata, modality=modality, spatial_key=spatial_key,
     )
     if coords.shape[0] != feature_matrix.shape[0]:
-        raise ValidationError(
+        raise ValueError(
             f"spatial_isoform_test: coords shape {coords.shape} ≠ "
             f"feature matrix cells {feature_matrix.shape[0]}."
         )
@@ -325,7 +323,7 @@ def spatial_isoform_test(
         # per-gene isoform ratios, HSIC-IC needs per-transcript counts,
         # HSIC-GC needs per-gene totals.
         if method == "hsic-ic":
-            tx_ad = resolve_modality(ldata, TRANSCRIPT)
+            tx_ad = resolve_modality(ldata, "transcript")
             isoform_count = resolve_counts_matrix(
                 tx_ad, layer, caller="spatial_isoform_test(hsic-ic)",
                 require_nonnegative_int=True,
@@ -337,7 +335,7 @@ def spatial_isoform_test(
                 random_state=int(random_state) if isinstance(random_state, int) else 0,
             )
         elif method == "hsic-gc":
-            gene_ad = resolve_modality(ldata, GENE)
+            gene_ad = resolve_modality(ldata, "gene")
             gene_count = resolve_counts_matrix(
                 gene_ad, layer, caller="spatial_isoform_test(hsic-gc)",
                 require_nonnegative_int=True,
@@ -417,8 +415,8 @@ def _build_isoform_ratio_tensor(
     fewer isoforms are right-padded with NaN. Cells with insufficient
     coverage on a gene get an all-NaN row for that gene.
     """
-    tx_ad = resolve_modality(ldata, TRANSCRIPT)
-    gene_ad = resolve_modality(ldata, GENE)
+    tx_ad = resolve_modality(ldata, "transcript")
+    gene_ad = resolve_modality(ldata, "gene")
     gene_groups = resolve_gene_groups(tx_ad)
     X = resolve_counts_matrix(
         tx_ad, layer, caller="spatial_isoform_test(hsic-ir)",

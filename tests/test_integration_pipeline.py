@@ -36,26 +36,25 @@ def ld():
 
 class TestPPIsoformState:
     def test_writes_canonical_payload_on_tx(self, ld):
-        payload = ld.tx.uns["isoform_state"]
-        assert payload["schema_version"] == "1.0"
+        payload = ld.mod["transcript"].uns["isoform_state"]
         assert payload["source_modality"] == "transcript"
         assert payload["feature_axis"] == "gene"
         assert "dominant_tx" in payload["tables"]
 
     def test_mirrors_to_gene_var(self, ld):
-        assert "dominant_tx_id" in ld.gene.var.columns
-        assert "dominant_tx_margin" in ld.gene.var.columns
-        assert ld.gene.var["dominant_tx_id"].notna().all()
+        assert "dominant_tx_id" in ld.mod["gene"].var.columns
+        assert "dominant_tx_margin" in ld.mod["gene"].var.columns
+        assert ld.mod["gene"].var["dominant_tx_id"].notna().all()
 
     def test_no_dense_layer_by_default(self, ld):
-        assert "dominant_tx_fraction" not in ld.gene.layers
+        assert "dominant_tx_fraction" not in ld.mod["gene"].layers
 
     def test_opt_in_layer_writes(self):
         obj = make_synthetic_longdata(n_cells=80, n_genes=8, seed=1)
         sclr.pp.normalize_proportion(obj, modality="transcript")
         sclr.pp.isoform_state(obj, layer_added="dominant_tx_fraction")
-        assert "dominant_tx_fraction" in obj.gene.layers
-        assert obj.gene.layers["dominant_tx_fraction"].shape == obj.gene.shape
+        assert "dominant_tx_fraction" in obj.mod["gene"].layers
+        assert obj.mod["gene"].layers["dominant_tx_fraction"].shape == obj.mod["gene"].shape
 
     def test_rejects_float_layer_for_counts(self):
         obj = make_synthetic_longdata(n_cells=80, n_genes=8, seed=1)
@@ -73,18 +72,18 @@ class TestSplicingVariability:
         return obj
 
     def test_writes_to_gene_uns(self, ld_sv):
-        assert "splicing_variability" in ld_sv.gene.uns
-        assert "splicing_variability" not in ld_sv.tx.uns
+        assert "splicing_variability" in ld_sv.mod["gene"].uns
+        assert "splicing_variability" not in ld_sv.mod["transcript"].uns
 
     def test_canonical_payload(self, ld_sv):
-        p = ld_sv.gene.uns["splicing_variability"]
-        for k in ("params", "schema_version", "source_modality", "feature_axis", "tables", "summary"):
+        p = ld_sv.mod["gene"].uns["splicing_variability"]
+        for k in ("params", "source_modality", "feature_axis", "tables", "summary"):
             assert k in p
         assert p["source_modality"] == "transcript"
         assert p["feature_axis"] == "gene"
 
     def test_per_feature_group_columns(self, ld_sv):
-        cols = ld_sv.gene.uns["splicing_variability"]["tables"]["per_feature_group"].columns
+        cols = ld_sv.mod["gene"].uns["splicing_variability"]["tables"]["per_feature_group"].columns
         for required in (
             "feature_id", "group", "rho", "statistic", "p_value",
             "p_adj", "n_cells", "n_active_transcripts", "converged",
@@ -93,16 +92,16 @@ class TestSplicingVariability:
             assert required in cols
 
     def test_canonical_4_class_labels(self, ld_sv):
-        cl = ld_sv.gene.uns["splicing_variability"]["tables"]["feature_classification"]
+        cl = ld_sv.mod["gene"].uns["splicing_variability"]["tables"]["feature_classification"]
         valid = {"overdispersed_global", "overdispersed_contextual",
                  "sampling_like", "untestable"}
         assert set(cl["classification"].astype(str).unique()) <= valid
 
     def test_mirrors_summary_to_gene_var(self, ld_sv):
-        assert "variability_classification" in ld_sv.gene.var.columns
+        assert "variability_classification" in ld_sv.mod["gene"].var.columns
 
     def test_masked_bh_excludes_unconverged(self, ld_sv):
-        per = ld_sv.gene.uns["splicing_variability"]["tables"]["per_feature_group"]
+        per = ld_sv.mod["gene"].uns["splicing_variability"]["tables"]["per_feature_group"]
         assert per.loc[~per["converged"], "p_adj"].isna().all()
 
 
@@ -119,14 +118,14 @@ class TestCoordinatedSplicing:
         return obj
 
     def test_canonical_payload(self, ld_co):
-        p = ld_co.gene.uns["coordinated_splicing"]
+        p = ld_co.mod["gene"].uns["coordinated_splicing"]
         assert p["source_modality"] == "transcript"
         assert p["feature_axis"] == "gene"
         for tbl in ("candidate_features", "scores", "edges", "modules", "module_stats", "module_activity"):
             assert tbl in p["tables"]
 
     def test_score_columns_match_addon_contract(self, ld_co):
-        s = ld_co.gene.uns["coordinated_splicing"]["tables"]["scores"]
+        s = ld_co.mod["gene"].uns["coordinated_splicing"]["tables"]["scores"]
         for c in (
             "feature1", "feature2", "r_obs", "n_shared_cells",
             "z_score", "p_value_perm", "p_value_perm_upper",
@@ -142,12 +141,12 @@ class TestCoordinatedSplicing:
             obj, groupby="cell_type", n_perms=80, random_state=42,
             detect_modules=False,
         )
-        s1 = obj.gene.uns["coordinated_splicing"]["tables"]["scores"].copy()
+        s1 = obj.mod["gene"].uns["coordinated_splicing"]["tables"]["scores"].copy()
         sclr.tl.coordinated_splicing(
             obj, groupby="cell_type", n_perms=80, random_state=42,
             detect_modules=False,
         )
-        s2 = obj.gene.uns["coordinated_splicing"]["tables"]["scores"]
+        s2 = obj.mod["gene"].uns["coordinated_splicing"]["tables"]["scores"]
         np.testing.assert_allclose(s1["z_score"], s2["z_score"], rtol=1e-9, equal_nan=True)
 
 
@@ -159,7 +158,7 @@ class TestDifferentialVariability:
             obj, condition="condition", group_a="A", group_b="B",
             n_perms=50, random_state=0,
         )
-        p = obj.gene.uns["differential_variability"]
+        p = obj.mod["gene"].uns["differential_variability"]
         assert p["source_modality"] == "transcript"
         assert p["feature_axis"] == "gene"
         per = p["tables"]["per_feature"]
@@ -179,7 +178,7 @@ class TestDifferentialCoordination:
             sub_groupby="cell_type", n_perms=200, random_state=0,
             detect_modules="auto",
         )
-        p = obj.gene.uns["differential_coordination"]
+        p = obj.mod["gene"].uns["differential_coordination"]
         ec = p["tables"]["edge_class"]
         # Every classified pair has scores in BOTH conditions (symmetry)
         assert ec["sig_a"].notna().all()
@@ -194,12 +193,12 @@ class TestDifferentialCoordination:
             obj, condition="condition", group_a="A", group_b="B",
             n_perms=100, random_state=7, detect_modules=False,
         )
-        e1 = obj.gene.uns["differential_coordination"]["tables"]["edge_class"].copy()
+        e1 = obj.mod["gene"].uns["differential_coordination"]["tables"]["edge_class"].copy()
         sclr.tl.differential_coordination(
             obj, condition="condition", group_a="A", group_b="B",
             n_perms=100, random_state=7, detect_modules=False,
         )
-        e2 = obj.gene.uns["differential_coordination"]["tables"]["edge_class"]
+        e2 = obj.mod["gene"].uns["differential_coordination"]["tables"]["edge_class"]
         # Same classification map → same totals
         assert (
             e1["classification"].value_counts().to_dict()
@@ -223,7 +222,7 @@ class TestRBPAssociation:
         return obj
 
     def test_module_target(self, ld_rbp):
-        modules = ld_rbp.gene.uns["coordinated_splicing"]["tables"]["modules"]
+        modules = ld_rbp.mod["gene"].uns["coordinated_splicing"]["tables"]["modules"]
         if modules.empty:
             pytest.skip("No modules in coordination — Leiden extras missing or signal too weak")
         sclr.tl.rbp_association(
@@ -281,7 +280,7 @@ class TestSwitchMethods:
         obj = make_synthetic_longdata(n_cells=400, n_genes=20, seed=1)
         sclr.pp.normalize_proportion(obj, modality="transcript")
         sclr.tl.switch(obj, along="cell_type", method="jsd_chi2")
-        df = obj.gene.uns["switch"]["tables"]["results"]
+        df = obj.mod["gene"].uns["switch"]["tables"]["results"]
         assert "jsd" in df.columns and df["jsd"].notna().any()
         assert "is_switched" in df.columns
 
@@ -289,5 +288,5 @@ class TestSwitchMethods:
         obj = make_synthetic_longdata(n_cells=400, n_genes=20, seed=1)
         sclr.pp.normalize_proportion(obj, modality="transcript")
         sclr.tl.switch(obj, along="cell_type", method="delta_pi_ttest", min_delta_pi=0.05)
-        df = obj.gene.uns["switch"]["tables"]["results"]
+        df = obj.mod["gene"].uns["switch"]["tables"]["results"]
         assert df["method"].iloc[0] == "delta_pi_ttest" if len(df) else True

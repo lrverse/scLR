@@ -18,8 +18,7 @@ import seaborn as sns
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._utils import _finalize_ax, _finalize_fig, clean_axis, prepare_ax
 
 
@@ -35,11 +34,11 @@ _CLASS_COLORS = {
 
 
 def _fetch_variability(ldata: LongData, key: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    if key not in ldata.gene.uns:
-        raise ValidationError(
-            f"ldata.gene.uns has no key {key!r}; run sclr.tl.splicing_variability first."
+    if key not in ldata.mod['gene'].uns:
+        raise ValueError(
+            f"ldata.mod['gene'].uns has no key {key!r}; run sclr.tl.splicing_variability first."
         )
-    payload = ldata.gene.uns[key]
+    payload = ldata.mod['gene'].uns[key]
     return (
         payload["tables"]["feature_classification"].copy(),
         payload["tables"]["per_feature_group"].copy(),
@@ -111,7 +110,7 @@ def variability_heatmap(
     top = cl.sort_values("rho_max", ascending=False).head(top_n).index.tolist()
     sub = per[per["feature_id"].isin(top)].copy()
     if sub.empty:
-        raise ValidationError(
+        raise ValueError(
             "variability_heatmap: empty per_feature_group table — "
             "did you run splicing_variability with valid groupby?"
         )

@@ -18,9 +18,9 @@ LRGASP and Su et al. benchmarks both use this two-step combination
 Modes
 -----
 ``"replace"``
-    Overwrite ``ldata.tx.X`` with the refit matrix (after aligning
+    Overwrite ``ldata.mod['transcript'].X`` with the refit matrix (after aligning
     rows / columns). The previous counts are preserved in
-    ``ldata.tx.layers["counts_detection"]``.
+    ``ldata.mod['transcript'].layers["counts_detection"]``.
 ``"weighted_avg"``
     Per-(cell, tx) weighted average of detection counts and refit
     counts, weighted by the inverse of the refit's inferential
@@ -28,7 +28,7 @@ Modes
     ``layers["counts_detection"]`` and ``layers["em_counts"]`` are
     preserved.
 
-After either mode, ``ldata.tx.layers["em_counts"]`` carries the
+After either mode, ``ldata.mod['transcript'].layers["em_counts"]`` carries the
 quantification refit verbatim (whether or not it became ``.X``).
 """
 
@@ -41,9 +41,7 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 RefitMode = Literal["replace", "weighted_avg"]
@@ -71,7 +69,7 @@ def refit_quantification(
 
         - :class:`anndata.AnnData` shape (cells × transcripts) — its
           ``obs_names`` and ``var_names`` must overlap with
-          ``ldata.tx.obs_names`` / ``var_names`` respectively.
+          ``ldata.mod['transcript'].obs_names`` / ``var_names`` respectively.
           Non-overlapping cells / transcripts are handled per
           ``drop_unknown_tx``.
         - :class:`pandas.DataFrame` shape (cells × transcripts) — same
@@ -90,7 +88,7 @@ def refit_quantification(
         equal 50/50 weights.
     drop_unknown_tx
         When True, transcripts present in ``quant`` but absent from
-        ``ldata.tx.var_names`` are silently dropped (detection-catalog
+        ``ldata.mod['transcript'].var_names`` are silently dropped (detection-catalog
         decides which novel isoforms exist; oarfish output occasionally
         contains synonyms or genes-as-transcripts). When False
         (default), unknown transcripts raise so the caller decides.
@@ -103,32 +101,34 @@ def refit_quantification(
 
     Raises
     ------
-    ValidationError
-        Quant matrix has no cell overlap with ``ldata.tx``, or has
+    ValueError
+        Quant matrix has no cell overlap with ``ldata.mod['transcript']``, or has
         transcripts not in the detection catalog and
         ``drop_unknown_tx=False``, or ``mode`` is unknown.
     """
     if copy:
         ldata = ldata.copy()
-    ldata.require(TRANSCRIPT, _caller="pp.refit_quantification")
+    if "transcript" not in ldata.mod:
+
+        raise ValueError("pp.refit_quantification" + f" requires modality {'transcript'!r}.")
     if mode not in ("replace", "weighted_avg"):
-        raise ValidationError(
+        raise ValueError(
             f"pp.refit_quantification: mode={mode!r}; "
             f"expected 'replace' or 'weighted_avg'."
         )
 
-    tx_ad = ldata.tx
+    tx_ad = ldata.mod['transcript']
     quant_X, quant_cells, quant_tx = _coerce_quant(quant)
 
     overlap_cells = [c for c in tx_ad.obs_names if c in set(quant_cells)]
     if not overlap_cells:
-        raise ValidationError(
+        raise ValueError(
             "pp.refit_quantification: no cell overlap between "
-            "ldata.tx.obs_names and the quant matrix. Harmonize barcodes "
+            "ldata.mod['transcript'].obs_names and the quant matrix. Harmonize barcodes "
             "first (pp.harmonize_barcodes) or pass a matching reference."
         )
     if len(overlap_cells) != tx_ad.n_obs:
-        raise ValidationError(
+        raise ValueError(
             f"pp.refit_quantification: quant matrix covers "
             f"{len(overlap_cells)} of {tx_ad.n_obs} cells. Subset "
             f"ldata first, or harmonize barcodes."
@@ -142,16 +142,16 @@ def refit_quantification(
     unknown = [t for t in quant_tx if t not in catalog_tx]
     if unknown:
         if not drop_unknown_tx:
-            raise ValidationError(
+            raise ValueError(
                 f"pp.refit_quantification: {len(unknown)} transcripts in "
-                f"the quant matrix are NOT in ldata.tx.var_names "
+                f"the quant matrix are NOT in ldata.mod['transcript'].var_names "
                 f"(first few: {unknown[:3]!r}). Set drop_unknown_tx=True "
                 f"to ignore them, or align catalogs."
             )
     tx_idx_in_catalog = {t: i for i, t in enumerate(tx_ad.var_names)}
     quant_tx_kept = [t for t in quant_tx if t in catalog_tx]
     if not quant_tx_kept:
-        raise ValidationError(
+        raise ValueError(
             "pp.refit_quantification: after dropping unknown transcripts "
             "the quant matrix is empty."
         )
@@ -236,7 +236,7 @@ def _coerce_quant(
             list(quant.index.astype(str)),
             list(quant.columns.astype(str)),
         )
-    raise ValidationError(
+    raise ValueError(
         f"pp.refit_quantification: quant must be AnnData or DataFrame; "
         f"got {type(quant).__name__}."
     )
@@ -276,12 +276,12 @@ def _weighted_average(
     elif infreps_arr.ndim == 2:
         var = infreps_arr
     else:
-        raise ValidationError(
+        raise ValueError(
             f"pp.refit_quantification: infreps must be 2-D (var) or 3-D "
             f"(bootstrap reps); got shape {infreps_arr.shape}."
         )
     if var.shape != refit.shape:
-        raise ValidationError(
+        raise ValueError(
             f"pp.refit_quantification: infreps variance shape "
             f"{var.shape} does not match refit shape {refit.shape}."
         )

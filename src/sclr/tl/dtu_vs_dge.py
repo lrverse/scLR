@@ -41,7 +41,7 @@ Two parallel result tables, both indexed by the same comparison key:
 
   - **DTU** (required): produced by :func:`sclr.tl.dtu` (or
     :func:`sclr.tl.die`). Read from
-    ``ldata.gene.uns[dtu_key]["results"]`` — DataFrame indexed by
+    ``ldata.mod["gene"].uns[dtu_key]["results"]`` — DataFrame indexed by
     ``(gene_id, group_a, group_b)`` with columns ``p_adj`` and
     ``effect_size`` (or ``delta_pi`` for DIE). Sign convention:
     positive = winning isoform is enriched in ``group_b``.
@@ -66,9 +66,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
-from sclr._constants import GENE, TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 _LABELS = ("coordinated", "opposing", "switch_only", "dge_only")
@@ -79,8 +77,8 @@ def classify_dtu_vs_dge(
     *,
     dtu_key: str = "dtu",
     dge_key: str = "markers",
-    dge_modality: str = GENE,
-    dtu_modality: str = GENE,
+    dge_modality: str = "gene",
+    dtu_modality: str = "gene",
     dge_df: Optional[pd.DataFrame] = None,
     alpha: float = 0.05,
     min_abs_logfc: float = 0.0,
@@ -141,29 +139,29 @@ def classify_dtu_vs_dge(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Required inputs missing; DTU/DGE result shapes don't match
         the contract; ``alpha`` or other thresholds out of range.
     """
     if copy:
         ldata = ldata.copy()
     if not (0.0 < alpha < 1.0):
-        raise ValidationError(
+        raise ValueError(
             f"classify_dtu_vs_dge: alpha={alpha!r}; expected 0 < alpha < 1."
         )
     if min_abs_logfc < 0 or min_abs_delta_pi < 0:
-        raise ValidationError(
+        raise ValueError(
             "classify_dtu_vs_dge: min_abs_logfc and min_abs_delta_pi "
             "must be non-negative."
         )
 
     if dtu_modality not in ldata.mod:
-        raise ValidationError(
+        raise ValueError(
             f"classify_dtu_vs_dge: modality {dtu_modality!r} not in ldata.mod."
         )
     dtu_ad = ldata.mod[dtu_modality]
     if dtu_key not in dtu_ad.uns:
-        raise ValidationError(
+        raise ValueError(
             f"classify_dtu_vs_dge: ldata.mod[{dtu_modality!r}].uns has no "
             f"key {dtu_key!r}. Run tl.dtu / tl.die first."
         )
@@ -175,13 +173,13 @@ def classify_dtu_vs_dge(
         dge_source = "dge_df"
     else:
         if dge_modality not in ldata.mod:
-            raise ValidationError(
+            raise ValueError(
                 f"classify_dtu_vs_dge: modality {dge_modality!r} not in "
                 f"ldata.mod. Either run tl.markers on it or pass dge_df=."
             )
         dge_ad = ldata.mod[dge_modality]
         if dge_key not in dge_ad.uns:
-            raise ValidationError(
+            raise ValueError(
                 f"classify_dtu_vs_dge: ldata.mod[{dge_modality!r}].uns has no "
                 f"key {dge_key!r}. Run tl.markers first or pass dge_df=."
             )
@@ -276,23 +274,23 @@ def _extract_dtu_results(payload, *, dtu_key: str) -> pd.DataFrame:
     ``delta_pi``.
     """
     if not isinstance(payload, dict) or "results" not in payload:
-        raise ValidationError(
+        raise ValueError(
             f"classify_dtu_vs_dge: dtu.uns[{dtu_key!r}] does not look like "
             f"a sclr.tl result block (missing 'results' key)."
         )
     df = payload["results"]
     if not isinstance(df, pd.DataFrame) or df.empty:
-        raise ValidationError(
+        raise ValueError(
             f"classify_dtu_vs_dge: dtu.uns[{dtu_key!r}]['results'] is empty."
         )
     needed_levels = {"gene_id", "group_a", "group_b"}
     if not needed_levels.issubset(set(df.index.names or [])):
-        raise ValidationError(
+        raise ValueError(
             f"classify_dtu_vs_dge: DTU results index has levels "
             f"{df.index.names!r}; need at least {sorted(needed_levels)!r}."
         )
     if "p_adj" not in df.columns:
-        raise ValidationError(
+        raise ValueError(
             "classify_dtu_vs_dge: DTU results missing 'p_adj' column."
         )
     # Effect-size column: tl.dtu uses 'effect_size', tl.die uses 'delta_pi'.
@@ -301,7 +299,7 @@ def _extract_dtu_results(payload, *, dtu_key: str) -> pd.DataFrame:
     elif "effect_size" in df.columns:
         eff_col = "effect_size"
     else:
-        raise ValidationError(
+        raise ValueError(
             "classify_dtu_vs_dge: DTU results need either 'delta_pi' or "
             "'effect_size' column (signed isoform-proportion shift)."
         )
@@ -329,7 +327,7 @@ def _validate_dge_df(df: pd.DataFrame) -> pd.DataFrame:
     needed = ("gene_id", "group_a", "group_b", "logfc", "p_adj")
     missing = [c for c in needed if c not in df.columns]
     if missing:
-        raise ValidationError(
+        raise ValueError(
             f"classify_dtu_vs_dge: dge_df missing columns {missing!r}. "
             f"Required: {list(needed)!r}."
         )
@@ -356,14 +354,14 @@ def _scanpy_struct_to_pair_long(struct) -> pd.DataFrame:
         try:
             struct = dict(struct)
         except Exception as e:
-            raise ValidationError(
+            raise ValueError(
                 "classify_dtu_vs_dge: cannot interpret the DGE block as a "
                 "scanpy rank_genes_groups result."
             ) from e
     required = ("names", "logfoldchanges", "pvals_adj")
     for key in required:
         if key not in struct:
-            raise ValidationError(
+            raise ValueError(
                 f"classify_dtu_vs_dge: scanpy DGE block missing "
                 f"{key!r}. Run tl.markers first."
             )

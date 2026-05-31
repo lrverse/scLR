@@ -19,12 +19,22 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._constants import APA, VAR_APA_COLS
-from sclr._exceptions import ValidationError
-from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._bc import build_bam_bc_to_cell_from_obs
+from sclr.bam._resolve import resolve_bam_slices
 from sclr.bam._io import BamHandle, iter_reads, open_bam
 from sclr.bam._umi import collect_umi_evidence, umi_majority_vote
-from sclr.core.longdata import LongData
+from lrdata import LongData
+
+
+
+VAR_APA_COLS: tuple[str, ...] = (
+    "gene_id",
+    "chrom",
+    "polya_position",
+    "strand",
+    "utr_length",
+    "ip_motif",
+)
 
 
 _REQUIRED_SITE_COLS = ("chrom", "polya_position", "strand")
@@ -32,12 +42,11 @@ _REQUIRED_SITE_COLS = ("chrom", "polya_position", "strand")
 
 def recover_apa_from_bam(
     ldata: LongData,
-    bam_paths: str | Path | dict[str, str | Path] | Iterable[str | Path],
     sites: pd.DataFrame,
     *,
+    sample_col: str = "sample_name",
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    bc_strip_regex: str = r"-\d+$",
     min_mapq: int = 0,
     min_reads_per_umi: int = 1,
     window: int = 25,
@@ -48,10 +57,7 @@ def recover_apa_from_bam(
     Parameters
     ----------
     ldata
-        Target :class:`LongData`. Cells come from ``ldata.gene.obs_names``.
-    bam_paths
-        Single path, iterable of paths, or ``{label -> path}`` dict.
-        Multiple BAMs are SUMMED (per-flowcell aggregation).
+        Target :class:`LongData`. Cells come from ``ldata.mod["gene"].obs_names``.
     sites
         DataFrame with required columns ``chrom`` / ``polya_position``
         (1-based genomic cleavage coord) / ``strand``. Optional columns
@@ -73,14 +79,16 @@ def recover_apa_from_bam(
         Cells × polyA-sites (sparse int32 .X; counts + proportion layers).
     """
     if isinstance(sites, pd.DataFrame) and sites.empty:
-        raise ValidationError(
+        raise ValueError(
             "recover_apa_from_bam: `sites` DataFrame is empty."
         )
     sites = _normalize_apa_sites(sites)
 
-    paths = _coerce_bam_paths(bam_paths)
-    cells = list(ldata.gene.obs_names)
-    bam_bc_to_cell = build_bam_bc_to_cell(cells, strip_regex=bc_strip_regex)
+    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
+
+    paths = [_slc.path for _slc in _slices]
+    cells = list(ldata.mod["gene"].obs_names)
+    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cells)
     cell_to_idx = {c: i for i, c in enumerate(cells)}
     n_cells = len(cells)
     n_sites = len(sites)
@@ -145,7 +153,7 @@ def recover_apa_from_bam(
     adata.uns["recover_metrics"] = dict(metrics)
 
     if write:
-        ldata.mod[APA] = adata
+        ldata.mod["apa"] = adata
     return adata
 
 
@@ -154,24 +162,11 @@ def recover_apa_from_bam(
 # ---------------------------------------------------------------------------
 
 
-def _coerce_bam_paths(bam_paths) -> list[Path]:
-    if isinstance(bam_paths, (str, Path)):
-        return [Path(bam_paths)]
-    if isinstance(bam_paths, dict):
-        if not bam_paths:
-            raise ValidationError("recover_apa_from_bam: `bam_paths` dict is empty.")
-        return [Path(v) for v in bam_paths.values()]
-    out = [Path(p) for p in bam_paths]
-    if not out:
-        raise ValidationError("recover_apa_from_bam: `bam_paths` iterable is empty.")
-    return out
-
-
 def _normalize_apa_sites(sites: pd.DataFrame) -> pd.DataFrame:
     sites = sites.copy()
     for col in _REQUIRED_SITE_COLS:
         if col not in sites.columns:
-            raise ValidationError(
+            raise ValueError(
                 f"recover_apa_from_bam: `sites` missing required column "
                 f"{col!r}. Have: {list(sites.columns)!r}."
             )
@@ -180,7 +175,7 @@ def _normalize_apa_sites(sites: pd.DataFrame) -> pd.DataFrame:
     sites["strand"] = sites["strand"].astype(str)
     bad = ~sites["strand"].isin(["+", "-"])
     if bad.any():
-        raise ValidationError(
+        raise ValueError(
             f"recover_apa_from_bam: {int(bad.sum())} sites have unparseable "
             f"strand values (expected '+' or '-'). First offender: "
             f"{sites.loc[bad].iloc[0].to_dict()}"
@@ -197,7 +192,7 @@ def _normalize_apa_sites(sites: pd.DataFrame) -> pd.DataFrame:
             name=None,
         )
         if not sites.index.is_unique:
-            raise ValidationError(
+            raise ValueError(
                 "recover_apa_from_bam: even (chrom, pos, strand) tuples "
                 "are non-unique — deduplicate `sites` first."
             )

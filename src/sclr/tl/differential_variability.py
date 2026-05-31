@@ -16,7 +16,7 @@ This is **distinct** from :func:`tl.dtu(method='dirichlet_multinomial')`:
 Both share the Minka DM fitter from :mod:`sclr._stats._dm`.
 
 Storage: feature axis is gene → results land in
-``ldata.gene.uns[key_added]``. Selected summaries are mirrored onto
+``ldata.mod["gene"].uns[key_added]``. Selected summaries are mirrored onto
 ``gene.var`` for fast filtering.
 """
 
@@ -27,8 +27,6 @@ from typing import Literal, Optional, Union
 import numpy as np
 import pandas as pd
 
-from sclr._constants import GENE, TRANSCRIPT
-from sclr._exceptions import ValidationError
 from sclr._resolvers import (
     mirror_feature_summary,
     resolve_counts_matrix,
@@ -40,7 +38,7 @@ from sclr._resolvers import (
 from sclr._stats._coverage import gene_passes_coordination_filter
 from sclr._stats._dm import rho_only
 from sclr._stats._fdr import bh_fdr
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["differential_variability"]
@@ -94,7 +92,7 @@ def differential_variability(
         Seed (int) or pre-built generator. Same seed gives identical
         null draws across re-runs.
     key_added
-        Result key under ``ldata.gene.uns``.
+        Result key under ``ldata.mod["gene"].uns``.
     copy
         Standard scLR semantics.
     """
@@ -109,10 +107,10 @@ def differential_variability(
             f"differential_variability: method={method!r} not implemented."
         )
 
-    tx_ad = resolve_modality(ldata, TRANSCRIPT)
-    gene_ad = resolve_modality(ldata, GENE)
+    tx_ad = resolve_modality(ldata, "transcript")
+    gene_ad = resolve_modality(ldata, "gene")
     if "gene_id" not in tx_ad.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "tl.differential_variability requires tx.var['gene_id']."
         )
 
@@ -121,11 +119,11 @@ def differential_variability(
         require_nonnegative_int=True,
     )
     gene_groups = resolve_gene_groups(tx_ad)
-    labels = resolve_obs_groups(ldata, condition, modality=TRANSCRIPT).astype(str).to_numpy()
+    labels = resolve_obs_groups(ldata, condition, modality="transcript").astype(str).to_numpy()
     mask_a = labels == str(group_a)
     mask_b = labels == str(group_b)
     if not mask_a.any() or not mask_b.any():
-        raise ValidationError(
+        raise ValueError(
             f"tl.differential_variability: condition column {condition!r} "
             f"contains no cells in group_a={group_a!r} ({int(mask_a.sum())}) "
             f"or group_b={group_b!r} ({int(mask_b.sum())})."
@@ -247,7 +245,7 @@ def differential_variability(
     if len(per) > 0:
         mirror_feature_summary(
             ldata,
-            target_modality=GENE,
+            target_modality="gene",
             summary=per[["delta_rho", "p_adj", "direction"]],
             columns=["delta_rho", "p_adj", "direction"],
             prefix="diffvar",

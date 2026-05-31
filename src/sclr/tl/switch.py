@@ -1,7 +1,7 @@
 """Isoform switch detection between cell sub-groups.
 
 ``along`` must be a **categorical / string** column on
-``ldata.gene.obs`` — typically a cell-type, cluster, region, or
+``ldata.mod['gene'].obs`` — typically a cell-type, cluster, region, or
 condition label. The function picks unordered pairs of states (via
 ``contrasts=...``) and, for each pair and each gene, tests whether the
 dominant transcript's per-cell proportion differs between the two
@@ -11,7 +11,7 @@ For **continuous** trajectories (pseudotime, Slingshot lineages,
 Palantir fate weights) use :func:`sclr.tl.traj_switch` instead — it
 handles the per-lineage spline fits, branch-aware testing, and
 switch-point estimation that quantile-binning a numeric ``along`` cannot
-do honestly. ``tl.switch`` raises :class:`ValidationError` if ``along``
+do honestly. ``tl.switch`` raises :class:`ValueError` if ``along``
 points at a numeric column, pointing the caller at the right entry
 point.
 
@@ -28,7 +28,7 @@ Method-aware dispatcher between two switch tests:
   Consumes a count layer (``counts_layer``).
 
 Both methods write the same long-form result schema to
-``ldata.gene.uns[key_added]`` with method-specific fields left NaN
+``ldata.mod['gene'].uns[key_added]`` with method-specific fields left NaN
 where the method doesn't compute them.
 """
 
@@ -41,8 +41,7 @@ import pandas as pd
 import scipy.sparse as sp
 from scipy.stats import ttest_ind
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import StatisticalError, ValidationError
+from sclr._exceptions import StatisticalError
 from sclr._resolvers import (
     resolve_counts_matrix,
     resolve_gene_groups,
@@ -52,7 +51,7 @@ from sclr._resolvers import (
 from sclr._stats._contingency import fisher_chi2_dispatch, topk_or_active_pool
 from sclr._stats._fdr import bh_fdr
 from sclr._stats._topology import is_dominant_switched, jsd_squared
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["switch"]
@@ -99,7 +98,7 @@ def _resolve_states(
     else:
         unique_states = sorted(pd.unique(pd.Series(states[valid])).tolist())
     if len(unique_states) < 2:
-        raise ValidationError(
+        raise ValueError(
             "tl.switch: along has fewer than 2 distinct states."
         )
     if ref_state is None:
@@ -274,28 +273,28 @@ def _resolve_contrasts(
             from itertools import combinations
             pairs = [(a, b) for a, b in combinations(unique_states, 2)]
             if not pairs:
-                raise ValidationError(
+                raise ValueError(
                     f"tl.switch: along={along_name!r} has < 2 distinct states for pairwise."
                 )
             return pairs
         if contrasts == "one_vs_rest":
             if ref_state is None or ref_state not in unique_states:
-                raise ValidationError(
+                raise ValueError(
                     f"tl.switch: contrasts='one_vs_rest' requires ref_state to "
                     f"name a known state of along={along_name!r} (got {ref_state!r})."
                 )
             return [(ref_state, other) for other in unique_states if other != ref_state]
-        raise ValidationError(
+        raise ValueError(
             f"tl.switch: unknown contrasts={contrasts!r} (expected 'auto', "
             "'extreme', 'pairwise', 'one_vs_rest', or a list of (a, b) tuples)."
         )
     pairs = [tuple(p) for p in contrasts]
     if not pairs:
-        raise ValidationError("tl.switch: empty contrasts list.")
+        raise ValueError("tl.switch: empty contrasts list.")
     known = set(unique_states)
     for a, b in pairs:
         if a not in known or b not in known:
-            raise ValidationError(
+            raise ValueError(
                 f"tl.switch: contrast pair ({a!r}, {b!r}) references states "
                 f"not in along={along_name!r} (known: {sorted(known)})."
             )
@@ -362,7 +361,7 @@ def switch(
     Parameters
     ----------
     along
-        **Categorical / string** column on ``ldata.gene.obs`` carrying
+        **Categorical / string** column on ``ldata.mod['gene'].obs`` carrying
         the sub-group label (cell type, cluster, region, condition,
         …). Numeric columns are rejected — use
         :func:`sclr.tl.traj_switch` for continuous trajectories
@@ -405,7 +404,7 @@ def switch(
     -------
     ``ldata`` (or a copy when ``copy=True``); ``None`` otherwise. The
     long-form result lives at
-    ``ldata.gene.uns[key_added]['tables']['results']`` (gene-axis
+    ``ldata.mod['gene'].uns[key_added]['tables']['results']`` (gene-axis
     storage), indexed by ``(gene_id, group_a, group_b)`` and carrying
     the following columns (every row carries every column; method-
     irrelevant fields are NaN):
@@ -448,7 +447,7 @@ def switch(
 
     Raises
     ------
-    ValidationError
+    ValueError
         ``along`` is numeric (hint points at :func:`tl.traj_switch`);
         ``along`` is not on ``gene.obs``;
         ``method`` is not one of ``{"delta_pi_ttest", "jsd_chi2"}``;
@@ -463,24 +462,26 @@ def switch(
     if copy:
         ldata = ldata.copy()
     if method not in ("delta_pi_ttest", "jsd_chi2"):
-        raise ValidationError(
+        raise ValueError(
             f"tl.switch: unknown method={method!r} (expected "
             "'delta_pi_ttest' or 'jsd_chi2')."
         )
-    ldata.require(TRANSCRIPT, _caller="tl.switch")
-    tx_ad = ldata.tx
+    if "transcript" not in ldata.mod:
+
+        raise ValueError("tl.switch" + f" requires modality {'transcript'!r}.")
+    tx_ad = ldata.mod['transcript']
     if "gene_id" not in tx_ad.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "tl.switch requires var['gene_id'] on the transcript modality."
         )
-    if along not in ldata.gene.obs.columns:
-        raise ValidationError(
+    if along not in ldata.mod['gene'].obs.columns:
+        raise ValueError(
             f"tl.switch: along={along!r} not in gene.obs.columns."
         )
 
-    col = ldata.gene.obs[along]
+    col = ldata.mod['gene'].obs[along]
     if pd.api.types.is_numeric_dtype(col):
-        raise ValidationError(
+        raise ValueError(
             f"tl.switch: along={along!r} is numeric. tl.switch only "
             "handles categorical along (cell-subgroup switches). For "
             "continuous trajectories (pseudotime, Slingshot / Palantir "
@@ -488,8 +489,8 @@ def switch(
             "spline fits, branch-aware testing, and switch-point "
             "estimation. If you really want a quick categorical proxy, "
             "manually bin the column first, e.g. "
-            f"ldata.gene.obs['{along}_bin'] = pd.qcut("
-            f"ldata.gene.obs['{along}'], q=5, labels=False).astype('category')."
+            f"ldata.mod['gene'].obs['{along}_bin'] = pd.qcut("
+            f"ldata.mod['gene'].obs['{along}'], q=5, labels=False).astype('category')."
         )
     states, unique_states, ref_state, alt_state = _resolve_states(
         col, ref_state=ref_state, alt_state=alt_state,
@@ -508,7 +509,7 @@ def switch(
     counts = None
     if method == "delta_pi_ttest":
         if layer not in tx_ad.layers:
-            raise ValidationError(
+            raise ValueError(
                 f"tl.switch: layer {layer!r} not on transcript modality."
             )
         P = tx_ad.layers[layer]
@@ -557,7 +558,7 @@ def switch(
         df = pd.DataFrame(columns=cols).set_index(["gene_id", "group_a", "group_b"])
 
     write_uns_payload(
-        ldata.gene,
+        ldata.mod['gene'],
         key_added,
         params={
             "along": along,

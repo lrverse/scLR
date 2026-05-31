@@ -51,10 +51,8 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._constants import EVENT, JUNCTION
-from sclr._exceptions import ValidationError
 from sclr._resolvers import resolve_modality
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["knn_impute_psi"]
@@ -148,7 +146,7 @@ def _knn_impute_one_iter_scasl(
     """
     n_cells = psi_filled.shape[0]
     if k <= 0 or k >= n_cells:
-        raise ValidationError(
+        raise ValueError(
             f"_knn_impute_one_iter_scasl: invalid k={k} for n_cells={n_cells}."
         )
     # Vectorised Euclidean distance: ‖x_i - x_j‖² = ‖x_i‖² + ‖x_j‖² - 2 ⟨x_i, x_j⟩
@@ -257,29 +255,29 @@ def knn_impute_psi(
     """
     if copy:
         ldata = ldata.copy()
-    if on not in (EVENT, JUNCTION):
-        raise ValidationError(
+    if on not in ("event", "junction"):
+        raise ValueError(
             f"pp.knn_impute_psi: on={on!r} must be 'event' or 'junction'."
         )
     if init_fill not in ("row_mean", "zero", "none"):
-        raise ValidationError(
+        raise ValueError(
             f"pp.knn_impute_psi: init_fill={init_fill!r} must be "
             "'row_mean', 'zero', or 'none'."
         )
     ad = resolve_modality(ldata, on)
     psi = _pull_psi(ad, layer)
     if psi.ndim != 2:
-        raise ValidationError(
+        raise ValueError(
             f"pp.knn_impute_psi: source matrix must be 2-D; got {psi.shape}."
         )
     n_cells = psi.shape[0]
     if n_neighbors <= 0 or n_neighbors >= n_cells:
-        raise ValidationError(
+        raise ValueError(
             f"pp.knn_impute_psi: n_neighbors={n_neighbors} invalid for "
             f"n_cells={n_cells}."
         )
     if n_iter < 1:
-        raise ValidationError(
+        raise ValueError(
             f"pp.knn_impute_psi: n_iter={n_iter} must be ≥ 1."
         )
 

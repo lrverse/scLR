@@ -36,9 +36,7 @@ from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
 from scipy.signal import savgol_filter
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_cmap, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -93,10 +91,10 @@ def traj_switch_curves(
     Parameters
     ----------
     ldata
-        Container; reads ``ldata.gene.uns[key]`` (the
+        Container; reads ``ldata.mod['gene'].uns[key]`` (the
         :func:`sclr.tl.traj_switch` payload) for ``pseudotime_key``,
         ``lineage_key``, ``modality``, ``layer``, and the binning /
-        smoothing config — and ``ldata.gene.uns[key]['results']`` for
+        smoothing config — and ``ldata.mod['gene'].uns[key]['results']`` for
         the per-row ``incumbent_isoform_id`` /
         ``challenger_isoform_id`` / ``switch_point_pseudotime`` /
         ``p_adj``.
@@ -104,7 +102,7 @@ def traj_switch_curves(
         Gene ID. Must be in the results table (i.e. the gene survived
         the per-lineage filter and was tested).
     key
-        Key under ``ldata.gene.uns`` (default ``"traj_switch"``).
+        Key under ``ldata.mod['gene'].uns`` (default ``"traj_switch"``).
     lineage
         Lineage label. ``"all"`` selects the single-lineage row in
         single-lineage mode. Pass the actual lineage name in
@@ -171,7 +169,7 @@ def traj_switch_curves(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Payload missing; gene not in results; lineage not in results;
         gene's transcript modality view is empty; n_bins request is
         invalid.
@@ -180,9 +178,9 @@ def traj_switch_curves(
     row = _select_gene_lineage_row(results, gene=gene, lineage=lineage,
                                    caller="traj_switch_curves")
 
-    modality = params.get("modality", TRANSCRIPT)
-    if modality != TRANSCRIPT:
-        raise ValidationError(
+    modality = params.get("modality", "transcript")
+    if modality != "transcript":
+        raise ValueError(
             f"pl.traj_switch_curves: payload says modality={modality!r}; "
             "this plotter only supports modality='transcript'."
         )
@@ -208,27 +206,27 @@ def traj_switch_curves(
         pseudotime_key=pseudotime_key,
     )
     if not cell_mask.any():
-        raise ValidationError(
+        raise ValueError(
             f"pl.traj_switch_curves: lineage={lineage!r} resolved to zero "
             "cells. Check the lineage label spelling against "
-            f"ldata.gene.obs[{lineage_key!r}]."
+            f"ldata.mod['gene'].obs[{lineage_key!r}]."
         )
 
-    tx_ad = ldata.tx
+    tx_ad = ldata.mod['transcript']
     if "gene_id" not in tx_ad.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "pl.traj_switch_curves: transcript modality lacks var['gene_id']."
         )
     tx_in_gene = list(
         tx_ad.var_names[tx_ad.var["gene_id"].astype(str) == str(gene)]
     )
     if not tx_in_gene:
-        raise ValidationError(
+        raise ValueError(
             f"pl.traj_switch_curves: no transcripts in mod['transcript'] "
             f"reference gene {gene!r}."
         )
 
-    pt_all = ldata.gene.obs[pseudotime_key].to_numpy(dtype=np.float64)
+    pt_all = ldata.mod['gene'].obs[pseudotime_key].to_numpy(dtype=np.float64)
     counts_block = _dense_block(tx_ad, tx_in_gene, layer=layer)
 
     pt_cells = pt_all[cell_mask]
@@ -394,7 +392,7 @@ def traj_switch_heatmap(
     ldata
         Container with the :func:`sclr.tl.traj_switch` payload.
     key
-        Key under ``ldata.gene.uns``.
+        Key under ``ldata.mod['gene'].uns``.
     lineage
         Which lineage to render. ``"all"`` selects the single-lineage
         row in single-lineage mode; pass the actual label otherwise.
@@ -416,7 +414,7 @@ def traj_switch_heatmap(
         Colour bounds. Defaults ``(0, 1)`` — challenger π is bounded.
     label_with
         ``"gene_id"`` uses the raw gene ID; ``"gene_name"`` looks up
-        ``ldata.gene.var['gene_name']`` (falling back to gene_id when
+        ``ldata.mod['gene'].var['gene_name']`` (falling back to gene_id when
         unavailable per row).
     show_switch_point
         Draw a vertical tick at each row's ``switch_point_pseudotime``.
@@ -437,24 +435,24 @@ def traj_switch_heatmap(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Payload missing; lineage absent; ``rank_by`` column absent;
         no surviving rows after filtering.
     """
     params, results = _fetch_payload(ldata, key=key, caller="traj_switch_heatmap")
-    modality = params.get("modality", TRANSCRIPT)
-    if modality != TRANSCRIPT:
-        raise ValidationError(
+    modality = params.get("modality", "transcript")
+    if modality != "transcript":
+        raise ValueError(
             f"pl.traj_switch_heatmap: payload says modality={modality!r}; "
             "this plotter only supports modality='transcript'."
         )
     if "lineage" not in results.index.names:
-        raise ValidationError(
+        raise ValueError(
             "pl.traj_switch_heatmap: results index has no 'lineage' level."
         )
     available_lineages = list(results.index.get_level_values("lineage").unique())
     if lineage not in available_lineages:
-        raise ValidationError(
+        raise ValueError(
             f"pl.traj_switch_heatmap: lineage={lineage!r} not in results. "
             f"Available: {available_lineages!r}."
         )
@@ -462,13 +460,13 @@ def traj_switch_heatmap(
     sub = results.xs(lineage, level="lineage", drop_level=True)
     if significant_only:
         if "significant" not in sub.columns:
-            raise ValidationError(
+            raise ValueError(
                 "pl.traj_switch_heatmap: significant_only=True but the "
                 "results table lacks a 'significant' column."
             )
         sub = sub[sub["significant"].astype(bool)]
     if sub.empty:
-        raise ValidationError(
+        raise ValueError(
             "pl.traj_switch_heatmap: no rows survive the filter "
             "(lineage selection + significant_only). Try setting "
             "significant_only=False or check that tl.traj_switch produced "
@@ -476,7 +474,7 @@ def traj_switch_heatmap(
         )
 
     if rank_by not in sub.columns:
-        raise ValidationError(
+        raise ValueError(
             f"pl.traj_switch_heatmap: rank_by={rank_by!r} not in results "
             f"columns; available: {list(sub.columns)[:8]}..."
         )
@@ -497,13 +495,13 @@ def traj_switch_heatmap(
         ldata, lineage_key=lineage_key, lineage=lineage,
         pseudotime_key=pseudotime_key,
     )
-    tx_ad = ldata.tx
+    tx_ad = ldata.mod['transcript']
     if "gene_id" not in tx_ad.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "pl.traj_switch_heatmap: transcript modality lacks var['gene_id']."
         )
     var_gene = tx_ad.var["gene_id"].astype(str).to_numpy()
-    pt_all = ldata.gene.obs[pseudotime_key].to_numpy(dtype=np.float64)
+    pt_all = ldata.mod['gene'].obs[pseudotime_key].to_numpy(dtype=np.float64)
 
     pt_cells = pt_all[cell_mask]
     order = np.argsort(pt_cells, kind="stable")
@@ -639,26 +637,26 @@ def traj_switch_heatmap(
 def _fetch_payload(
     ldata: LongData, *, key: str, caller: str,
 ) -> tuple[Mapping, pd.DataFrame]:
-    """Pull ``(params, results)`` from ``ldata.gene.uns[key]``."""
-    if key not in ldata.gene.uns:
-        raise ValidationError(
-            f"pl.{caller}: ldata.gene.uns has no key {key!r}; available: "
-            f"{sorted(ldata.gene.uns)}. Run sclr.tl.traj_switch(...) first."
+    """Pull ``(params, results)`` from ``ldata.mod['gene'].uns[key]``."""
+    if key not in ldata.mod['gene'].uns:
+        raise ValueError(
+            f"pl.{caller}: ldata.mod['gene'].uns has no key {key!r}; available: "
+            f"{sorted(ldata.mod['gene'].uns)}. Run sclr.tl.traj_switch(...) first."
         )
-    payload = ldata.gene.uns[key]
+    payload = ldata.mod['gene'].uns[key]
     if not isinstance(payload, Mapping):
-        raise ValidationError(
-            f"pl.{caller}: ldata.gene.uns[{key!r}] is "
+        raise ValueError(
+            f"pl.{caller}: ldata.mod['gene'].uns[{key!r}] is "
             f"{type(payload).__name__}, expected dict-like."
         )
     params = payload.get("params", {})
     if "results" not in payload:
-        raise ValidationError(
-            f"pl.{caller}: ldata.gene.uns[{key!r}] has no 'results' table."
+        raise ValueError(
+            f"pl.{caller}: ldata.mod['gene'].uns[{key!r}] has no 'results' table."
         )
     results = payload["results"]
     if not isinstance(results, pd.DataFrame):
-        raise ValidationError(
+        raise ValueError(
             f"pl.{caller}: results must be a DataFrame, got "
             f"{type(results).__name__}."
         )
@@ -670,12 +668,12 @@ def _select_gene_lineage_row(
 ) -> pd.Series:
     """Resolve the (gene_id, lineage) row, raising with actionable hints."""
     if "lineage" not in results.index.names:
-        raise ValidationError(
+        raise ValueError(
             f"pl.{caller}: results index has no 'lineage' level."
         )
     available_genes = list(results.index.get_level_values("gene_id").unique())
     if gene not in available_genes:
-        raise ValidationError(
+        raise ValueError(
             f"pl.{caller}: gene={gene!r} not in results. The gene was "
             "either skipped by tl.traj_switch (too few cells / single "
             "transcript / BB-LRT degenerate) or the gene ID is misspelt. "
@@ -684,7 +682,7 @@ def _select_gene_lineage_row(
     gene_slice = results.xs(gene, level="gene_id")
     available_lineages = list(gene_slice.index.unique())
     if lineage not in available_lineages:
-        raise ValidationError(
+        raise ValueError(
             f"pl.{caller}: lineage={lineage!r} not in results. Available: "
             f"{available_lineages!r}."
         )
@@ -693,7 +691,7 @@ def _select_gene_lineage_row(
         # tl.traj_switch sets (gene_id, lineage) as a unique MultiIndex,
         # so duplicates here indicate upstream corruption — fail loudly
         # rather than silently picking the first row.
-        raise ValidationError(
+        raise ValueError(
             f"pl.{caller}: ({gene!r}, {lineage!r}) resolves to "
             f"{len(row)} rows; the results table's (gene_id, lineage) "
             "index is supposed to be unique. Did downstream code "
@@ -709,12 +707,12 @@ def _resolve_int_override(
     """Resolve ``name`` from explicit override or payload params, with floor."""
     if override is not None:
         if int(override) < minimum:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.{caller}: {name}={override!r} must be ≥ {minimum}."
             )
         return int(override)
     if from_params is None:
-        raise ValidationError(
+        raise ValueError(
             f"pl.{caller}: {name} is None and the payload's "
             f"params block has no n_pseudotime_bins entry — pass {name}= "
             "explicitly or re-run tl.traj_switch with a current version."
@@ -741,16 +739,16 @@ def _resolve_smoothing_overrides(
         else int(params.get("smoothing_polyorder", 2))
     )
     if method not in ("savgol", "none"):
-        raise ValidationError(
+        raise ValueError(
             f"pl.{caller}: smoothing={method!r}; expected 'savgol' or 'none'."
         )
     if method == "savgol":
         if window % 2 == 0:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.{caller}: smoothing_window={window} must be odd."
             )
         if window <= polyorder:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.{caller}: smoothing_window={window} must be > "
                 f"smoothing_polyorder={polyorder}."
             )
@@ -763,22 +761,22 @@ def _resolve_lineage_cells(
     pseudotime_key: str,
 ) -> np.ndarray:
     """Boolean mask of cells in the requested lineage with finite pseudotime."""
-    pt = ldata.gene.obs[pseudotime_key].to_numpy(dtype=np.float64)
+    pt = ldata.mod['gene'].obs[pseudotime_key].to_numpy(dtype=np.float64)
     pt_ok = np.isfinite(pt)
     if lineage_key is None:
         if lineage != "all":
-            raise ValidationError(
+            raise ValueError(
                 f"pl.traj_switch_*: payload has no lineage_key (single-lineage "
                 f"mode); lineage must be 'all', got {lineage!r}."
             )
         return pt_ok
-    if lineage_key not in ldata.gene.obs.columns:
-        raise ValidationError(
+    if lineage_key not in ldata.mod['gene'].obs.columns:
+        raise ValueError(
             f"pl.traj_switch_*: lineage_key={lineage_key!r} from payload not "
-            "in current ldata.gene.obs. Did you mutate obs after running "
+            "in current ldata.mod['gene'].obs. Did you mutate obs after running "
             "tl.traj_switch?"
         )
-    lin_col = ldata.gene.obs[lineage_key].astype(object)
+    lin_col = ldata.mod['gene'].obs[lineage_key].astype(object)
     lin_str = np.where(
         lin_col.isna().to_numpy(), "", lin_col.astype(str).to_numpy(),
     )
@@ -948,11 +946,11 @@ def _resolve_row_labels(
     if label_with == "gene_id":
         return list(gene_ids)
     if label_with != "gene_name":
-        raise ValidationError(
+        raise ValueError(
             f"pl.traj_switch_heatmap: label_with={label_with!r}; expected "
             "'gene_id' or 'gene_name'."
         )
-    var = ldata.gene.var
+    var = ldata.mod['gene'].var
     if "gene_name" not in var.columns:
         return list(gene_ids)
     out: list[str] = []

@@ -19,10 +19,9 @@ import scanpy as sc
 import scipy.sparse as sp
 from scipy.sparse.linalg import eigsh
 
-from sclr._exceptions import ValidationError
 from sclr._resolvers import resolve_modality
 from sclr._stats._wnn import WeightedNearestNeighbors
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["wnn"]
@@ -55,13 +54,13 @@ def _resolve_rep_keys(
     if isinstance(rep_keys, Mapping):
         missing = [m for m in modalities if m not in rep_keys]
         if missing:
-            raise ValidationError(
+            raise ValueError(
                 f"tl.wnn: rep_keys dict missing entries for {missing!r}."
             )
         return {m: rep_keys[m] for m in modalities}
     seq = list(rep_keys)
     if len(seq) != len(modalities):
-        raise ValidationError(
+        raise ValueError(
             f"tl.wnn: rep_keys sequence length {len(seq)} != "
             f"len(modalities) {len(modalities)}."
         )
@@ -78,13 +77,13 @@ def _resolve_n_components(
     if isinstance(n_components, Mapping):
         missing = [m for m in modalities if m not in n_components]
         if missing:
-            raise ValidationError(
+            raise ValueError(
                 f"tl.wnn: n_components dict missing entries for {missing!r}."
             )
         return {m: int(n_components[m]) for m in modalities}
     seq = list(n_components)
     if len(seq) != len(modalities):
-        raise ValidationError(
+        raise ValueError(
             f"tl.wnn: n_components sequence length {len(seq)} != "
             f"len(modalities) {len(modalities)}."
         )
@@ -103,14 +102,14 @@ def _ensure_pca(
     if rep_key in ad.obsm:
         return
     if rep_key != "X_pca":
-        raise ValidationError(
+        raise ValueError(
             f"tl.wnn: modality {modality!r} has no obsm[{rep_key!r}]; "
             f"compute it before calling, or pass rep_keys=None to "
             "default to 'X_pca' (auto-computed)."
         )
     n_pcs = min(int(n_components_hint), ad.n_vars - 1, ad.n_obs - 1)
     if n_pcs < 2:
-        raise ValidationError(
+        raise ValueError(
             f"tl.wnn: modality {modality!r} too small for PCA "
             f"(n_obs={ad.n_obs}, n_vars={ad.n_vars})."
         )
@@ -124,18 +123,18 @@ def _slice_embedding(
     aligned to ``ldata.obs_names``."""
     ad = ldata.mod[modality]
     if rep_key not in ad.obsm:
-        raise ValidationError(
+        raise ValueError(
             f"tl.wnn: obsm[{rep_key!r}] missing on modality {modality!r} "
             "(auto-PCA disabled or already exhausted)."
         )
     arr = np.asarray(ad.obsm[rep_key], dtype=np.float64)
     if arr.ndim != 2:
-        raise ValidationError(
+        raise ValueError(
             f"tl.wnn: obsm[{rep_key!r}] on {modality!r} must be 2-D; "
             f"got shape {arr.shape}."
         )
     if n_comp > arr.shape[1]:
-        raise ValidationError(
+        raise ValueError(
             f"tl.wnn: n_components[{modality!r}]={n_comp} > "
             f"obsm[{rep_key!r}].shape[1]={arr.shape[1]}."
         )
@@ -286,12 +285,12 @@ def wnn(
     if copy:
         ldata = ldata.copy()
     if len(modalities) < 2:
-        raise ValidationError(
+        raise ValueError(
             f"tl.wnn: need ≥ 2 modalities, got {len(modalities)}."
         )
     for m in modalities:
         if m not in ldata.mod:
-            raise ValidationError(
+            raise ValueError(
                 f"tl.wnn: modality {m!r} not in ldata.mod "
                 f"(have {sorted(ldata.mod)})."
             )
@@ -304,7 +303,7 @@ def wnn(
         ad = resolve_modality(ldata, m)
         if rep not in ad.obsm:
             if not auto_pca:
-                raise ValidationError(
+                raise ValueError(
                     f"tl.wnn: modality {m!r} has no obsm[{rep!r}] and "
                     "auto_pca=False."
                 )

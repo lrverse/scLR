@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import pytest
 
-from sclr._exceptions import ValidationError
 from sclr.bam import (
     UmiVoteResult,
     build_bam_bc_to_cell,
@@ -71,24 +70,37 @@ class TestBuildChromMap:
 
 
 class TestBuildBamBcToCell:
-    def test_strips_lane_suffix_by_default(self):
-        m = build_bam_bc_to_cell(["AAAA-1", "CCCC-1", "GGGG-2"])
-        assert m == {"AAAA": "AAAA-1", "CCCC": "CCCC-1", "GGGG": "GGGG-2"}
+    def test_pairs_cells_with_raw_barcodes(self):
+        m = build_bam_bc_to_cell(
+            ["cell0", "cell1", "cell2"],
+            ["AAAA-1", "CCCC-1", "GGGG-2"],
+        )
+        assert m == {
+            "AAAA-1": "cell0",
+            "CCCC-1": "cell1",
+            "GGGG-2": "cell2",
+        }
 
-    def test_no_suffix_to_strip(self):
-        # If obs_names match BAM-stored raw barcodes already, strip is a no-op.
-        m = build_bam_bc_to_cell(["AAAA", "CCCC"], strip_regex="")
+    def test_obs_names_can_equal_raw_barcodes(self):
+        # When the canonical cell names ARE the BAM barcodes, the
+        # mapping is the identity.
+        m = build_bam_bc_to_cell(["AAAA", "CCCC"], ["AAAA", "CCCC"])
         assert m == {"AAAA": "AAAA", "CCCC": "CCCC"}
 
     def test_collision_raises(self):
-        # Two cells whose stripped form collides — refuse to pick.
-        with pytest.raises(ValidationError, match="collision"):
-            build_bam_bc_to_cell(["AAAA-1", "AAAA-2"])
+        # Two distinct cells share a raw barcode → refuse to pick.
+        with pytest.raises(ValueError, match="collision"):
+            build_bam_bc_to_cell(["c0", "c1"], ["AAAA-1", "AAAA-1"])
 
-    def test_duplicate_input_is_idempotent(self):
-        # The same name twice is fine; only DISTINCT names collapsing is an error.
-        m = build_bam_bc_to_cell(["AAAA-1", "AAAA-1"])
-        assert m == {"AAAA": "AAAA-1"}
+    def test_blank_raw_barcode_raises(self):
+        # A cell with a missing raw_barcode is a contract violation —
+        # readers must populate every row.
+        with pytest.raises(ValueError, match="raw_barcode"):
+            build_bam_bc_to_cell(["c0", "c1"], ["AAAA-1", ""])
+
+    def test_length_mismatch_raises(self):
+        with pytest.raises(ValueError, match="align by position"):
+            build_bam_bc_to_cell(["c0", "c1"], ["AAAA"])
 
 
 # ---------------------------------------------------------------------------

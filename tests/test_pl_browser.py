@@ -13,8 +13,6 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr import LongData, TranscriptCatalog
-from sclr._constants import APA, EDITING, JUNCTION
-from sclr._exceptions import ValidationError
 from sclr.pl.browser import browser
 
 
@@ -95,7 +93,7 @@ def ld_full(cat):
         obs=obs,
         var=cat.junctions.copy(),
     )
-    # APA modality: 3 polyA sites, all on gene G
+    # "apa" modality: 3 polyA sites, all on gene G
     apa_var = pd.DataFrame({
         "gene_id": ["G", "G", "G"],
         "chrom": ["chr1", "chr1", "chr1"],
@@ -179,7 +177,7 @@ class TestDefaultPanels:
 
 
 # ===========================================================================
-# APA + editing dot tracks
+# "apa" + editing dot tracks
 # ===========================================================================
 
 
@@ -238,11 +236,11 @@ class TestExtraPanels:
 class TestValidation:
 
     def test_unknown_panel_raises(self, ld_full):
-        with pytest.raises(ValidationError, match="unknown panel"):
+        with pytest.raises(ValueError, match="unknown panel"):
             browser(ld_full, "G", panels=("bogus",), show=False)
 
     def test_duplicate_panel_raises(self, ld_full):
-        with pytest.raises(ValidationError, match="duplicate"):
+        with pytest.raises(ValueError, match="duplicate"):
             browser(
                 ld_full, "G",
                 panels=("tracks", "tracks"),
@@ -250,11 +248,11 @@ class TestValidation:
             )
 
     def test_unknown_gene_raises(self, ld_full):
-        with pytest.raises(ValidationError, match="not in catalog"):
+        with pytest.raises(ValueError, match="not in catalog"):
             browser(ld_full, "NONEXISTENT", panels=("tracks",), show=False)
 
     def test_coverage_without_bam_raises(self, ld_full):
-        with pytest.raises(ValidationError, match="requires bam_paths"):
+        with pytest.raises(ValueError, match=r"ldata\.bams|add_bam"):
             browser(
                 ld_full, "G",
                 panels=("coverage", "tracks"),
@@ -275,7 +273,7 @@ class TestValidation:
         )
         ld = LongData({"gene": gene_ad, "transcript": tx_ad})
         ld.catalog = cat
-        with pytest.raises(ValidationError, match="apa_peaks.* requires"):
+        with pytest.raises(ValueError, match="apa_peaks.* requires"):
             browser(ld, "G", panels=("apa_peaks", "tracks"), show=False)
 
     def test_editing_without_modality_raises(self, cat):
@@ -292,7 +290,7 @@ class TestValidation:
         )
         ld = LongData({"gene": gene_ad, "transcript": tx_ad})
         ld.catalog = cat
-        with pytest.raises(ValidationError, match="editing_dots.* requires"):
+        with pytest.raises(ValueError, match="editing_dots.* requires"):
             browser(ld, "G", panels=("editing_dots", "tracks"), show=False)
 
     def test_sashimi_without_junction_raises(self, cat):
@@ -309,11 +307,11 @@ class TestValidation:
         )
         ld = LongData({"gene": gene_ad, "transcript": tx_ad})
         ld.catalog = cat
-        with pytest.raises(ValidationError, match="sashimi.* requires"):
+        with pytest.raises(ValueError, match="sashimi.* requires"):
             browser(ld, "G", panels=("sashimi", "tracks"), show=False)
 
     def test_side_bar_forwarded_raises(self, ld_full):
-        with pytest.raises(ValidationError, match="side_bar"):
+        with pytest.raises(ValueError, match="side_bar"):
             browser(
                 ld_full, "G",
                 panels=("tracks",),

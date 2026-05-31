@@ -30,7 +30,6 @@ from anndata import AnnData
 pysam = pytest.importorskip("pysam")
 
 from sclr import LongData, TranscriptCatalog, bam
-from sclr._exceptions import CatalogError, ValidationError
 
 
 REF_NAME = "chr1"
@@ -100,7 +99,7 @@ def cat_two_tx():
 
 
 @pytest.fixture
-def ld_2cells(cat_two_tx):
+def ld_2cells(cat_two_tx, assignment_bam):
     obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS)
     gene_ad = AnnData(
         X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
@@ -112,8 +111,11 @@ def ld_2cells(cat_two_tx):
         var=pd.DataFrame({"gene_id": ["G", "G"]},
                         index=["TX_short", "TX_long"]),
     )
-    return LongData({"gene": gene_ad, "transcript": tx_ad},
-                    catalog=cat_two_tx)
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad},
+                  catalog=cat_two_tx)
+    ld.obs["raw_barcode"] = RAW_BCS
+    ld.add_bam(str(assignment_bam), sample_name="sample1")
+    return ld
 
 
 def _make_header():
@@ -204,7 +206,7 @@ def assignment_bam(tmp_path):
 class TestAssign:
     def test_tx_short_correctly_assigned(self, ld_2cells, assignment_bam):
         df = bam.assign_reads_to_transcripts(
-            ld_2cells, str(assignment_bam),
+            ld_2cells,
         )
         # Use regex to exclude TX_short_plus_novel_*
         short = df[df["read_id"].str.match(r"^TX_short_\d+$")]
@@ -216,7 +218,7 @@ class TestAssign:
 
     def test_tx_long_correctly_assigned(self, ld_2cells, assignment_bam):
         df = bam.assign_reads_to_transcripts(
-            ld_2cells, str(assignment_bam),
+            ld_2cells,
         )
         lon = df[df["read_id"].str.match(r"^TX_long_\d+$")]
         assert len(lon) == 20
@@ -225,7 +227,7 @@ class TestAssign:
 
     def test_novel_flag_set(self, ld_2cells, assignment_bam):
         df = bam.assign_reads_to_transcripts(
-            ld_2cells, str(assignment_bam),
+            ld_2cells,
         )
         novel = df[df["read_id"].str.startswith("novel_only_")]
         assert len(novel) == 10
@@ -235,7 +237,7 @@ class TestAssign:
 
     def test_mixed_novel_flag_set(self, ld_2cells, assignment_bam):
         df = bam.assign_reads_to_transcripts(
-            ld_2cells, str(assignment_bam),
+            ld_2cells,
         )
         mixed = df[df["read_id"].str.startswith("TX_short_plus_novel_")]
         assert len(mixed) == 5
@@ -244,31 +246,30 @@ class TestAssign:
 
     def test_write_to_uns(self, ld_2cells, assignment_bam):
         bam.assign_reads_to_transcripts(
-            ld_2cells, str(assignment_bam), write=True,
+            ld_2cells, write=True,
         )
         assert "read_tx_assignment" in ld_2cells.uns
         payload = ld_2cells.uns["read_tx_assignment"]
-        assert payload["schema_version"] == "1.0"
         assert payload["summary"]["n_reads_assigned"] >= 55
 
     def test_bad_min_match_score_raises(self, ld_2cells, assignment_bam):
-        with pytest.raises(ValidationError, match="min_match_score"):
+        with pytest.raises(ValueError, match="min_match_score"):
             bam.assign_reads_to_transcripts(
-                ld_2cells, str(assignment_bam),
+                ld_2cells,
                 min_match_score=1.5,
             )
 
     def test_no_catalog_raises(self, ld_2cells, assignment_bam):
-        del ld_2cells.uns["catalog"]
-        with pytest.raises(CatalogError, match="no catalog"):
+        ld_2cells.catalog = None
+        with pytest.raises(ValueError, match="no catalog"):
             bam.assign_reads_to_transcripts(
-                ld_2cells, str(assignment_bam),
+                ld_2cells,
             )
 
     def test_unknown_gene_raises(self, ld_2cells, assignment_bam):
-        with pytest.raises(ValidationError, match="unknown gene_id"):
+        with pytest.raises(ValueError, match="unknown gene_id"):
             bam.assign_reads_to_transcripts(
-                ld_2cells, str(assignment_bam), genes=["BOGUS"],
+                ld_2cells, genes=["BOGUS"],
             )
 
     def test_dedupe_umi_false_keeps_duplicates(
@@ -278,9 +279,9 @@ class TestAssign:
         # rowcount should match either way — this test confirms the
         # arg doesn't crash.
         df_dedup = bam.assign_reads_to_transcripts(
-            ld_2cells, str(assignment_bam), dedupe_umi=True,
+            ld_2cells, dedupe_umi=True,
         )
         df_nodedup = bam.assign_reads_to_transcripts(
-            ld_2cells, str(assignment_bam), dedupe_umi=False,
+            ld_2cells, dedupe_umi=False,
         )
         assert len(df_dedup) == len(df_nodedup) == 55

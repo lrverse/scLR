@@ -25,7 +25,6 @@ scvelo = pytest.importorskip("scvelo")
 import sclr.pl as pl
 import sclr.tl as tl
 from sclr import LongData
-from sclr._exceptions import ValidationError
 
 
 # ---------------------------------------------------------------------------
@@ -141,23 +140,23 @@ class TestStreamSmoke:
 
 class TestStreamValidation:
     def test_unknown_level(self, ldata_after_velocity):
-        with pytest.raises(ValidationError, match="level"):
+        with pytest.raises(ValueError, match="level"):
             pl.velocity_stream(ldata_after_velocity, level="bogus", show=False)
 
     def test_unknown_kind(self, ldata_after_velocity):
-        with pytest.raises(ValidationError, match="kind"):
+        with pytest.raises(ValueError, match="kind"):
             pl.velocity_stream(ldata_after_velocity, kind="bogus", show=False)
 
     def test_missing_velocity_layer(self, ldata_after_velocity):
-        del ldata_after_velocity.tx.layers["velocity"]
-        with pytest.raises(ValidationError, match="layers\\['velocity'\\]"):
+        del ldata_after_velocity.mod["transcript"].layers["velocity"]
+        with pytest.raises(ValueError, match="layers\\['velocity'\\]"):
             pl.velocity_stream(
                 ldata_after_velocity, level="transcript", show=False,
             )
 
     def test_missing_basis(self, ldata_after_velocity):
-        del ldata_after_velocity.tx.obsm["X_umap"]
-        with pytest.raises(ValidationError, match="obsm"):
+        del ldata_after_velocity.mod["transcript"].obsm["X_umap"]
+        with pytest.raises(ValueError, match="obsm"):
             pl.velocity_stream(
                 ldata_after_velocity, level="transcript",
                 basis="X_umap", show=False,
@@ -173,7 +172,7 @@ class TestPhaseSmoke:
     def test_single_feature_gene(self, ldata_after_velocity):
         # Pick the first gene that scvelo accepted (velocity_genes=True
         # if available; otherwise just first gene with non-NaN gamma)
-        var = ldata_after_velocity.gene.var
+        var = ldata_after_velocity.mod["gene"].var
         if "velocity_genes" in var.columns:
             kept = var[var["velocity_genes"].astype(bool)].index
         else:
@@ -190,7 +189,7 @@ class TestPhaseSmoke:
         plt.close(fig)
 
     def test_single_feature_transcript(self, ldata_after_velocity):
-        feature = list(ldata_after_velocity.tx.var_names)[0]
+        feature = list(ldata_after_velocity.mod["transcript"].var_names)[0]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             fig = pl.velocity_phase(
@@ -202,28 +201,28 @@ class TestPhaseSmoke:
 
 class TestPhaseValidation:
     def test_unknown_feature(self, ldata_after_velocity):
-        with pytest.raises(ValidationError, match="not in"):
+        with pytest.raises(ValueError, match="not in"):
             pl.velocity_phase(
                 ldata_after_velocity, "not_a_gene", level="gene", show=False,
             )
 
     def test_empty_feature_list(self, ldata_after_velocity):
-        with pytest.raises(ValidationError, match="empty"):
+        with pytest.raises(ValueError, match="empty"):
             pl.velocity_phase(
                 ldata_after_velocity, [], level="gene", show=False,
             )
 
     def test_unknown_level(self, ldata_after_velocity):
-        feature = list(ldata_after_velocity.gene.var_names)[0]
-        with pytest.raises(ValidationError, match="level"):
+        feature = list(ldata_after_velocity.mod["gene"].var_names)[0]
+        with pytest.raises(ValueError, match="level"):
             pl.velocity_phase(
                 ldata_after_velocity, feature, level="bogus", show=False,
             )
 
     def test_missing_velocity(self, ldata_after_velocity):
-        del ldata_after_velocity.gene.layers["velocity"]
-        feature = list(ldata_after_velocity.gene.var_names)[0]
-        with pytest.raises(ValidationError, match="velocity"):
+        del ldata_after_velocity.mod["gene"].layers["velocity"]
+        feature = list(ldata_after_velocity.mod["gene"].var_names)[0]
+        with pytest.raises(ValueError, match="velocity"):
             pl.velocity_phase(
                 ldata_after_velocity, feature, level="gene", show=False,
             )

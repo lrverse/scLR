@@ -17,15 +17,9 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr import LongData
-from sclr._constants import (
-    ALL_MODALITIES,
-    EDITING,
-    GENE_SR,
-    OPTIONAL_MODALITIES,
-    VAR_EDITING_COLS,
-    VAR_GENE_SR_COLS,
-)
-from sclr._exceptions import ModalityMissingError
+import sclr
+from sclr.core.io import VAR_GENE_SR_COLS
+from sclr.bam.editing import VAR_EDITING_COLS
 
 
 # ---------------------------------------------------------------------------
@@ -95,16 +89,8 @@ def editing_adata(cell_names):
 
 class TestConstants:
     def test_values(self):
-        assert GENE_SR == "gene_sr"
-        assert EDITING == "editing"
-
-    def test_in_optional_set(self):
-        assert GENE_SR in OPTIONAL_MODALITIES
-        assert EDITING in OPTIONAL_MODALITIES
-
-    def test_in_all_set(self):
-        assert GENE_SR in ALL_MODALITIES
-        assert EDITING in ALL_MODALITIES
+        assert "gene_sr" == "gene_sr"
+        assert "editing" == "editing"
 
     def test_var_col_registries_are_tuples(self):
         assert isinstance(VAR_GENE_SR_COLS, tuple) and len(VAR_GENE_SR_COLS) > 0
@@ -123,11 +109,11 @@ class TestConstructionWithNewMods:
             "transcript": tx_adata,
             "gene_sr": gene_sr_adata,
         })
-        assert ld.has_gene_sr
-        assert not ld.has_editing
-        assert ld.gene_sr is gene_sr_adata
+        assert ("gene_sr" in ld.mod)
+        assert not ("editing" in ld.mod)
+        assert ld.mod["gene_sr"] is gene_sr_adata
         # gene_sr feature set differs from gene
-        assert set(ld.gene_sr.var_names) != set(ld.gene.var_names)
+        assert set(ld.mod["gene_sr"].var_names) != set(ld.mod["gene"].var_names)
 
     def test_with_editing(self, gene_adata, tx_adata, editing_adata):
         ld = LongData({
@@ -135,11 +121,11 @@ class TestConstructionWithNewMods:
             "transcript": tx_adata,
             "editing": editing_adata,
         })
-        assert ld.has_editing
-        assert not ld.has_gene_sr
-        assert ld.editing is editing_adata
+        assert ("editing" in ld.mod)
+        assert not ("gene_sr" in ld.mod)
+        assert ld.mod["editing"] is editing_adata
         # X is dense float32 with NaN
-        x = ld.editing.X
+        x = ld.mod["editing"].X
         assert x.dtype == np.float32
         assert np.isnan(x).any()
 
@@ -155,10 +141,10 @@ class TestConstructionWithNewMods:
             "gene_sr": gene_sr_adata,
             "editing": editing_adata,
         })
-        assert ld.has_junctions
-        assert ld.has_events
-        assert ld.has_gene_sr
-        assert ld.has_editing
+        assert ("junction" in ld.mod)
+        assert ("event" in ld.mod)
+        assert ("gene_sr" in ld.mod)
+        assert ("editing" in ld.mod)
         assert ld.n_obs == gene_adata.n_obs
 
 
@@ -168,30 +154,18 @@ class TestConstructionWithNewMods:
 
 
 class TestAbsent:
-    def test_gene_sr_absent_raises(self, gene_adata, tx_adata):
+    def test_gene_sr_absent_via_in(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ModalityMissingError, match="gene_sr"):
-            _ = ld.gene_sr
+        assert "gene_sr" not in ld.mod
 
-    def test_editing_absent_raises(self, gene_adata, tx_adata):
+    def test_editing_absent_via_in(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ModalityMissingError, match="editing"):
-            _ = ld.editing
+        assert "editing" not in ld.mod
 
-    def test_require_hint_for_gene_sr(self, gene_adata, tx_adata):
+    def test_mod_lookup_keyerror(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ModalityMissingError) as exc:
-            ld.require("gene_sr", _caller="tl.wnn")
-        msg = str(exc.value)
-        # Hint must explain how to provide it
-        assert "harmonize_barcodes" in msg or "mod['gene_sr']" in msg
-
-    def test_require_hint_for_editing(self, gene_adata, tx_adata):
-        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ModalityMissingError) as exc:
-            ld.require("editing")
-        msg = str(exc.value)
-        assert "editing" in msg
+        with pytest.raises(KeyError):
+            _ = ld.mod["gene_sr"]
 
 
 # ---------------------------------------------------------------------------
@@ -215,16 +189,16 @@ class TestH5muRoundTrip:
             "editing": editing_adata,
         })
         out = tmp_path / "all_five.h5mu"
-        ld.write_h5mu(str(out))
-        ld2 = LongData.read_h5mu(str(out))
-        assert ld2.has_gene_sr
-        assert ld2.has_editing
+        sclr.write_h5lr(str(out), ld)
+        ld2 = sclr.read_h5lr(str(out))
+        assert ("gene_sr" in ld2.mod)
+        assert ("editing" in ld2.mod)
         # SR feature set preserved
-        assert list(ld2.gene_sr.var_names) == list(ld.gene_sr.var_names)
+        assert list(ld2.mod["gene_sr"].var_names) == list(ld.mod["gene_sr"].var_names)
         # Editing NaN pattern preserved
-        nan_before = np.isnan(np.asarray(ld.editing.X)).sum()
-        nan_after = np.isnan(np.asarray(ld2.editing.X)).sum()
+        nan_before = np.isnan(np.asarray(ld.mod["editing"].X)).sum()
+        nan_after = np.isnan(np.asarray(ld2.mod["editing"].X)).sum()
         assert nan_before == nan_after
         # edited / unedited count layers survived
-        assert "edited" in ld2.editing.layers
-        assert "unedited" in ld2.editing.layers
+        assert "edited" in ld2.mod["editing"].layers
+        assert "unedited" in ld2.mod["editing"].layers

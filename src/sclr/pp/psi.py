@@ -30,9 +30,8 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._constants import EVENT, EVENT_TYPES, JUNCTION
-from sclr._exceptions import CatalogError, ValidationError
-from sclr.core.longdata import LongData
+from lrdata._core.events import EVENT_TYPES
+from lrdata import LongData
 
 
 def compute_psi(
@@ -71,17 +70,20 @@ def compute_psi(
 
     Raises
     ------
-    ModalityMissingError
+    ValueError
         Junction modality not present.
-    CatalogError
+    ValueError
         Catalog not attached.
     """
     if copy:
         ldata = ldata.copy()
 
-    ldata.require(JUNCTION, _caller="pp.compute_psi")
-    if not ldata.has_catalog:
-        raise CatalogError(
+    if "junction" not in ldata.mod:
+
+
+        raise ValueError("pp.compute_psi" + f" requires modality {'junction'!r}.")
+    if not (ldata.catalog is not None):
+        raise ValueError(
             "pp.compute_psi requires ldata.catalog (event definitions live "
             "on catalog.events; junction → event mapping needs it)."
         )
@@ -93,7 +95,7 @@ def compute_psi(
     requested_types = set(event_types)
     unknown = requested_types - set(EVENT_TYPES)
     if unknown:
-        raise ValidationError(
+        raise ValueError(
             f"pp.compute_psi: unknown event_types {sorted(unknown)!r}. "
             f"Valid: {EVENT_TYPES}."
         )
@@ -107,7 +109,7 @@ def compute_psi(
 
     events_sub = events[events["event_type"].isin(requested_types)]
 
-    jc_ad = ldata.jc
+    jc_ad = ldata.mod["junction"]
 
     if len(events_sub) == 0:
         _attach_empty_event_modality(ldata, requested_types)
@@ -157,7 +159,7 @@ def compute_psi(
         "junction_id_convention": resolved_convention,
     }
 
-    if EVENT in ldata.mod:
+    if "event" in ldata.mod:
         warnings.warn(
             "pp.compute_psi: replacing existing event modality.",
             UserWarning,
@@ -165,7 +167,7 @@ def compute_psi(
         )
 
     with mudata.set_options(pull_on_update=False):
-        ldata.mod[EVENT] = ev_ad
+        ldata.mod["event"] = ev_ad
         ldata.update()
 
     return ldata if copy else None
@@ -228,7 +230,7 @@ def _resolve_event_junction_lookup(
     convention: Literal["auto", "intronic", "exonic_boundary"],
 ) -> tuple[dict[str, int], str]:
     if convention not in {"auto", "intronic", "exonic_boundary"}:
-        raise ValidationError(
+        raise ValueError(
             "pp.compute_psi: junction_id_convention must be 'auto', "
             "'intronic', or 'exonic_boundary'."
         )
@@ -236,7 +238,7 @@ def _resolve_event_junction_lookup(
     raw_lookup = {str(j): i for i, j in enumerate(junction_var_names)}
     event_jids = _event_junction_ids(events_sub)
     if not event_jids:
-        raise ValidationError(
+        raise ValueError(
             "pp.compute_psi: selected events do not reference any junction IDs."
         )
 
@@ -254,7 +256,7 @@ def _resolve_event_junction_lookup(
 
     if convention == "intronic":
         if exact_hits == 0:
-            raise ValidationError(
+            raise ValueError(
                 "pp.compute_psi: no event junction IDs match "
                 "mod['junction'].var_names using intronic coordinates."
             )
@@ -262,7 +264,7 @@ def _resolve_event_junction_lookup(
 
     if convention == "exonic_boundary":
         if shifted_hits == 0:
-            raise ValidationError(
+            raise ValueError(
                 "pp.compute_psi: no event junction IDs match "
                 "mod['junction'].var_names after converting intronic IDs to "
                 "exonic-boundary coordinates."
@@ -276,7 +278,7 @@ def _resolve_event_junction_lookup(
     if shifted_hits > 0 and exact_hits == 0:
         return shifted_lookup, "exonic_boundary"
     if exact_hits > 0 and shifted_hits > 0:
-        raise ValidationError(
+        raise ValueError(
             "pp.compute_psi: both intronic and exonic-boundary junction ID "
             f"conventions match the junction modality (exact={exact_hits}, "
             f"shifted={shifted_hits}). Pass junction_id_convention= explicitly."
@@ -285,7 +287,7 @@ def _resolve_event_junction_lookup(
     detail = ""
     if parse_failures:
         detail = f" Example unparsable event junction ID: {parse_failures[0]!r}."
-    raise ValidationError(
+    raise ValueError(
         "pp.compute_psi: none of the selected event junction IDs match "
         "mod['junction'].var_names under either supported coordinate "
         f"convention.{detail}"
@@ -297,7 +299,7 @@ def _event_junction_ids(events_sub: pd.DataFrame) -> list[str]:
     seen: set[str] = set()
     for col in ("inclusion_junctions", "exclusion_junctions"):
         if col not in events_sub.columns:
-            raise ValidationError(
+            raise ValueError(
                 f"pp.compute_psi: events table lacks required column {col!r}."
             )
         for values in events_sub[col]:
@@ -331,7 +333,7 @@ def _attach_empty_event_modality(
     """When no events match (catalog or filter empty), still create an
     empty mod['event'] so `has_events` is True and downstream branches
     don't have to special-case `n_events == 0`."""
-    jc_ad = ldata.jc
+    jc_ad = ldata.mod["junction"]
     var = pd.DataFrame({
         "event_type": pd.Series([], dtype=str),
         "gene_id": pd.Series([], dtype=str),
@@ -350,5 +352,5 @@ def _attach_empty_event_modality(
         },
     )
     with mudata.set_options(pull_on_update=False):
-        ldata.mod[EVENT] = ev_ad
+        ldata.mod["event"] = ev_ad
         ldata.update()

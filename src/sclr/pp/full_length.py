@@ -18,9 +18,7 @@ from typing import Optional
 import numpy as np
 import scipy.sparse as sp
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 def full_length_ratio(
@@ -58,21 +56,23 @@ def full_length_ratio(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Either source layer missing, or shapes disagree.
     """
     if copy:
         ldata = ldata.copy()
-    ldata.require(TRANSCRIPT, _caller="pp.full_length_ratio")
-    tx_ad = ldata.tx
+    if "transcript" not in ldata.mod:
+
+        raise ValueError("pp.full_length_ratio" + f" requires modality {'transcript'!r}.")
+    tx_ad = ldata.mod["transcript"]
     if total_layer not in tx_ad.layers:
-        raise ValidationError(
+        raise ValueError(
             f"pp.full_length_ratio: layer {total_layer!r} not found on "
             f"the transcript modality. Provide the totals via "
             f"`tx.layers[{total_layer!r}] = ...`."
         )
     if full_length_layer not in tx_ad.layers:
-        raise ValidationError(
+        raise ValueError(
             f"pp.full_length_ratio: layer {full_length_layer!r} not "
             f"found. FLAMES emits this when --add_full_length=TRUE; "
             f"other pipelines must supply it manually."
@@ -80,7 +80,7 @@ def full_length_ratio(
     total = tx_ad.layers[total_layer]
     full = tx_ad.layers[full_length_layer]
     if total.shape != full.shape:
-        raise ValidationError(
+        raise ValueError(
             f"pp.full_length_ratio: shape mismatch — "
             f"{total_layer}={total.shape}, {full_length_layer}={full.shape}."
         )

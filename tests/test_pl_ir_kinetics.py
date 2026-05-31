@@ -22,7 +22,6 @@ from anndata import AnnData
 import sclr.pl as pl
 import sclr.tl as tl
 from sclr import LongData
-from sclr._exceptions import ValidationError
 
 
 def _synth_ri_event(*, retention_prob_a, retention_prob_b, mean_total, rng,
@@ -158,34 +157,34 @@ class TestSmoke:
 
 class TestValidation:
     def test_invalid_mode_raises(self, ldata_with_ri):
-        with pytest.raises(ValidationError, match="mode"):
+        with pytest.raises(ValueError, match="mode"):
             pl.ir_kinetics(ldata_with_ri, mode="bogus", show=False)
 
     def test_threshold_order_raises(self, ldata_with_ri):
-        with pytest.raises(ValidationError, match="thresholds"):
+        with pytest.raises(ValueError, match="thresholds"):
             pl.ir_kinetics(
                 ldata_with_ri, co_threshold=0.8, post_threshold=0.3,
                 show=False,
             )
 
     def test_missing_key_raises(self, ldata_with_ri):
-        with pytest.raises(ValidationError, match="no key"):
+        with pytest.raises(ValueError, match="no key"):
             pl.ir_kinetics(ldata_with_ri, key="not_a_key", show=False)
 
     def test_distribution_requires_groupby(self, ldata_with_ri):
-        with pytest.raises(ValidationError, match="groupby"):
+        with pytest.raises(ValueError, match="groupby"):
             pl.ir_kinetics(
                 ldata_with_ri, mode="distribution", show=False,
             )
 
     def test_paired_requires_groupby(self, ldata_with_ri):
-        with pytest.raises(ValidationError, match="groupby"):
+        with pytest.raises(ValueError, match="groupby"):
             pl.ir_kinetics(
                 ldata_with_ri, mode="paired", show=False,
             )
 
     def test_min_coverage_too_high_raises(self, ldata_with_ri):
-        with pytest.raises(ValidationError, match="min_coverage"):
+        with pytest.raises(ValueError, match="min_coverage"):
             pl.ir_kinetics(
                 ldata_with_ri, min_coverage=10_000_000, show=False,
             )

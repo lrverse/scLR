@@ -7,7 +7,7 @@ Two complementary views:
   specific gene or to the per-cell summary
   (``gene.obs['isoform_entropy_mean']``).
 - :func:`isoform_diversity_volcano` — for the differential test in
-  ``ldata.gene.uns['isoform_diversity']``: x-axis = ``delta_entropy``,
+  ``ldata.mod['gene'].uns['isoform_diversity']``: x-axis = ``delta_entropy``,
   y-axis = ``-log10(p_adj)``, one point per (gene, pair).
 """
 
@@ -21,9 +21,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
-from sclr._constants import GENE
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import _finalize_ax, ordered_categories
 
@@ -52,7 +50,7 @@ def isoform_diversity_violin(
         :class:`LongData` whose ``gene.layers[layer]`` carries the
         per-(cell, gene) entropy from :func:`sclr.tl.isoform_diversity`.
     groupby
-        ``ldata.gene.obs`` column to split violins by.
+        ``ldata.mod['gene'].obs`` column to split violins by.
     gene
         When set, restrict the violin to that single gene's column of
         the entropy layer (NaN-aware). When ``None`` (default), use
@@ -72,38 +70,38 @@ def isoform_diversity_violin(
     -------
     matplotlib.axes.Axes
     """
-    if groupby not in ldata.gene.obs.columns:
-        raise ValidationError(
+    if groupby not in ldata.mod['gene'].obs.columns:
+        raise ValueError(
             f"isoform_diversity_violin: groupby={groupby!r} not in "
-            "ldata.gene.obs.columns."
+            "ldata.mod['gene'].obs.columns."
         )
 
     if gene is None:
-        if obs_col not in ldata.gene.obs.columns:
-            raise ValidationError(
+        if obs_col not in ldata.mod['gene'].obs.columns:
+            raise ValueError(
                 f"isoform_diversity_violin: obs[{obs_col!r}] missing; "
                 "run tl.isoform_diversity first."
             )
-        values = ldata.gene.obs[obs_col].to_numpy(dtype=float)
+        values = ldata.mod['gene'].obs[obs_col].to_numpy(dtype=float)
         title_suffix = "(mean across genes)"
     else:
-        if layer not in ldata.gene.layers:
-            raise ValidationError(
+        if layer not in ldata.mod['gene'].layers:
+            raise ValueError(
                 f"isoform_diversity_violin: gene.layers[{layer!r}] missing; "
                 "run tl.isoform_diversity first."
             )
-        if gene not in ldata.gene.var_names:
-            raise ValidationError(
+        if gene not in ldata.mod['gene'].var_names:
+            raise ValueError(
                 f"isoform_diversity_violin: gene={gene!r} not in "
-                "ldata.gene.var_names."
+                "ldata.mod['gene'].var_names."
             )
-        g_idx = ldata.gene.var_names.get_loc(gene)
-        values = np.asarray(ldata.gene.layers[layer][:, g_idx]).ravel()
+        g_idx = ldata.mod['gene'].var_names.get_loc(gene)
+        values = np.asarray(ldata.mod['gene'].layers[layer][:, g_idx]).ravel()
         title_suffix = gene
 
-    groups = ldata.gene.obs[groupby].astype(str).to_numpy()
+    groups = ldata.mod['gene'].obs[groupby].astype(str).to_numpy()
     group_labels = [
-        str(g) for g in ordered_categories(ldata.gene.obs[groupby])
+        str(g) for g in ordered_categories(ldata.mod['gene'].obs[groupby])
     ]
     per_group = []
     plot_labels = []
@@ -169,9 +167,9 @@ def isoform_diversity_volcano(
     AND ``|delta| >= delta_threshold``) are coloured; the top
     ``label_top_n`` are annotated.
     """
-    payload = ldata.gene.uns.get(key)
+    payload = ldata.mod['gene'].uns.get(key)
     if payload is None:
-        raise ValidationError(
+        raise ValueError(
             f"isoform_diversity_volcano: gene.uns[{key!r}] not found. "
             "Run tl.isoform_diversity(groupby=...) first."
         )
@@ -183,7 +181,7 @@ def isoform_diversity_volcano(
     else:
         df = payload
     if not isinstance(df, pd.DataFrame):
-        raise ValidationError(
+        raise ValueError(
             "isoform_diversity_volcano: payload has no 'results' DataFrame."
         )
     if df.empty:

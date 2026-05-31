@@ -23,8 +23,7 @@ import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.patches import FancyArrowPatch
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._utils import _finalize_ax
 
 
@@ -86,30 +85,31 @@ def splicing_order_arrows(
 
     Raises
     ------
-    ValidationError
+    ValueError
         ``key`` not in ``ldata.uns``; ``gene_id`` not in the results;
         thresholds out of range; payload malformed.
     """
     if not (0.0 < p_threshold <= 1.0):
-        raise ValidationError(
+        raise ValueError(
             f"splicing_order_arrows: p_threshold={p_threshold!r}; "
             "expected (0, 1]."
         )
     if not (0.0 <= min_asymmetry <= 1.0):
-        raise ValidationError(
+        raise ValueError(
             f"splicing_order_arrows: min_asymmetry={min_asymmetry!r}; "
             "expected [0, 1]."
         )
 
     payload = ldata.uns.get(key)
     if payload is None:
-        raise ValidationError(
+        raise ValueError(
             f"splicing_order_arrows: ldata.uns[{key!r}] not found. Run "
-            "`sclr.bam.splicing_order(ldata, bam_paths=...)` first."
+            "`sclr.bam.splicing_order(ldata)` first (with BAMs registered "
+            "via `ldata.add_bam(...)`)."
         )
     df = _extract_results(payload)
     if "gene_id" not in (df.index.names or []):
-        raise ValidationError(
+        raise ValueError(
             f"splicing_order_arrows: results index has names "
             f"{df.index.names!r}; expected at least a 'gene_id' level."
         )
@@ -117,12 +117,12 @@ def splicing_order_arrows(
         gene_block = df.xs(gene_id, level="gene_id", drop_level=False)
     except KeyError:
         sample = list(dict.fromkeys(df.index.get_level_values("gene_id")))[:5]
-        raise ValidationError(
+        raise ValueError(
             f"splicing_order_arrows: gene_id={gene_id!r} not in results "
             f"(sample available: {sample!r})."
         )
     if "intron_i_order" not in gene_block.columns:
-        raise ValidationError(
+        raise ValueError(
             "splicing_order_arrows: results missing 'intron_i_order' "
             "column — payload looks malformed."
         )
@@ -216,7 +216,7 @@ def _extract_results(payload) -> pd.DataFrame:
     if isinstance(payload, pd.DataFrame):
         return payload
     if not isinstance(payload, dict):
-        raise ValidationError(
+        raise ValueError(
             f"splicing_order_arrows: ldata.uns payload type "
             f"{type(payload).__name__}; expected dict or DataFrame."
         )
@@ -227,6 +227,6 @@ def _extract_results(payload) -> pd.DataFrame:
         tables.get("results"), pd.DataFrame,
     ):
         return tables["results"]
-    raise ValidationError(
+    raise ValueError(
         "splicing_order_arrows: payload has no 'results' DataFrame."
     )

@@ -16,8 +16,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._utils import _finalize_ax
 
 
@@ -45,14 +44,14 @@ def switch_grid(
     Parameters
     ----------
     ldata
-        :class:`LongData` whose ``ldata.gene.uns[key]["results"]`` carries
+        :class:`LongData` whose ``ldata.mod['gene'].uns[key]["results"]`` carries
         a long-form switch table indexed by ``(gene_id, group_a, group_b)``.
         Required unless ``switch_df`` is supplied.
     switch_df
         Pre-loaded long-form DataFrame; overrides ``ldata`` if both
         given.
     key
-        Look up ``ldata.gene.uns[key]`` for the switch result.
+        Look up ``ldata.mod['gene'].uns[key]`` for the switch result.
     value_col
         Per-row magnitude column; default ``"delta_pi"``. Used by
         ``aggregator="mean_abs"`` / ``"max_abs"``.
@@ -90,7 +89,7 @@ def switch_grid(
     required = (group_col_a, group_col_b, value_col, sig_col)
     missing = [c for c in required if c not in df.columns]
     if missing:
-        raise ValidationError(
+        raise ValueError(
             f"pl.switch_grid: missing columns {missing!r} on switch_df. "
             f"Have: {list(df.columns)!r}."
         )
@@ -99,7 +98,7 @@ def switch_grid(
     n = len(groups)
     idx = {g: i for i, g in enumerate(groups)}
     if n < 2:
-        raise ValidationError("pl.switch_grid: need ≥2 groups to plot.")
+        raise ValueError("pl.switch_grid: need ≥2 groups to plot.")
     M = np.full((n, n), np.nan, dtype=np.float64)
 
     if aggregator == "count_significant":
@@ -121,7 +120,7 @@ def switch_grid(
         for (a, b), v in agg.items():
             M[idx[a], idx[b]] = float(v)
     else:
-        raise ValidationError(
+        raise ValueError(
             f"pl.switch_grid: aggregator={aggregator!r}; expected "
             f"'count_significant' / 'mean_abs' / 'max_abs'."
         )
@@ -146,7 +145,7 @@ def switch_grid(
     elif triangle == "both":
         pass
     else:
-        raise ValidationError(
+        raise ValueError(
             f"pl.switch_grid: triangle={triangle!r}; "
             f"expected 'upper' / 'lower' / 'both'."
         )
@@ -187,14 +186,14 @@ def _resolve_switch_df(
     if switch_df is not None:
         return switch_df.reset_index() if isinstance(switch_df.index, pd.MultiIndex) else switch_df
     if ldata is None:
-        raise ValidationError(
+        raise ValueError(
             "pl.switch_grid: pass either `ldata` (with tx.uns[key]) or "
             "`switch_df`."
         )
-    gene_ad = ldata.gene
+    gene_ad = ldata.mod['gene']
     if key not in gene_ad.uns:
-        raise ValidationError(
-            f"pl.switch_grid: ldata.gene.uns[{key!r}] not found. "
+        raise ValueError(
+            f"pl.switch_grid: ldata.mod['gene'].uns[{key!r}] not found. "
             f"Run tl.switch first."
         )
     payload = gene_ad.uns[key]
@@ -203,7 +202,7 @@ def _resolve_switch_df(
     else:
         df = payload
     if not isinstance(df, pd.DataFrame) or df.empty:
-        raise ValidationError(
+        raise ValueError(
             f"pl.switch_grid: switch result at uns[{key!r}] is empty."
         )
     return df.reset_index() if isinstance(df.index, pd.MultiIndex) else df

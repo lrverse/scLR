@@ -1,19 +1,18 @@
-"""Contract tests for the scLR result-payload storage rules (addon §2).
+"""Contract tests for the scLR result-payload storage rules.
 
 These tests guard the cross-cutting invariants — they fail loudly when
 a future refactor silently breaks the contract.
 
 Rules enforced:
 
-1. Every ``tl.*`` payload includes ``schema_version``,
-   ``source_modality``, ``feature_axis``, and ``tables``.
+1. Every ``tl.*`` payload includes ``params``, ``source_modality``,
+   ``feature_axis``, and ``tables``.
 2. ``tl.dtu`` / ``tl.die`` / ``tl.switch`` write to ``gene.uns`` —
    NEVER ``tx.uns`` — because their feature axis is gene.
 3. Feature-feature graphs land in ``varp``, never ``obsp``.
 4. ``pp.isoform_state`` writes no dense ``gene.layers`` matrix by
    default (opt-in only via ``layer_added=``).
-5. The schema-migration helper relocates pre-1.0 payloads.
-6. No ``causal``/``driver``/``regulator`` token in any column name of
+5. No ``causal``/``driver``/``regulator`` token in any column name of
    ``tl.rbp_association`` output.
 """
 
@@ -28,15 +27,13 @@ import pandas as pd
 import pytest
 
 import sclr
-from sclr._constants import RESULT_SCHEMA_VERSION, VARP_KEYS
-from sclr.io._compat import migrate_v0_to_v1
 from tests._fixtures.synthetic_longdata import make_synthetic_longdata
 
 
 warnings.filterwarnings("ignore", message=r"var_names are not unique")
 
 
-_PAYLOAD_REQUIRED_KEYS = ("params", "schema_version", "source_modality",
+_PAYLOAD_REQUIRED_KEYS = ("params", "source_modality",
                           "feature_axis", "tables", "summary")
 
 
@@ -95,15 +92,14 @@ class TestPayloadSchema:
         ],
     )
     def test_canonical_payload_keys(self, ld_ran, modality_attr, key):
-        modality = getattr(ld_ran, modality_attr)
+        modality = ld_ran.mod[modality_attr]
         assert key in modality.uns, f"{modality_attr}.uns lacks {key!r}"
         payload = modality.uns[key]
         for k in _PAYLOAD_REQUIRED_KEYS:
             assert k in payload, f"{key!r} payload lacks {k!r}"
-        assert payload["schema_version"] == RESULT_SCHEMA_VERSION
 
     def test_pp_isoform_state_payload(self, ld_ran):
-        p = ld_ran.tx.uns["isoform_state"]
+        p = ld_ran.mod["transcript"].uns["isoform_state"]
         for k in _PAYLOAD_REQUIRED_KEYS:
             assert k in p
         assert p["source_modality"] == "transcript"
@@ -121,39 +117,39 @@ class TestFeatureAxisStorage:
     """Per addon §2.4: result lives on the feature-axis modality."""
 
     def test_dtu_not_in_tx_uns(self, ld_ran):
-        assert "dtu" not in ld_ran.tx.uns
-        assert "dtu" in ld_ran.gene.uns
+        assert "dtu" not in ld_ran.mod["transcript"].uns
+        assert "dtu" in ld_ran.mod["gene"].uns
 
     def test_die_not_in_tx_uns(self, ld_ran):
-        assert "die" not in ld_ran.tx.uns
-        assert "die" in ld_ran.gene.uns
+        assert "die" not in ld_ran.mod["transcript"].uns
+        assert "die" in ld_ran.mod["gene"].uns
 
     def test_switch_not_in_tx_uns(self, ld_ran):
-        assert "switch" not in ld_ran.tx.uns
-        assert "switch" in ld_ran.gene.uns
+        assert "switch" not in ld_ran.mod["transcript"].uns
+        assert "switch" in ld_ran.mod["gene"].uns
 
     def test_splicing_variability_on_gene(self, ld_ran):
-        assert "splicing_variability" in ld_ran.gene.uns
-        assert "splicing_variability" not in ld_ran.tx.uns
+        assert "splicing_variability" in ld_ran.mod["gene"].uns
+        assert "splicing_variability" not in ld_ran.mod["transcript"].uns
 
 
 class TestVarpForFeatureFeature:
-    def test_varp_keys_registered(self):
-        assert "coordinated_splicing_connectivities" in VARP_KEYS
-        assert "differential_coordination_connectivities" in VARP_KEYS
-
     def test_coord_writes_varp(self, ld_ran):
         # Coordination network writes the adjacency to gene.varp
         # whenever the nodes are a subset of gene.var_names.
-        edges = ld_ran.gene.uns["coordinated_splicing"]["tables"]["edges"]
+        edges = ld_ran.mod["gene"].uns["coordinated_splicing"]["tables"]["edges"]
         if len(edges):
-            assert "coordinated_splicing_connectivities" in ld_ran.gene.varp
-            M = ld_ran.gene.varp["coordinated_splicing_connectivities"]
-            assert M.shape == (ld_ran.gene.n_vars, ld_ran.gene.n_vars)
+            assert "coordinated_splicing_connectivities" in ld_ran.mod["gene"].varp
+            M = ld_ran.mod["gene"].varp["coordinated_splicing_connectivities"]
+            assert M.shape == (ld_ran.mod["gene"].n_vars, ld_ran.mod["gene"].n_vars)
 
     def test_no_feature_graph_in_obsp(self, ld_ran):
-        for key in VARP_KEYS:
-            assert key not in ld_ran.gene.obsp
+        # Feature-feature graphs belong in varp, not obsp.
+        for key in (
+            "coordinated_splicing_connectivities",
+            "differential_coordination_connectivities",
+        ):
+            assert key not in ld_ran.mod["gene"].obsp
 
 
 class TestNoDenseLayersByDefault:
@@ -161,7 +157,7 @@ class TestNoDenseLayersByDefault:
         obj = make_synthetic_longdata(n_cells=80, n_genes=8, seed=1)
         sclr.pp.normalize_proportion(obj, modality="transcript")
         sclr.pp.isoform_state(obj)  # default layer_added=None
-        assert "dominant_tx_fraction" not in obj.gene.layers
+        assert "dominant_tx_fraction" not in obj.mod["gene"].layers
 
 
 class TestStableIDs:
@@ -173,7 +169,7 @@ class TestStableIDs:
             "coordinated_splicing", "differential_variability",
             "differential_coordination",
         ):
-            payload = ld_ran.gene.uns[key]
+            payload = ld_ran.mod["gene"].uns[key]
             for tname, df in payload["tables"].items():
                 idx_names = list(df.index.names) if isinstance(
                     df.index, pd.MultiIndex
@@ -187,26 +183,6 @@ class TestStableIDs:
                 assert idx_named or has_col, (
                     f"{key!r}.{tname} lacks a stable ID column/index"
                 )
-
-
-class TestMigration:
-    def test_migrate_v0_payload(self):
-        obj = make_synthetic_longdata(n_cells=80, n_genes=8, seed=0)
-        sclr.pp.normalize_proportion(obj, modality="transcript")
-        # Inject a v0-shape payload at tx.uns
-        df = pd.DataFrame({
-            "gene_id": ["Gene0"], "group_a": ["A"], "group_b": ["B"],
-            "p_value": [0.01], "p_adj": [0.02],
-        })
-        obj.tx.uns["dtu"] = {"params": {"method": "chi2"}, "results": df}
-        n = migrate_v0_to_v1(obj)
-        assert n == 1
-        assert "dtu" not in obj.tx.uns
-        assert "dtu" in obj.gene.uns
-        p = obj.gene.uns["dtu"]
-        assert p["schema_version"] == "1.0"
-        assert p["source_modality"] == "transcript"
-        assert p["feature_axis"] == "gene"
 
 
 class TestNamingFirewall:
@@ -258,10 +234,12 @@ class TestH5MURoundTripWithNewPayloads:
         )
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "roundtrip.h5mu")
-            obj.write_h5mu(path)
-            obj2 = sclr.LongData.read_h5mu(path)
+            sclr.write_h5lr(path, obj)
+            obj2 = sclr.read_h5lr(path)
         for key in ("splicing_variability", "differential_variability", "isoform_state"):
             payload = (
-                obj2.tx.uns[key] if key == "isoform_state" else obj2.gene.uns[key]
+                obj2.mod["transcript"].uns[key] if key == "isoform_state" else obj2.mod["gene"].uns[key]
             )
-            assert payload["schema_version"] == "1.0"
+            # Round-trip preserves the envelope keys.
+            assert "tables" in payload
+            assert "params" in payload

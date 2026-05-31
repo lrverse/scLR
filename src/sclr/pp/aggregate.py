@@ -9,9 +9,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from sclr._constants import GENE, TRANSCRIPT
-from sclr._exceptions import ModalityMissingError, ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 def aggregate_tx_to_gene(
@@ -24,14 +22,14 @@ def aggregate_tx_to_gene(
     """Recompute gene-level counts by summing transcript counts per gene.
 
     Useful after :func:`filter_transcripts` to refresh
-    ``ldata.gene`` so its counts reflect the surviving transcript set.
+    ``ldata.mod["gene"]`` so its counts reflect the surviving transcript set.
 
     Parameters
     ----------
     layer_in
         Source layer on the transcript modality. ``None`` (default) reads
         from ``mod["transcript"].X``; otherwise reads from the named layer
-        (must exist, else :class:`ValidationError`).
+        (must exist, else :class:`ValueError`).
     write_layer
         Where to put the aggregated gene matrix. Two forms:
 
@@ -51,7 +49,7 @@ def aggregate_tx_to_gene(
     The gene_id → transcript_id mapping is taken from
     ``mod["transcript"].var["gene_id"]`` if that column exists;
     otherwise from ``ldata.catalog.transcripts["gene_id"]``; if neither is
-    available, :class:`ValidationError` is raised.
+    available, :class:`ValueError` is raised.
 
     Transcripts whose gene_id is **not** present in ``mod["gene"].var_names``
     are silently dropped from the aggregation with a one-shot
@@ -60,23 +58,26 @@ def aggregate_tx_to_gene(
 
     Raises
     ------
-    ModalityMissingError
+    ValueError
         ``transcript`` modality not present.
-    ValidationError
+    ValueError
         No gene_id mapping available, or ``layer_in`` does not exist.
     """
     if copy:
         ldata = ldata.copy()
 
-    ldata.require(TRANSCRIPT, _caller="pp.aggregate_tx_to_gene")
-    gene = ldata.gene
-    tx = ldata.tx
+    if "transcript" not in ldata.mod:
+
+
+        raise ValueError("pp.aggregate_tx_to_gene" + f" requires modality {'transcript'!r}.")
+    gene = ldata.mod["gene"]
+    tx = ldata.mod["transcript"]
 
     if layer_in is None:
         src = tx.X
     else:
         if layer_in not in tx.layers:
-            raise ValidationError(
+            raise ValueError(
                 f"pp.aggregate_tx_to_gene: layer {layer_in!r} not found on "
                 f"transcript modality; available: {sorted(tx.layers.keys())}."
             )
@@ -113,26 +114,26 @@ def _resolve_tx_gene_mapping(ldata: LongData) -> pd.Series:
 
     Source priority: ``mod["transcript"].var["gene_id"]`` → catalog.
     """
-    tx = ldata.tx
+    tx = ldata.mod["transcript"]
     if "gene_id" in tx.var.columns:
         return tx.var["gene_id"].astype(str)
-    if ldata.has_catalog:
+    if (ldata.catalog is not None):
         cat = ldata.catalog
         if "gene_id" not in cat.transcripts.columns:
-            raise ValidationError(
+            raise ValueError(
                 "pp.aggregate_tx_to_gene: catalog.transcripts lacks "
                 "'gene_id' column."
             )
         mapping = cat.transcripts["gene_id"].reindex(tx.var_names)
         if mapping.isna().any():
             n_missing = int(mapping.isna().sum())
-            raise ValidationError(
+            raise ValueError(
                 f"pp.aggregate_tx_to_gene: {n_missing} transcript(s) not "
                 f"in catalog.transcripts (e.g. "
                 f"{list(mapping.index[mapping.isna()][:3])})."
             )
         return mapping.astype(str)
-    raise ValidationError(
+    raise ValueError(
         "pp.aggregate_tx_to_gene: cannot map transcripts to genes. "
         "Provide either mod['transcript'].var['gene_id'] or attach a "
         "TranscriptCatalog via ldata.catalog = ..."

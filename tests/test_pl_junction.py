@@ -13,7 +13,6 @@ import pytest
 import sclr.pl as pl
 import sclr.pp as pp
 from sclr import LongData, TranscriptCatalog
-from sclr._exceptions import CatalogError, ModalityMissingError, ValidationError
 
 
 # Reuse the same SE-yielding GTF as test_pp_psi.py
@@ -41,7 +40,6 @@ def ldata_with_junction(tmp_path):
     from anndata import AnnData
     import scipy.sparse as sp
 
-    from sclr._constants import JUNCTION
 
     gtf = tmp_path / "se.gtf"
     gtf.write_text(_SE_GTF)
@@ -63,7 +61,7 @@ def ldata_with_junction(tmp_path):
         var=pd.DataFrame({"gene_id": ["G1"] * len(tx_ids)}, index=tx_ids),
     )
     ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat)
-    ld.gene.obs["cluster"] = ["A"] * (n_cells // 2) + ["B"] * (n_cells - n_cells // 2)
+    ld.mod["gene"].obs["cluster"] = ["A"] * (n_cells // 2) + ["B"] * (n_cells - n_cells // 2)
 
     JC = sp.csr_matrix(tx_X @ cat.tx2junctions.astype(np.float32))
     jc_ad = AnnData(
@@ -72,7 +70,7 @@ def ldata_with_junction(tmp_path):
         var=cat.junctions.copy(),
     )
     with mudata.set_options(pull_on_update=False):
-        ld.mod[JUNCTION] = jc_ad
+        ld.mod["junction"] = jc_ad
         ld.update()
 
     pp.compute_psi(ld, min_total=0)
@@ -113,7 +111,7 @@ class TestSashimi:
 
     def test_no_junctions_for_gene_raises(self, ldata_with_junction):
         # filter at unreachable threshold so nothing passes
-        with pytest.raises(ValidationError, match="read support"):
+        with pytest.raises(ValueError, match="read support"):
             pl.sashimi(
                 ldata_with_junction, gene="G1", groupby="cluster",
                 min_junction_reads=10**9, show=False,
@@ -123,18 +121,18 @@ class TestSashimi:
         ld = LongData(
             {"gene": gene_adata, "transcript": tx_adata}, catalog=minimal_catalog
         )
-        with pytest.raises(ModalityMissingError):
+        with pytest.raises(ValueError):
             pl.sashimi(ld, gene="ENSG00000000", groupby="cluster", show=False)
 
     def test_invalid_normalize_raises(self, ldata_with_junction):
-        with pytest.raises(ValidationError, match="normalize="):
+        with pytest.raises(ValueError, match="normalize="):
             pl.sashimi(
                 ldata_with_junction, gene="G1", groupby="cluster",
                 min_junction_reads=0, normalize="bogus", show=False,
             )
 
     def test_reserved_track_kwargs_raise(self, ldata_with_junction):
-        with pytest.raises(ValidationError, match="track_kwargs"):
+        with pytest.raises(ValueError, match="track_kwargs"):
             pl.sashimi(
                 ldata_with_junction, gene="G1", groupby="cluster",
                 min_junction_reads=0, track_kwargs={"show": False}, show=False,
@@ -156,14 +154,14 @@ class TestJunctionArc:
         plt.close(ax.figure)
 
     def test_malformed_region_raises(self, ldata_with_junction):
-        with pytest.raises(ValidationError, match="region"):
+        with pytest.raises(ValueError, match="region"):
             pl.junction_arc(
                 ldata_with_junction, region="not-a-region",
                 groupby="cluster", show=False,
             )
 
     def test_region_with_no_junctions_raises(self, ldata_with_junction):
-        with pytest.raises(ValidationError, match="no junctions in region"):
+        with pytest.raises(ValueError, match="no junctions in region"):
             pl.junction_arc(
                 ldata_with_junction, region="chrZ:1-100",
                 groupby="cluster", show=False,
@@ -202,14 +200,14 @@ class TestPsiMatrix:
         plt.close(ax.figure)
 
     def test_invalid_n_top_raises(self, ldata_with_junction):
-        with pytest.raises(ValidationError, match="n_top"):
+        with pytest.raises(ValueError, match="n_top"):
             pl.psi_matrix(ldata_with_junction, n_top=0, show=False)
 
     def test_no_event_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ModalityMissingError):
+        with pytest.raises(ValueError):
             pl.psi_matrix(ld, show=False)
 
     def test_unknown_event_type_raises(self, ldata_with_junction):
-        with pytest.raises(ValidationError, match="no events of type"):
+        with pytest.raises(ValueError, match="no events of type"):
             pl.psi_matrix(ldata_with_junction, event_type="MX", show=False)

@@ -18,18 +18,12 @@ from matplotlib import patheffects
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from sclr._constants import EVENT, GENE, JUNCTION, TRANSCRIPT
-from sclr._exceptions import (
-    CatalogError,
-    ModalityMissingError,
-    ValidationError,
-)
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 # `gene` first because gene IDs are what most users type; `event` last
 # because event IDs are long SUPPA2 strings that won't collide with a
 # gene/transcript ID.
-DEFAULT_PREFERENCE_ORDER: tuple[str, ...] = (GENE, TRANSCRIPT, JUNCTION, EVENT)
+DEFAULT_PREFERENCE_ORDER: tuple[str, ...] = ("gene", "transcript", "junction", "event")
 DEFAULT_SAVE_DPI = 300
 
 
@@ -74,30 +68,30 @@ def resolve_transcripts_for_gene(
     if transcripts is not None:
         tx_list = list(transcripts)
         if not tx_list:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.tracks: explicit transcripts list is empty for gene {gene!r}."
             )
         return tx_list
 
-    if ldata.has_catalog:
+    if (ldata.catalog is not None):
         cat = ldata.catalog
         if gene not in cat.genes.index:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.tracks: gene {gene!r} not in catalog.genes."
             )
         tx_list = sorted(
             cat.transcripts.index[cat.transcripts["gene_id"] == gene].tolist()
         )
         if not tx_list:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.tracks: catalog has gene {gene!r} but no transcripts "
                 f"reference it."
             )
         return tx_list
 
-    tx_ad = ldata.tx
+    tx_ad = ldata.mod["transcript"]
     if "gene_id" not in tx_ad.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "pl.tracks: transcript modality lacks var['gene_id']; either "
             "attach a catalog or populate the column."
         )
@@ -105,7 +99,7 @@ def resolve_transcripts_for_gene(
         tx_ad.var.index[tx_ad.var["gene_id"] == gene].tolist()
     )
     if not tx_list:
-        raise ValidationError(
+        raise ValueError(
             f"pl.tracks: no transcripts in mod['transcript'] reference gene "
             f"{gene!r}."
         )
@@ -113,17 +107,19 @@ def resolve_transcripts_for_gene(
 
 
 def require_catalog(ldata: LongData, caller: str) -> None:
-    """Raise CatalogError if the catalog is missing — for tracks-using plots."""
-    if not ldata.has_catalog:
-        raise CatalogError(
+    """Raise ValueError if the catalog is missing — for tracks-using plots."""
+    if not (ldata.catalog is not None):
+        raise ValueError(
             f"pl.{caller} needs ldata.catalog to resolve exon coordinates; "
             f"attach one via `ldata.catalog = TranscriptCatalog.from_gtf(...)`."
         )
 
 
 def require_transcript_modality(ldata: LongData, caller: str) -> None:
-    """Raise ModalityMissingError when the transcript modality is needed."""
-    ldata.require(TRANSCRIPT, _caller=f"pl.{caller}")
+    """Raise ValueError when the transcript modality is needed."""
+    if "transcript" not in ldata.mod:
+
+        raise ValueError(f"pl.{caller}" + f" requires modality {'transcript'!r}.")
 
 
 def get_obs_column(
@@ -132,17 +128,17 @@ def get_obs_column(
     *,
     kwarg_name: str = "groupby",
 ) -> pd.Series:
-    """Fetch ``ldata.gene.obs[column]`` with a friendly error if absent.
+    """Fetch ``ldata.mod["gene"].obs[column]`` with a friendly error if absent.
 
     ``kwarg_name`` is the name of the user-facing kwarg this column was
     passed through; surfaced in the error so the user sees which kwarg to fix.
     """
-    if column not in ldata.gene.obs.columns:
-        raise ValidationError(
-            f"{kwarg_name}={column!r} not in ldata.gene.obs.columns; "
-            f"available: {list(ldata.gene.obs.columns)[:8]}..."
+    if column not in ldata.mod["gene"].obs.columns:
+        raise ValueError(
+            f"{kwarg_name}={column!r} not in ldata.mod['gene'].obs.columns; "
+            f"available: {list(ldata.mod['gene'].obs.columns)[:8]}..."
         )
-    return ldata.gene.obs[column]
+    return ldata.mod["gene"].obs[column]
 
 
 def get_groupby_values(ldata: LongData, groupby: str) -> pd.Series:
@@ -162,10 +158,10 @@ def dispatch_value_to_modality(
 
     Returns ``(modality_name, source)``:
 
-    - ``("gene", "var")`` — feature ID found in ``ldata.gene.var_names``
-    - ``("transcript", "var")`` — found in ``ldata.tx.var_names``
+    - ``("gene", "var")`` — feature ID found in ``ldata.mod["gene"].var_names``
+    - ``("transcript", "var")`` — found in ``ldata.mod["transcript"].var_names``
     - …same for ``junction`` / ``event``
-    - ``(None, "obs")`` — column in ``ldata.gene.obs.columns``
+    - ``(None, "obs")`` — column in ``ldata.mod["gene"].obs.columns``
 
     Parameters
     ----------
@@ -189,26 +185,26 @@ def dispatch_value_to_modality(
 
     Raises
     ------
-    ModalityMissingError
+    ValueError
         ``modality_override`` is given but the modality isn't present.
-    ValidationError
+    ValueError
         ``value`` not found anywhere it was permitted to live.
     """
     if modality_override is not None:
         if modality_override not in ldata.mod:
-            raise ModalityMissingError(
+            raise ValueError(
                 f"modality_override={modality_override!r} but that modality "
                 f"is not present on ldata (have: {sorted(ldata.mod)})."
             )
         if value in ldata.mod[modality_override].var_names:
             return modality_override, "var"
-        raise ValidationError(
+        raise ValueError(
             f"value {value!r} not found in mod[{modality_override!r}].var_names "
             f"(n={ldata.mod[modality_override].n_vars}). Check spelling or drop "
             f"the modality_override kwarg to search other modalities."
         )
 
-    if obs_first and value in ldata.gene.obs.columns:
+    if obs_first and value in ldata.mod["gene"].obs.columns:
         return None, "obs"
 
     for mod_name in preference_order:
@@ -217,12 +213,12 @@ def dispatch_value_to_modality(
         if value in ldata.mod[mod_name].var_names:
             return mod_name, "var"
 
-    if not obs_first and value in ldata.gene.obs.columns:
+    if not obs_first and value in ldata.mod["gene"].obs.columns:
         return None, "obs"
 
-    raise ValidationError(
+    raise ValueError(
         f"value {value!r} not found in any modality var_names "
-        f"({sorted(ldata.mod)!r}) or in ldata.gene.obs.columns. "
+        f"({sorted(ldata.mod)!r}) or in ldata.mod['gene'].obs.columns. "
         f"Pass `modality=` to disambiguate, or double-check the ID."
     )
 
@@ -269,7 +265,7 @@ def place_labels(
     ys = list(y)
     labs = list(labels)
     if len(xs) != len(ys) or len(xs) != len(labs):
-        raise ValidationError(
+        raise ValueError(
             f"place_labels: length mismatch — len(x)={len(xs)}, "
             f"len(y)={len(ys)}, len(labels)={len(labs)}."
         )
@@ -451,11 +447,11 @@ def bin_continuous(
     typically mask those out.
     """
     if n_bins < 1:
-        raise ValidationError(f"n_bins must be ≥ 1, got {n_bins}.")
+        raise ValueError(f"n_bins must be ≥ 1, got {n_bins}.")
     arr = np.asarray(values, dtype=float)
     finite = np.isfinite(arr)
     if not finite.any():
-        raise ValidationError(
+        raise ValueError(
             "bin_continuous: all values are NaN/inf; nothing to bin."
         )
 
@@ -470,7 +466,7 @@ def bin_continuous(
     elif strategy == "equal_width":
         edges = np.linspace(arr[finite].min(), arr[finite].max(), n_bins + 1)
     else:
-        raise ValidationError(
+        raise ValueError(
             f"unknown bin strategy {strategy!r}; expected one of "
             f"'deciles', 'equal_width', 'equal_count'."
         )

@@ -38,7 +38,7 @@ Non-ACGT bases (typically ``N`` from soft-masked / unresolved
 regions of the reference FASTA) cause the score to be ``NaN`` —
 the score is genuinely undefined for unknown bases. Length
 mismatches are programmer errors and raise
-:class:`~sclr._exceptions.ValidationError` immediately.
+:class:`~sclr._exceptions.ValueError` immediately.
 """
 
 from __future__ import annotations
@@ -49,7 +49,6 @@ from typing import Iterable, Optional
 
 import numpy as np
 
-from sclr._exceptions import ValidationError
 
 
 __all__ = [
@@ -113,7 +112,7 @@ def _load_matrix5() -> dict[str, float]:
     """Read ``score5_matrix.txt`` into ``{7mer_str: ratio}``.
 
     Validates that all 4**7 dense entries are present; truncation of
-    the packaged resource raises :class:`ValidationError`.
+    the packaged resource raises :class:`ValueError`.
     """
     matrix: dict[str, float] = {}
     with _resource_path("score5_matrix.txt").open("r") as fh:
@@ -123,7 +122,7 @@ def _load_matrix5() -> dict[str, float]:
                 continue
             matrix[parts[0]] = float(parts[1])
     if len(matrix) != 4 ** 7:
-        raise ValidationError(
+        raise ValueError(
             f"_load_matrix5: score5_matrix.txt has {len(matrix)} 7-mer "
             f"entries; expected {4 ** 7}. The packaged resource may be "
             "truncated."
@@ -152,7 +151,7 @@ def _load_matrix3() -> dict[int, dict[int, float]]:
     )
     for i, expected in enumerate(expected_sizes):
         if len(matrix[i]) != expected:
-            raise ValidationError(
+            raise ValueError(
                 f"_load_matrix3: sub-matrix {i} has {len(matrix[i])} "
                 f"entries; expected {expected}. The packaged resource "
                 "may be truncated."
@@ -224,12 +223,12 @@ def score5(seq: str, *, matrix: Optional[dict[str, float]] = None) -> float:
 
     Raises
     ------
-    ValidationError
+    ValueError
         ``len(seq) != 9`` — programmer error; upstream sequence
         extraction must guarantee the canonical window length.
     """
     if len(seq) != 9:
-        raise ValidationError(
+        raise ValueError(
             f"score5: sequence length must be 9 (got {len(seq)})"
         )
     seq_u = seq.upper()
@@ -277,12 +276,12 @@ def score3(
 
     Raises
     ------
-    ValidationError
+    ValueError
         ``len(seq) != 23`` — programmer error; upstream sequence
         extraction must guarantee the canonical window length.
     """
     if len(seq) != 23:
-        raise ValidationError(
+        raise ValueError(
             f"score3: sequence length must be 23 (got {len(seq)})"
         )
     seq_u = seq.upper()
@@ -330,7 +329,7 @@ def score5_batch(sequences: Iterable[str]) -> np.ndarray:
     ----------
     sequences
         Iterable of 9-nt strings. Each is validated; length mismatches
-        raise :class:`ValidationError` (this is a programmer error
+        raise :class:`ValueError` (this is a programmer error
         — sequence extraction upstream should guarantee the length).
 
     Returns
@@ -343,7 +342,7 @@ def score5_batch(sequences: Iterable[str]) -> np.ndarray:
     out = np.full(len(seqs), np.nan, dtype=np.float64)
     for i, seq in enumerate(seqs):
         if len(seq) != 9:
-            raise ValidationError(
+            raise ValueError(
                 f"score5_batch[{i}]: sequence length must be 9 "
                 f"(got {len(seq)} for {seq!r})"
             )
@@ -373,7 +372,7 @@ def score3_batch(sequences: Iterable[str]) -> np.ndarray:
     ----------
     sequences
         Iterable of 23-nt strings. Each is validated; length
-        mismatches raise :class:`ValidationError` (programmer error
+        mismatches raise :class:`ValueError` (programmer error
         — sequence extraction upstream should guarantee the length).
 
     Returns
@@ -385,7 +384,7 @@ def score3_batch(sequences: Iterable[str]) -> np.ndarray:
 
     Raises
     ------
-    ValidationError
+    ValueError
         Any sequence has ``len(seq) != 23``.
     """
     matrix = get_matrix3()
@@ -393,7 +392,7 @@ def score3_batch(sequences: Iterable[str]) -> np.ndarray:
     out = np.full(len(seqs), np.nan, dtype=np.float64)
     for i, seq in enumerate(seqs):
         if len(seq) != 23:
-            raise ValidationError(
+            raise ValueError(
                 f"score3_batch[{i}]: sequence length must be 23 "
                 f"(got {len(seq)} for {seq!r})"
             )

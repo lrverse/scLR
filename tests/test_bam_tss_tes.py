@@ -1,15 +1,15 @@
 """Tests for ``sclr.bam.recover_tss_tes_from_bam``.
 
 Build a synthetic indexed BAM where two genes are placed in the
-reference with known TSS / TES geometry:
+reference with known "tss" / "tes" geometry:
 
   - ``GENE_PLUS`` on chr1:100..1000 (+ strand)
       transcripts span the gene; reads from cluster A start at ~150,
-      cluster B reads start at ~700 → two distinct TSS peaks.
+      cluster B reads start at ~700 → two distinct "tss" peaks.
   - ``GENE_MINUS`` on chr1:1500..2400 (- strand)
       transcripts on the negative strand; reads from cluster A end at
       ~2350 (= 5' end of the - strand transcript), cluster B reads
-      end at ~1800 → two distinct TSS peaks on the - strand.
+      end at ~1800 → two distinct "tss" peaks on the - strand.
 
 The strand-handling test specifically checks that the - strand gene's
 5' end is the genomic-rightmost position, not the leftmost.
@@ -28,7 +28,7 @@ from anndata import AnnData
 pysam = pytest.importorskip("pysam")
 
 from sclr import LongData, TranscriptCatalog, bam
-from sclr._constants import TSS, TES
+from sclr.bam.tss_tes import VAR_TSS_COLS
 
 
 REF_NAME = "chr1"
@@ -92,7 +92,7 @@ def cat_2genes():
 
 
 @pytest.fixture
-def ld_4cells(cat_2genes):
+def ld_4cells(cat_2genes, synthetic_bam):
     obs = pd.DataFrame({"cluster": ["A", "A", "B", "B"]}, index=CELLS)
     gene_ad = AnnData(
         X=sp.csr_matrix(np.ones((4, 2), dtype=np.float32)),
@@ -107,9 +107,12 @@ def ld_4cells(cat_2genes):
             index=["TX_PLUS", "TX_MINUS"],
         ),
     )
-    return LongData(
+    ld = LongData(
         {"gene": gene_ad, "transcript": tx_ad}, catalog=cat_2genes,
     )
+    ld.obs["raw_barcode"] = RAW_BCS
+    ld.add_bam(str(synthetic_bam), sample_name="sample1")
+    return ld
 
 
 def _make_header():
@@ -212,40 +215,40 @@ def synthetic_bam(tmp_path):
 class TestRecovery:
     def test_returns_anndata_and_attaches_mod(self, ld_4cells, synthetic_bam):
         ad = bam.recover_tss_tes_from_bam(
-            ld_4cells, str(synthetic_bam), end="5p",
+            ld_4cells, end="5p",
             cluster_window=50, min_reads_per_peak=5, min_reads_per_umi=1,
         )
         assert isinstance(ad, AnnData)
-        assert TSS in ld_4cells.mod
+        assert "tss" in ld_4cells.mod
         # 2 genes × 2 peaks = 4 sites
         assert ad.n_vars == 4
         assert ad.n_obs == 4
 
     def test_var_schema_complete(self, ld_4cells, synthetic_bam):
         bam.recover_tss_tes_from_bam(
-            ld_4cells, str(synthetic_bam), end="5p",
+            ld_4cells, end="5p",
             cluster_window=50, min_reads_per_peak=5,
         )
-        from sclr._constants import VAR_TSS_COLS
+        from sclr.bam.tss_tes import VAR_TSS_COLS
         for col in VAR_TSS_COLS:
-            assert col in ld_4cells.tss.var.columns, f"missing {col!r}"
+            assert col in ld_4cells.mod["tss"].var.columns, f"missing {col!r}"
 
     def test_layers_populated(self, ld_4cells, synthetic_bam):
         bam.recover_tss_tes_from_bam(
-            ld_4cells, str(synthetic_bam), end="5p",
+            ld_4cells, end="5p",
             cluster_window=50, min_reads_per_peak=5,
         )
-        assert "counts" in ld_4cells.tss.layers
-        assert "proportion" in ld_4cells.tss.layers
+        assert "counts" in ld_4cells.mod["tss"].layers
+        assert "proportion" in ld_4cells.mod["tss"].layers
 
     def test_peak_centres_match_design(self, ld_4cells, synthetic_bam):
         """De-novo peak calling should find peaks at ~150 / ~700 (+ gene)
         and ~2350 / ~1800 (- gene)."""
         bam.recover_tss_tes_from_bam(
-            ld_4cells, str(synthetic_bam), end="5p",
+            ld_4cells, end="5p",
             cluster_window=50, min_reads_per_peak=5,
         )
-        var = ld_4cells.tss.var
+        var = ld_4cells.mod["tss"].var
         plus_peaks = sorted(
             var.loc[var["gene_id"] == "GENE_PLUS", "tss_position"].astype(int)
         )
@@ -265,20 +268,20 @@ class TestRecovery:
         NOT the leftmost. Sanity-check by comparing 5p vs 3p recovery on
         the minus gene."""
         bam.recover_tss_tes_from_bam(
-            ld_4cells, str(synthetic_bam), end="5p",
+            ld_4cells, end="5p",
             cluster_window=50, min_reads_per_peak=5,
         )
-        tss_var = ld_4cells.tss.var
+        tss_var = ld_4cells.mod["tss"].var
         minus_5p = sorted(
             tss_var.loc[tss_var["gene_id"] == "GENE_MINUS", "tss_position"].astype(int)
         )
 
         # Re-run for 3p; expect MINUS peaks at the LEFT (ref start side).
         bam.recover_tss_tes_from_bam(
-            ld_4cells, str(synthetic_bam), end="3p",
+            ld_4cells, end="3p",
             cluster_window=50, min_reads_per_peak=5,
         )
-        tes_var = ld_4cells.tes.var
+        tes_var = ld_4cells.mod["tes"].var
         minus_3p = sorted(
             tes_var.loc[tes_var["gene_id"] == "GENE_MINUS", "tes_position"].astype(int)
         )
@@ -292,11 +295,11 @@ class TestRecovery:
         self, ld_4cells, synthetic_bam,
     ):
         bam.recover_tss_tes_from_bam(
-            ld_4cells, str(synthetic_bam), end="5p",
+            ld_4cells, end="5p",
             cluster_window=50, min_reads_per_peak=5,
         )
-        prop = ld_4cells.tss.layers["proportion"].toarray()
-        gene_ids = ld_4cells.tss.var["gene_id"].astype(str).to_numpy()
+        prop = ld_4cells.mod["tss"].layers["proportion"].toarray()
+        gene_ids = ld_4cells.mod["tss"].var["gene_id"].astype(str).to_numpy()
         for g in pd.unique(gene_ids):
             cols = np.where(gene_ids == g)[0]
             per_cell_sum = prop[:, cols].sum(axis=1)
@@ -322,10 +325,10 @@ class TestAnnotatedMode:
             "strand":   ["+", "+", "-", "-"],
         })
         bam.recover_tss_tes_from_bam(
-            ld_4cells, str(synthetic_bam), end="5p",
+            ld_4cells, end="5p",
             sites=sites, cluster_window=20, min_reads_per_peak=1,
         )
-        assert ld_4cells.tss.n_vars == 4
+        assert ld_4cells.mod["tss"].n_vars == 4
 
 
 # ---------------------------------------------------------------------------
@@ -335,25 +338,22 @@ class TestAnnotatedMode:
 
 class TestValidation:
     def test_bad_end_raises(self, ld_4cells, synthetic_bam):
-        from sclr._exceptions import ValidationError
-        with pytest.raises(ValidationError, match="end="):
+        with pytest.raises(ValueError, match="end="):
             bam.recover_tss_tes_from_bam(
-                ld_4cells, str(synthetic_bam), end="middle",
+                ld_4cells, end="middle",
             )
 
     def test_no_catalog_raises(self, ld_4cells, synthetic_bam):
-        from sclr._exceptions import CatalogError
-        del ld_4cells.uns["catalog"]
-        with pytest.raises(CatalogError, match="no catalog"):
+        ld_4cells.catalog = None
+        with pytest.raises(ValueError, match="no catalog"):
             bam.recover_tss_tes_from_bam(
-                ld_4cells, str(synthetic_bam), end="5p",
+                ld_4cells, end="5p",
             )
 
     def test_zero_cluster_window_raises(self, ld_4cells, synthetic_bam):
-        from sclr._exceptions import ValidationError
-        with pytest.raises(ValidationError, match="cluster_window"):
+        with pytest.raises(ValueError, match="cluster_window"):
             bam.recover_tss_tes_from_bam(
-                ld_4cells, str(synthetic_bam), end="5p",
+                ld_4cells, end="5p",
                 cluster_window=0,
             )
 
@@ -361,7 +361,7 @@ class TestValidation:
         """With min_reads_per_peak=100 (above any cluster's support),
         no peaks should survive → empty AnnData."""
         ad = bam.recover_tss_tes_from_bam(
-            ld_4cells, str(synthetic_bam), end="5p",
+            ld_4cells, end="5p",
             cluster_window=50, min_reads_per_peak=100,
         )
         assert ad.n_vars == 0

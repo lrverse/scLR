@@ -5,7 +5,7 @@ gene body as a thin connecting line. Optional CDS / UTR overlays use
 darker / lighter rectangles when those tables are present on the
 catalog.
 
-When ``mapper=`` is supplied (a :class:`~sclr.core.coords.GenomicMapper`),
+When ``mapper=`` is supplied (a :class:`~lrdata._core.coords.GenomicMapper`),
 all x-coordinates are mapped through it, giving intron-compressed
 display by default — without that, real genes >50 kb are unplottable
 (exons collapse to sub-pixel slivers). Pass ``mapper=None`` to retain
@@ -45,9 +45,8 @@ from matplotlib.axes import Axes
 from matplotlib.gridspec import GridSpec
 from matplotlib.patches import Rectangle
 
-from sclr._exceptions import ValidationError
-from sclr.core.coords import GenomicMapper
-from sclr.core.longdata import LongData
+from lrdata._core.coords import GenomicMapper
+from lrdata import LongData
 from sclr.pl._browser_helpers import (
     compute_n_reads_per_tx,
     compute_side_bar_matrix,
@@ -118,9 +117,9 @@ def tracks(
         Overlay CDS / UTR if the catalog has those tables. Silently
         skipped when absent.
     mapper
-        :class:`~sclr.core.coords.GenomicMapper` for intron-compressed
+        :class:`~lrdata._core.coords.GenomicMapper` for intron-compressed
         display. When ``None`` (default), a mapper is built from the
-        gene's exons via ``catalog.coords.from_gene(gene)`` using
+        gene's exons via ``GenomicMapper.from_gene(catalog, gene)`` using
         ``intron_scale`` / ``collapse_introns``. Pass an explicit
         mapper to share the x-axis with other plots (e.g. coverage
         stacks).
@@ -142,7 +141,7 @@ def tracks(
         counts per (group, transcript); ``"logcounts"`` is ``log1p`` of
         counts. ``None`` (default) skips the side bar (current behavior).
     side_bar_groupby
-        ``ldata.gene.obs`` column to group cells by; required when
+        ``ldata.mod["gene"].obs`` column to group cells by; required when
         ``side_bar`` is set. Raises if the column is missing.
     side_bar_layer
         Transcript modality layer to source from when computing the side
@@ -168,7 +167,7 @@ def tracks(
     ax
         Existing axes to draw on. If ``None``, a new figure/axes is
         created. **Cannot be combined with ``side_bar``** — when both are
-        set, the function raises ``ValidationError``, because adding a
+        set, the function raises ``ValueError``, because adding a
         side-bar axes to a caller-managed layout would require nested
         gridspec and silently surprise the caller.
     show, save
@@ -185,26 +184,26 @@ def tracks(
 
     Raises
     ------
-    CatalogError
+    ValueError
         ``ldata`` has no catalog.
-    ValidationError
+    ValueError
         ``gene`` not in catalog; ``transcripts`` is an empty list;
         ``side_bar`` set without ``side_bar_groupby``; ``ax`` and
         ``side_bar`` both set; unknown ``side_bar`` value.
     """
     if side_bar is not None and ax is not None:
-        raise ValidationError(
+        raise ValueError(
             "pl.tracks: cannot combine `ax=` with `side_bar=` — the side "
             "bar needs its own axes column. Drop `ax=` and let pl.tracks "
             "manage the layout, or compose the side bar yourself outside."
         )
     if side_bar is not None and side_bar not in {"proportion", "counts", "logcounts"}:
-        raise ValidationError(
+        raise ValueError(
             f"pl.tracks: side_bar={side_bar!r}; expected one of "
             "'proportion', 'counts', 'logcounts'."
         )
     if side_bar is not None and side_bar_groupby is None:
-        raise ValidationError(
+        raise ValueError(
             "pl.tracks: side_bar=... requires side_bar_groupby=<obs column>."
         )
 
@@ -213,7 +212,7 @@ def tracks(
     tx_ids = resolve_transcripts_for_gene(ldata, gene, transcripts)
 
     if mapper is None:
-        mapper = cat.coords.from_gene(
+        mapper = GenomicMapper.from_gene(cat, 
             gene, intron_scale=intron_scale, collapse_introns=collapse_introns,
         )
 

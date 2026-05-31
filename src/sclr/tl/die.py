@@ -77,7 +77,7 @@ identical either way.
 
 Result schema
 -------------
-``ldata.gene.uns[key_added]['tables']['results']`` — MultiIndex
+``ldata.mod["gene"].uns[key_added]['tables']['results']`` — MultiIndex
 ``(gene_id, group_a, group_b[, stratum])`` with columns::
 
     statistic, p_value, p_adj, significant,
@@ -98,15 +98,14 @@ import pandas as pd
 import scipy.sparse as sp
 from scipy.stats import chi2_contingency, fisher_exact
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import StatisticalError, ValidationError
+from sclr._exceptions import StatisticalError
 from sclr._resolvers import (
     resolve_gene_groups,
     resolve_group_pairs,
     write_uns_payload,
 )
 from sclr._stats._fdr import bh_fdr
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["die"]
@@ -251,7 +250,7 @@ def die(
         Target :class:`LongData`. ``mod['transcript'].var['gene_id']``
         must be populated.
     groupby
-        Column in ``ldata.gene.obs`` providing per-cell group labels.
+        Column in ``ldata.mod["gene"].obs`` providing per-cell group labels.
         ≥ 2 distinct groups required.
     top_k_isoforms
         Per-gene cap on individual isoform buckets. The K most-
@@ -306,7 +305,7 @@ def die(
         If set, ``(reference, other)`` for every other group instead
         of all unordered pairs.
     stratify_by
-        Column in ``ldata.gene.obs``. When given, the whole pipeline
+        Column in ``ldata.mod["gene"].obs``. When given, the whole pipeline
         runs **independently within each stratum** (per-stratum BH).
         This is **not** scisorseqr's tree-traversal hierarchical mode
         (which loads sigGenes from a parent node to filter the
@@ -323,7 +322,7 @@ def die(
         (Fisher is very slow on huge tables). Falls back to χ² in
         ``method='auto'``. Has no effect on ``method='chi2'``.
     key_added
-        Result key under ``ldata.gene.uns``.
+        Result key under ``ldata.mod["gene"].uns``.
     copy
         Standard scLR semantics.
 
@@ -343,10 +342,13 @@ def die(
         stratify_by=stratify_by, hierarchy_depth_multiplier=hierarchy_depth_multiplier,
     )
 
-    ldata.require(TRANSCRIPT, _caller="tl.die")
-    tx_ad = ldata.tx
+    if "transcript" not in ldata.mod:
+
+
+        raise ValueError("tl.die" + f" requires modality {'transcript'!r}.")
+    tx_ad = ldata.mod["transcript"]
     if "gene_id" not in tx_ad.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "tl.die requires var['gene_id'] on the transcript modality."
         )
 
@@ -354,17 +356,17 @@ def die(
         X = tx_ad.X
     else:
         if layer not in tx_ad.layers:
-            raise ValidationError(f"tl.die: layer {layer!r} not in tx.layers.")
+            raise ValueError(f"tl.die: layer {layer!r} not in tx.layers.")
         X = tx_ad.layers[layer]
     X_dense = (X.toarray() if sp.issparse(X) else np.asarray(X)).astype(np.float64)
 
     gene_to_idx = resolve_gene_groups(tx_ad)
     tx_ids = [str(t) for t in tx_ad.var_names]
 
-    groups_all = ldata.gene.obs[groupby].astype(str).to_numpy()
+    groups_all = ldata.mod["gene"].obs[groupby].astype(str).to_numpy()
     group_labels = sorted(pd.unique(groups_all).tolist())
     if len(group_labels) < 2:
-        raise ValidationError(
+        raise ValueError(
             f"tl.die: need ≥2 groups in obs[{groupby!r}]; got {group_labels!r}."
         )
     pairs = resolve_group_pairs(group_labels, reference=reference)
@@ -380,7 +382,7 @@ def die(
 
     rows: list[dict] = []
     if stratify_by is not None:
-        strata = ldata.gene.obs[stratify_by].astype(str).to_numpy()
+        strata = ldata.mod["gene"].obs[stratify_by].astype(str).to_numpy()
         stratum_labels = sorted(pd.unique(strata).tolist())
         for stratum in stratum_labels:
             stratum_mask = strata == stratum
@@ -431,7 +433,7 @@ def die(
     )
 
     write_uns_payload(
-        ldata.gene,
+        ldata.mod["gene"],
         key_added,
         params={
             "groupby": groupby,
@@ -484,51 +486,51 @@ def _validate_args(
     stratify_by: Optional[str],
     hierarchy_depth_multiplier: int,
 ) -> None:
-    if groupby not in ldata.gene.obs.columns:
-        raise ValidationError(
+    if groupby not in ldata.mod["gene"].obs.columns:
+        raise ValueError(
             f"tl.die: groupby={groupby!r} not in gene.obs.columns."
         )
     if top_k_isoforms is None or top_k_isoforms < 2:
-        raise ValidationError(
+        raise ValueError(
             f"tl.die: top_k_isoforms must be ≥ 2 (got {top_k_isoforms!r}); "
             "DIE on a single isoform is meaningless."
         )
     if min_reads < 0:
-        raise ValidationError(f"tl.die: min_reads must be ≥ 0 (got {min_reads}).")
+        raise ValueError(f"tl.die: min_reads must be ≥ 0 (got {min_reads}).")
     if min_isoforms_per_group < 2:
-        raise ValidationError(
+        raise ValueError(
             f"tl.die: min_isoforms_per_group must be ≥ 2 (got {min_isoforms_per_group})."
         )
     if method not in ("chi2", "fisher", "auto"):
-        raise ValidationError(
+        raise ValueError(
             f"tl.die: unknown method={method!r} (expected 'chi2' / 'fisher' / 'auto')."
         )
     if dpi_method not in ("top2_winning_sum", "max_single"):
-        raise ValidationError(
+        raise ValueError(
             f"tl.die: unknown dpi_method={dpi_method!r} "
             "(expected 'top2_winning_sum' / 'max_single')."
         )
     if not (0.0 < fdr_threshold <= 1.0):
-        raise ValidationError(
+        raise ValueError(
             f"tl.die: fdr_threshold must be in (0, 1] (got {fdr_threshold})."
         )
     if min_abs_dpi < 0.0:
-        raise ValidationError(f"tl.die: min_abs_dpi must be ≥ 0 (got {min_abs_dpi}).")
+        raise ValueError(f"tl.die: min_abs_dpi must be ≥ 0 (got {min_abs_dpi}).")
     if sign_convention not in ("alt_minus_ref", "ref_minus_alt"):
-        raise ValidationError(
+        raise ValueError(
             f"tl.die: unknown sign_convention={sign_convention!r} "
             "(expected 'alt_minus_ref' / 'ref_minus_alt')."
         )
     if rank_by not in ("global", "per_pair"):
-        raise ValidationError(
+        raise ValueError(
             f"tl.die: unknown rank_by={rank_by!r} (expected 'global' / 'per_pair')."
         )
-    if stratify_by is not None and stratify_by not in ldata.gene.obs.columns:
-        raise ValidationError(
+    if stratify_by is not None and stratify_by not in ldata.mod["gene"].obs.columns:
+        raise ValueError(
             f"tl.die: stratify_by={stratify_by!r} not in gene.obs.columns."
         )
     if hierarchy_depth_multiplier < 1:
-        raise ValidationError(
+        raise ValueError(
             f"tl.die: hierarchy_depth_multiplier must be ≥ 1 "
             f"(got {hierarchy_depth_multiplier})."
         )

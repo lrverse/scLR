@@ -6,7 +6,7 @@ We verify that:
 - Each function runs against the synthetic conftest fixtures without
   raising.
 - The returned object has the documented shape (Axes vs Figure-dict).
-- The catalog-required functions raise ``CatalogError`` when no
+- The catalog-required functions raise ``ValueError`` when no
   catalog is attached.
 - ``save=`` writes a file.
 - ``show=False`` returns immediately without calling ``plt.show()``
@@ -26,7 +26,6 @@ import pytest
 import sclr.pp as pp
 import sclr.pl as pl
 from sclr import LongData
-from sclr._exceptions import CatalogError, ModalityMissingError, ValidationError
 
 
 @pytest.fixture
@@ -44,13 +43,13 @@ def ldata_ready_for_composed(ldata_with_catalog):
     atomic isoform-summary plots."""
     pp.normalize_proportion(ldata_with_catalog)
     n = ldata_with_catalog.n_obs
-    ldata_with_catalog.gene.obs["cluster"] = ["A"] * (n // 2) + ["B"] * (n - n // 2)
+    ldata_with_catalog.mod["gene"].obs["cluster"] = ["A"] * (n // 2) + ["B"] * (n - n // 2)
     return ldata_with_catalog
 
 
 def _gene_with_at_least_n_transcripts(ldata, n: int = 2) -> str:
     """Pick a gene that has >=n transcripts in the tx modality."""
-    counts = ldata.tx.var["gene_id"].value_counts()
+    counts = ldata.mod["transcript"].var["gene_id"].value_counts()
     eligible = counts[counts >= n].index.tolist()
     assert eligible, f"fixture has no gene with >={n} transcripts"
     return eligible[0]
@@ -72,11 +71,11 @@ class TestTracks:
 
     def test_no_catalog_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(CatalogError):
+        with pytest.raises(ValueError):
             pl.tracks(ld, gene="ENSG00000000", show=False)
 
     def test_unknown_gene_raises(self, ldata_with_catalog):
-        with pytest.raises(ValidationError, match="not in catalog"):
+        with pytest.raises(ValueError, match="not in catalog"):
             pl.tracks(ldata_with_catalog, gene="ENSG_DOES_NOT_EXIST", show=False)
 
     def test_explicit_transcripts_subset(self, ldata_with_catalog):
@@ -126,16 +125,16 @@ class TestIsoformHeatmap:
         plt.close(fig)
 
     def test_missing_layer_raises(self, ldata_with_catalog):
-        ldata_with_catalog.gene.obs["cluster"] = ["A"] * ldata_with_catalog.n_obs
+        ldata_with_catalog.mod["gene"].obs["cluster"] = ["A"] * ldata_with_catalog.n_obs
         gene = _gene_with_at_least_n_transcripts(ldata_with_catalog)
-        with pytest.raises(ValidationError, match="not found"):
+        with pytest.raises(ValueError, match="not found"):
             pl.isoform_heatmap(
                 ldata_with_catalog, gene=gene, groupby="cluster", show=False,
             )
 
     def test_unknown_groupby_raises(self, ldata_ready_for_composed):
         gene = _gene_with_at_least_n_transcripts(ldata_ready_for_composed)
-        with pytest.raises((ValidationError, KeyError)):
+        with pytest.raises((ValueError, KeyError)):
             pl.isoform_heatmap(
                 ldata_ready_for_composed, gene=gene,
                 groupby="not_a_col", show=False,

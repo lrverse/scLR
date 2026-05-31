@@ -16,9 +16,7 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._constants import JUNCTION, TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 # ---------------------------------------------------------------------------
@@ -41,31 +39,31 @@ def attach_tcc(
         ``obs_names`` / ``var_names`` exactly match the TCC matrix.
     tcc
         The TCC matrix. Shape ``(n_cells, n_transcripts)`` —
-        cells × transcripts, same axes as ``ldata.tx``.
+        cells × transcripts, same axes as ``ldata.mod['transcript']``.
 
         - :class:`anndata.AnnData`: ``obs_names`` and ``var_names``
-          must match ``ldata.tx`` exactly.
+          must match ``ldata.mod['transcript']`` exactly.
         - :class:`pandas.DataFrame`: index = cells, columns = transcripts.
         - :class:`numpy.ndarray` / scipy sparse: positional alignment;
-          shape must equal ``ldata.tx.shape``.
+          shape must equal ``ldata.mod['transcript'].shape``.
     layer
         Layer name on the transcript modality. Default ``"tcc"``.
 
     Raises
     ------
-    ValidationError
+    ValueError
         Shape / axis labels don't match.
     """
-    tx_ad = ldata.tx
+    tx_ad = ldata.mod['transcript']
     if isinstance(tcc, AnnData):
         if list(tcc.obs_names) != list(tx_ad.obs_names):
-            raise ValidationError(
-                "attach_tcc: AnnData obs_names don't match ldata.tx. "
+            raise ValueError(
+                "attach_tcc: AnnData obs_names don't match ldata.mod['transcript']. "
                 "Re-order or subset upstream."
             )
         if list(tcc.var_names) != list(tx_ad.var_names):
-            raise ValidationError(
-                "attach_tcc: AnnData var_names don't match ldata.tx. "
+            raise ValueError(
+                "attach_tcc: AnnData var_names don't match ldata.mod['transcript']. "
                 "Isosceles ECs that don't 1-to-1 map to transcripts "
                 "cannot be stored as a layer — store them as a separate "
                 "AnnData instead."
@@ -73,23 +71,23 @@ def attach_tcc(
         mat = tcc.X
     elif isinstance(tcc, pd.DataFrame):
         if list(tcc.index.astype(str)) != list(tx_ad.obs_names):
-            raise ValidationError(
-                "attach_tcc: DataFrame index doesn't match ldata.tx.obs_names."
+            raise ValueError(
+                "attach_tcc: DataFrame index doesn't match ldata.mod['transcript'].obs_names."
             )
         if list(tcc.columns.astype(str)) != list(tx_ad.var_names):
-            raise ValidationError(
-                "attach_tcc: DataFrame columns don't match ldata.tx.var_names."
+            raise ValueError(
+                "attach_tcc: DataFrame columns don't match ldata.mod['transcript'].var_names."
             )
         mat = sp.csr_matrix(tcc.to_numpy(dtype=np.float32))
     elif sp.issparse(tcc) or isinstance(tcc, np.ndarray):
         if tcc.shape != tx_ad.shape:
-            raise ValidationError(
+            raise ValueError(
                 f"attach_tcc: shape mismatch — TCC is {tcc.shape}, "
-                f"ldata.tx is {tx_ad.shape}."
+                f"ldata.mod['transcript'] is {tx_ad.shape}."
             )
         mat = tcc if sp.issparse(tcc) else sp.csr_matrix(tcc.astype(np.float32))
     else:
-        raise ValidationError(
+        raise ValueError(
             f"attach_tcc: tcc must be AnnData / DataFrame / ndarray / "
             f"sparse; got {type(tcc).__name__}."
         )
@@ -110,7 +108,7 @@ def attach_junction_confidence(
     sep: str = "\t",
     missing_fill: float = float("nan"),
 ) -> int:
-    """Write per-junction confidence into ``ldata.jc.var["confidence"]``.
+    """Write per-junction confidence into ``ldata.mod['junction'].var["confidence"]``.
 
     The ``confidence`` column on the junction modality is reserved for
     NanoSplicer-style best-vs-second probability. This setter accepts
@@ -142,14 +140,16 @@ def attach_junction_confidence(
     int
         Number of junctions that got a non-NaN confidence value.
     """
-    if JUNCTION not in ldata.mod:
-        ldata.require(JUNCTION, _caller="attach_junction_confidence")
-    jc_ad = ldata.jc
+    if "junction" not in ldata.mod:
+        if "junction" not in ldata.mod:
+
+            raise ValueError("attach_junction_confidence" + f" requires modality {'junction'!r}.")
+    jc_ad = ldata.mod['junction']
 
     if isinstance(confidence, (str, Path)):
         df = pd.read_csv(str(confidence), sep=sep)
         if junction_col not in df.columns or confidence_col not in df.columns:
-            raise ValidationError(
+            raise ValueError(
                 f"attach_junction_confidence: file missing required "
                 f"columns {[junction_col, confidence_col]!r}; "
                 f"got {list(df.columns)!r}."
@@ -169,14 +169,14 @@ def attach_junction_confidence(
                         confidence[confidence_col].astype(float)),
                 )
             else:
-                raise ValidationError(
+                raise ValueError(
                     f"attach_junction_confidence: DataFrame missing "
                     f"{junction_col!r} or {confidence_col!r}; "
                     f"got {list(confidence.columns)!r}."
                 )
         else:
             if confidence_col not in confidence.columns:
-                raise ValidationError(
+                raise ValueError(
                     f"attach_junction_confidence: DataFrame missing "
                     f"{confidence_col!r}; got {list(confidence.columns)!r}."
                 )
@@ -187,7 +187,7 @@ def attach_junction_confidence(
     elif isinstance(confidence, dict):
         lookup = {str(k): float(v) for k, v in confidence.items()}
     else:
-        raise ValidationError(
+        raise ValueError(
             f"attach_junction_confidence: unrecognized type "
             f"{type(confidence).__name__}; expected Series / DataFrame "
             f"/ dict / path."

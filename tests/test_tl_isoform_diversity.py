@@ -22,7 +22,6 @@ from anndata import AnnData
 from scipy.stats import entropy as scipy_entropy
 
 from sclr import LongData, TranscriptCatalog
-from sclr._exceptions import ModalityMissingError, ValidationError
 import sclr.tl as tl
 import sclr.pl as pl
 
@@ -131,12 +130,12 @@ def ld_known_props(cat_2genes_5tx):
 class TestEntropy:
     def test_layer_and_obs_written(self, ld_known_props):
         tl.isoform_diversity(ld_known_props)
-        assert "isoform_entropy" in ld_known_props.gene.layers
-        assert "isoform_entropy_mean" in ld_known_props.gene.obs.columns
+        assert "isoform_entropy" in ld_known_props.mod["gene"].layers
+        assert "isoform_entropy_mean" in ld_known_props.mod["gene"].obs.columns
 
     def test_entropy_matches_scipy(self, ld_known_props):
         tl.isoform_diversity(ld_known_props, base=2.0)
-        layer = ld_known_props.gene.layers["isoform_entropy"]
+        layer = ld_known_props.mod["gene"].layers["isoform_entropy"]
 
         # Cells c0..c3 (G1, all-TX1a): entropy = 0
         for i in range(4):
@@ -154,12 +153,12 @@ class TestEntropy:
     def test_base_argument(self, ld_known_props):
         # base=e → entropy in nats; cluster A G2 (50/50) → ln(2) ≈ 0.693
         tl.isoform_diversity(ld_known_props, base=math.e)
-        layer = ld_known_props.gene.layers["isoform_entropy"]
+        layer = ld_known_props.mod["gene"].layers["isoform_entropy"]
         assert layer[0, 1] == pytest.approx(math.log(2.0), abs=1e-5)
 
     def test_per_cell_mean_obs(self, ld_known_props):
         tl.isoform_diversity(ld_known_props)
-        per_cell = ld_known_props.gene.obs["isoform_entropy_mean"].to_numpy()
+        per_cell = ld_known_props.mod["gene"].obs["isoform_entropy_mean"].to_numpy()
         # Cluster A cells have entropy (G1=0, G2=1) → mean = 0.5
         np.testing.assert_allclose(per_cell[:4], 0.5, atol=1e-5)
         # Cluster B cells have entropy (G1=log2(3), G2=0) → mean = log2(3)/2
@@ -178,9 +177,8 @@ class TestDifferential:
         tl.isoform_diversity(
             ld_known_props, groupby="cluster", base=2.0,
         )
-        assert "isoform_diversity" in ld_known_props.gene.uns
-        payload = ld_known_props.gene.uns["isoform_diversity"]
-        assert payload["schema_version"] == "1.0"
+        assert "isoform_diversity" in ld_known_props.mod["gene"].uns
+        payload = ld_known_props.mod["gene"].uns["isoform_diversity"]
         df = payload["results"]
         # 2 genes × 1 pair (A vs B) = 2 rows
         assert len(df) == 2
@@ -189,14 +187,14 @@ class TestDifferential:
         # G1 entropy: A=0; B=log2(3)≈1.585. Should be highly significant
         # under MWU.
         tl.isoform_diversity(ld_known_props, groupby="cluster", base=2.0)
-        df = ld_known_props.gene.uns["isoform_diversity"]["results"]
+        df = ld_known_props.mod["gene"].uns["isoform_diversity"]["results"]
         g1 = df.xs("G1", level="gene_id").iloc[0]
         assert g1["delta_entropy"] > 1.0
         assert g1["p_adj"] < 0.1     # 4-vs-4 MWU on perfect separation
 
     def test_g2_significantly_lower_in_B(self, ld_known_props):
         tl.isoform_diversity(ld_known_props, groupby="cluster", base=2.0)
-        df = ld_known_props.gene.uns["isoform_diversity"]["results"]
+        df = ld_known_props.mod["gene"].uns["isoform_diversity"]["results"]
         g2 = df.xs("G2", level="gene_id").iloc[0]
         assert g2["delta_entropy"] < -0.9
         assert g2["p_adj"] < 0.1
@@ -210,23 +208,23 @@ class TestDifferential:
 class TestValidation:
     def test_no_transcript_modality_raises(self, ld_known_props):
         del ld_known_props.mod["transcript"]
-        with pytest.raises(ModalityMissingError):
+        with pytest.raises(ValueError):
             tl.isoform_diversity(ld_known_props)
 
     def test_bad_base_raises(self, ld_known_props):
-        with pytest.raises(ValidationError, match="base="):
+        with pytest.raises(ValueError, match="base="):
             tl.isoform_diversity(ld_known_props, base=1.0)
 
     def test_min_tx_per_gene_below_2_raises(self, ld_known_props):
-        with pytest.raises(ValidationError, match="min_tx_per_gene"):
+        with pytest.raises(ValueError, match="min_tx_per_gene"):
             tl.isoform_diversity(ld_known_props, min_tx_per_gene=1)
 
     def test_unknown_groupby_raises(self, ld_known_props):
-        with pytest.raises(ValidationError, match="groupby"):
+        with pytest.raises(ValueError, match="groupby"):
             tl.isoform_diversity(ld_known_props, groupby="not_a_col")
 
     def test_unknown_layer_raises(self, ld_known_props):
-        with pytest.raises(ValidationError, match="layer"):
+        with pytest.raises(ValueError, match="layer"):
             tl.isoform_diversity(ld_known_props, layer="bogus")
 
 
@@ -261,7 +259,7 @@ class TestPlots:
 
     def test_violin_unknown_gene_raises(self, ld_known_props):
         tl.isoform_diversity(ld_known_props, groupby="cluster")
-        with pytest.raises(ValidationError, match="gene="):
+        with pytest.raises(ValueError, match="gene="):
             pl.isoform_diversity_violin(
                 ld_known_props, groupby="cluster",
                 gene="BOGUS_GENE", show=False,
@@ -269,5 +267,5 @@ class TestPlots:
 
     def test_volcano_no_payload_raises(self, ld_known_props):
         # tl.isoform_diversity not yet called
-        with pytest.raises(ValidationError, match="not found"):
+        with pytest.raises(ValueError, match="not found"):
             pl.isoform_diversity_volcano(ld_known_props, show=False)

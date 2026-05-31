@@ -3,7 +3,7 @@
 Per-gene tests for whether the *composition* of transcript counts (the
 within-gene proportions) differs across cell groups. All four methods
 operate on the transcript modality and write results to
-``ldata.gene.uns[key_added]``.
+``ldata.mod["gene"].uns[key_added]``.
 
 Methods
 -------
@@ -49,8 +49,6 @@ from statsmodels.tools.sm_exceptions import (
     PerfectSeparationWarning,
 )
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import ValidationError
 from sclr._resolvers import (
     resolve_counts_matrix,
     resolve_gene_groups,
@@ -60,7 +58,7 @@ from sclr._resolvers import (
 from sclr._stats._beta_binomial import bb_lrt_pooled_vs_split
 from sclr._stats._dm import dm_lrt_pooled_vs_split
 from sclr._stats._fdr import apply_bh_per_pair
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 DTUMethod = Literal[
     "chi2", "beta_binomial", "dirichlet_multinomial", "pseudobulk_glm"
@@ -91,7 +89,7 @@ def dtu(
     Parameters
     ----------
     groupby
-        Column in ``ldata.gene.obs`` providing cell group labels.
+        Column in ``ldata.mod["gene"].obs`` providing cell group labels.
     method
         Which test (see module docstring).
     reference
@@ -111,13 +109,13 @@ def dtu(
         ``other`` column; ``min_reads_per_group`` (default 20)
         skips genes that fail the per-group read floor.
     key_added
-        Key under which results are written: ``ldata.gene.uns[key_added]``.
+        Key under which results are written: ``ldata.mod["gene"].uns[key_added]``.
     copy
         Standard semantics.
 
     Results
     -------
-    Written under ``ldata.gene.uns[key_added]``::
+    Written under ``ldata.mod["gene"].uns[key_added]``::
 
         {
             "params": {...call args...},
@@ -133,11 +131,14 @@ def dtu(
     if copy:
         ldata = ldata.copy()
 
-    ldata.require(TRANSCRIPT, _caller="tl.dtu")
-    tx_ad = ldata.tx
+    if "transcript" not in ldata.mod:
 
-    if groupby not in ldata.gene.obs.columns:
-        raise ValidationError(
+
+        raise ValueError("tl.dtu" + f" requires modality {'transcript'!r}.")
+    tx_ad = ldata.mod["transcript"]
+
+    if groupby not in ldata.mod["gene"].obs.columns:
+        raise ValueError(
             f"tl.dtu: groupby={groupby!r} not in gene.obs.columns."
         )
 
@@ -149,14 +150,14 @@ def dtu(
         X = tx_ad.X
     else:
         if layer not in tx_ad.layers:
-            raise ValidationError(f"tl.dtu: layer {layer!r} not found.")
+            raise ValueError(f"tl.dtu: layer {layer!r} not found.")
         X = tx_ad.layers[layer]
     X_dense = (X.toarray() if sp.issparse(X) else np.asarray(X)).astype(np.float64)
 
-    groups = ldata.gene.obs[groupby].astype(str).to_numpy()
+    groups = ldata.mod["gene"].obs[groupby].astype(str).to_numpy()
     group_labels = sorted(pd.unique(groups).tolist())
     if len(group_labels) < 2:
-        raise ValidationError(
+        raise ValueError(
             f"tl.dtu: need ≥2 groups in obs[{groupby!r}]; got {group_labels!r}."
         )
     pairs = resolve_group_pairs(group_labels, reference=reference)
@@ -170,7 +171,7 @@ def dtu(
         "pseudobulk_glm": _dtu_pseudobulk_glm,
     }
     if method not in dispatch:
-        raise ValidationError(
+        raise ValueError(
             f"tl.dtu: method={method!r}; expected one of {list(dispatch)}."
         )
     fn = dispatch[method]
@@ -222,7 +223,7 @@ def dtu(
         df.index = pd.MultiIndex.from_tuples([], names=["gene_id", "group_a", "group_b"])
 
     write_uns_payload(
-        ldata.gene,
+        ldata.mod["gene"],
         key_added,
         params={
             "method": method,

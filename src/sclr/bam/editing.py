@@ -22,13 +22,26 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._constants import EDITING, VAR_EDITING_COLS
-from sclr._exceptions import ValidationError
-from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._bc import build_bam_bc_to_cell_from_obs
+from sclr.bam._resolve import resolve_bam_slices
 from sclr.bam._io import BamHandle, open_bam
 from sclr.bam._umi import umi_majority_vote
 from sclr.bam.pileup import pileup
-from sclr.core.longdata import LongData
+from lrdata import LongData
+
+
+
+VAR_EDITING_COLS: tuple[str, ...] = (
+    "chrom",
+    "pos",
+    "strand",
+    "ref_base",
+    "alt_base",
+    "gene_id",
+    "transcript_ids",
+    "region",
+    "coverage_min",
+)
 
 
 # Per-strand (unedited_base, edited_base) for A-to-I editing. APOBEC
@@ -42,12 +55,11 @@ _AG_STRAND_TO_BASES: dict[str, tuple[str, str]] = {
 
 def recover_editing_from_bam(
     ldata: LongData,
-    bam_paths: str | Path | dict[str, str | Path] | Iterable[str | Path],
     sites: pd.DataFrame,
     *,
+    sample_col: str = "sample_name",
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    bc_strip_regex: str = r"-\d+$",
     min_mapq: int = 0,
     min_reads_per_umi: int = 1,
     min_coverage: int = 1,
@@ -67,13 +79,7 @@ def recover_editing_from_bam(
     Parameters
     ----------
     ldata
-        Target :class:`LongData`. Cells come from ``ldata.gene.obs_names``.
-    bam_paths
-        BAM file path, or an iterable of paths (per-flowcell BAMs are
-        SUMMED — useful for MOB which has no aggregated upload), or a
-        ``{label -> path}`` dict (label is metadata only — counts are
-        still summed; if you want per-label modalities, call this
-        function once per label).
+        Target :class:`LongData`. Cells come from ``ldata.mod["gene"].obs_names``.
     sites
         DataFrame of editing sites with at least columns ``chrom``,
         ``pos`` (1-based), ``strand``. Optional informational columns
@@ -84,9 +90,6 @@ def recover_editing_from_bam(
     cb_tag, ub_tag
         Per-source SAM tag names: ``CB``/``UB`` for 10x;
         ``BC``/``U8`` for sicelore-2.
-    bc_strip_regex
-        Forwarded to :func:`build_bam_bc_to_cell` — strip suffix from
-        ``obs_names`` to match BAM-stored barcodes.
     min_mapq
         Skip reads below this MAPQ.
     min_reads_per_umi
@@ -111,21 +114,23 @@ def recover_editing_from_bam(
 
     Raises
     ------
-    ValidationError
+    ValueError
         ``sites`` is missing required columns; ``bam_paths`` is empty;
-        cell-barcode collisions in ``ldata.gene.obs_names``.
+        cell-barcode collisions in ``ldata.mod["gene"].obs_names``.
     FileNotFoundError
         A BAM path doesn't exist.
     """
     if isinstance(sites, pd.DataFrame) and sites.empty:
-        raise ValidationError(
+        raise ValueError(
             "recover_editing_from_bam: `sites` DataFrame is empty."
         )
     sites = _normalize_sites(sites)
 
-    paths = _coerce_bam_paths(bam_paths)
-    cells = list(ldata.gene.obs_names)
-    bam_bc_to_cell = build_bam_bc_to_cell(cells, strip_regex=bc_strip_regex)
+    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
+
+    paths = [_slc.path for _slc in _slices]
+    cells = list(ldata.mod["gene"].obs_names)
+    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cells)
     cell_to_idx = {c: i for i, c in enumerate(cells)}
     n_cells = len(cells)
     n_sites = len(sites)
@@ -174,29 +179,13 @@ def recover_editing_from_bam(
     adata.uns["recover_metrics"] = metrics
 
     if write:
-        ldata.mod[EDITING] = adata
+        ldata.mod["editing"] = adata
     return adata
 
 
 # ---------------------------------------------------------------------------
 # Internals
 # ---------------------------------------------------------------------------
-
-
-def _coerce_bam_paths(
-    bam_paths: str | Path | dict[str, str | Path] | Iterable[str | Path],
-) -> list[Path]:
-    """Normalize the ``bam_paths`` argument to a list of :class:`Path`."""
-    if isinstance(bam_paths, (str, Path)):
-        return [Path(bam_paths)]
-    if isinstance(bam_paths, dict):
-        if not bam_paths:
-            raise ValidationError("recover_editing_from_bam: `bam_paths` dict is empty.")
-        return [Path(v) for v in bam_paths.values()]
-    out = [Path(p) for p in bam_paths]
-    if not out:
-        raise ValidationError("recover_editing_from_bam: `bam_paths` iterable is empty.")
-    return out
 
 
 def _normalize_sites(sites: pd.DataFrame) -> pd.DataFrame:
@@ -209,7 +198,7 @@ def _normalize_sites(sites: pd.DataFrame) -> pd.DataFrame:
     sites = sites.copy()
     for col in ("chrom", "pos", "strand"):
         if col not in sites.columns:
-            raise ValidationError(
+            raise ValueError(
                 f"recover_editing_from_bam: `sites` missing required "
                 f"column {col!r}. Have: {list(sites.columns)!r}."
             )
@@ -238,7 +227,7 @@ def _normalize_sites(sites: pd.DataFrame) -> pd.DataFrame:
             name=None,
         )
         if not sites.index.is_unique:
-            raise ValidationError(
+            raise ValueError(
                 "recover_editing_from_bam: even the canonical site IDs "
                 "are non-unique — your sites table has duplicate "
                 "(chrom, pos, strand, ref, alt) tuples. Deduplicate first."

@@ -15,11 +15,10 @@ from typing import Literal, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from sclr._exceptions import ValidationError
-from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._bc import build_bam_bc_to_cell_from_obs
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 CoverageFormat = Literal["bigwig", "bedgraph"]
@@ -53,7 +52,7 @@ def export_ucsc(
     out_dir
         Output directory; created if missing.
     groupby
-        Column on ``ldata.gene.obs`` for the single-path case (each
+        Column on ``ldata.mod["gene"].obs`` for the single-path case (each
         unique value becomes a cluster). Ignored when ``bam_paths`` is
         a dict.
     formats
@@ -81,7 +80,7 @@ def export_ucsc(
     formats = tuple(formats)
     bad = [f for f in formats if f not in ("bedgraph", "bigwig", "bed", "bigbed")]
     if bad:
-        raise ValidationError(
+        raise ValueError(
             f"export_ucsc: unknown formats {bad!r}. Allowed: "
             f"{{'bedgraph','bigwig','bed','bigbed'}}."
         )
@@ -96,7 +95,7 @@ def export_ucsc(
                 "for the pure-Python path."
             ) from e
         if chromsizes is None:
-            raise ValidationError(
+            raise ValueError(
                 "export_ucsc: chromsizes= is required for bigwig/bigbed "
                 "(UCSC binary formats need explicit chromosome lengths)."
             )
@@ -108,12 +107,9 @@ def export_ucsc(
     outputs: dict[str, list[Path]] = {}
 
     for label, (path, cells) in clusters.items():
-        bam_bc_to_cell = (
-            build_bam_bc_to_cell(cells, strip_regex=bc_strip_regex)
-            if cells is not None
-            else build_bam_bc_to_cell(
-                list(ldata.gene.obs_names), strip_regex=bc_strip_regex,
-            )
+        bam_bc_to_cell = build_bam_bc_to_cell_from_obs(
+            ldata.obs,
+            cells=cells if cells is not None else list(ldata.mod["gene"].obs_names),
         )
         coverage_by_chrom = _compute_coverage(
             path=path, bam_bc_to_cell=bam_bc_to_cell,
@@ -128,7 +124,7 @@ def export_ucsc(
                         coverage_by_chrom[chrom] / total * 1e6
                     )
         elif normalize != "raw":
-            raise ValidationError(
+            raise ValueError(
                 f"export_ucsc: normalize={normalize!r}; expected 'cpm'/'raw'."
             )
 
@@ -173,20 +169,20 @@ def _resolve_clusters(
     """Mirror of pl.coverage._resolve_clusters."""
     if isinstance(bam_paths, dict):
         if groupby is not None:
-            raise ValidationError(
+            raise ValueError(
                 "export_ucsc: pass either {label: path} dict OR "
                 "single path + groupby — not both."
             )
         return {str(k): (Path(v), None) for k, v in bam_paths.items()}
     if groupby is None:
         return {"all": (Path(bam_paths), None)}
-    if groupby not in ldata.gene.obs.columns:
-        raise ValidationError(
+    if groupby not in ldata.mod["gene"].obs.columns:
+        raise ValueError(
             f"export_ucsc: groupby={groupby!r} not in gene.obs.columns."
         )
-    groups = ldata.gene.obs[groupby].astype(str)
+    groups = ldata.mod["gene"].obs[groupby].astype(str)
     by_label: dict[str, list[str]] = defaultdict(list)
-    for cell, lab in zip(ldata.gene.obs_names, groups):
+    for cell, lab in zip(ldata.mod["gene"].obs_names, groups):
         by_label[lab].append(cell)
     return {lab: (Path(bam_paths), cells) for lab, cells in by_label.items()}
 
@@ -296,12 +292,12 @@ def _write_bed12(
     label: str,
 ) -> Path:
     """Write BED12 of all annotated transcripts in the catalog."""
-    if "catalog" not in ldata.uns:
-        raise ValidationError(
+    if ldata.catalog is None:
+        raise ValueError(
             "export_ucsc: writing BED12 transcripts requires a catalog. "
             "Build with TranscriptCatalog.from_gtf or skip the 'bed' format."
         )
-    cat = ldata.uns["catalog"]
+    cat = ldata.catalog
     rows: list[str] = []
     # Group exons by tx_id once.
     exons_by_tx = {

@@ -312,8 +312,8 @@ class TestTlWnnAPI:
         ld = _toy_longdata(n_cells=60, seed=1)
         # Pre-compute a non-default rep for one modality
         import scanpy as sc
-        sc.pp.pca(ld.gene_sr, n_comps=6)
-        ld.gene_sr.obsm["X_custom"] = ld.gene_sr.obsm["X_pca"]
+        sc.pp.pca(ld.mod["gene_sr"], n_comps=6)
+        ld.mod["gene_sr"].obsm["X_custom"] = ld.mod["gene_sr"].obsm["X_pca"]
         tl.wnn(
             ld, modalities=["gene", "gene_sr"],
             rep_keys={"gene": "X_pca", "gene_sr": "X_custom"},

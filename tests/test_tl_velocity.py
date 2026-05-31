@@ -29,7 +29,6 @@ scvelo = pytest.importorskip("scvelo")
 
 import sclr.tl as tl
 from sclr import LongData
-from sclr._exceptions import ValidationError
 
 
 # ---------------------------------------------------------------------------
@@ -119,10 +118,10 @@ class TestGeneVelocity:
                 ldata_with_us_layers, n_pcs=10, n_neighbors=15,
                 min_shared_counts=0,
             )
-        assert "velocity" in ldata_with_us_layers.gene.layers
-        assert ldata_with_us_layers.gene.layers["velocity"].shape == (
-            ldata_with_us_layers.gene.n_obs,
-            ldata_with_us_layers.gene.n_vars,
+        assert "velocity" in ldata_with_us_layers.mod["gene"].layers
+        assert ldata_with_us_layers.mod["gene"].layers["velocity"].shape == (
+            ldata_with_us_layers.mod["gene"].n_obs,
+            ldata_with_us_layers.mod["gene"].n_vars,
         )
 
     def test_writes_addon_payload(self, ldata_with_us_layers):
@@ -132,9 +131,8 @@ class TestGeneVelocity:
                 ldata_with_us_layers, n_pcs=10, n_neighbors=15,
                 min_shared_counts=0,
             )
-        payload = ldata_with_us_layers.gene.uns["gene_velocity"]
+        payload = ldata_with_us_layers.mod["gene"].uns["gene_velocity"]
         assert "params" in payload
-        assert "schema_version" in payload
         assert "source_modality" in payload
         assert payload["source_modality"] == "gene"
         assert payload["feature_axis"] == "gene"
@@ -146,12 +144,12 @@ class TestGeneVelocity:
         assert "velocity_gamma" in fits.columns
 
     def test_missing_layers_raises(self, ldata_with_us_layers):
-        del ldata_with_us_layers.gene.layers["unspliced"]
-        with pytest.raises(ValidationError, match="unspliced"):
+        del ldata_with_us_layers.mod["gene"].layers["unspliced"]
+        with pytest.raises(ValueError, match="unspliced"):
             tl.gene_velocity(ldata_with_us_layers)
 
     def test_unknown_mode_raises(self, ldata_with_us_layers):
-        with pytest.raises(ValidationError, match="mode"):
+        with pytest.raises(ValueError, match="mode"):
             tl.gene_velocity(ldata_with_us_layers, mode="bogus")
 
     def test_copy_returns_new_object(self, ldata_with_us_layers):
@@ -162,8 +160,8 @@ class TestGeneVelocity:
                 min_shared_counts=0, copy=True,
             )
         assert new is not ldata_with_us_layers
-        assert "gene_velocity" in new.gene.uns
-        assert "gene_velocity" not in ldata_with_us_layers.gene.uns
+        assert "gene_velocity" in new.mod["gene"].uns
+        assert "gene_velocity" not in ldata_with_us_layers.mod["gene"].uns
 
 
 # ---------------------------------------------------------------------------
@@ -179,10 +177,10 @@ class TestIsoformVelocity:
                 ldata_with_us_layers, n_pcs=10, n_neighbors=15,
                 min_shared_counts=0,
             )
-        assert "velocity" in ldata_with_us_layers.tx.layers
-        assert ldata_with_us_layers.tx.layers["velocity"].shape == (
-            ldata_with_us_layers.tx.n_obs,
-            ldata_with_us_layers.tx.n_vars,
+        assert "velocity" in ldata_with_us_layers.mod["transcript"].layers
+        assert ldata_with_us_layers.mod["transcript"].layers["velocity"].shape == (
+            ldata_with_us_layers.mod["transcript"].n_obs,
+            ldata_with_us_layers.mod["transcript"].n_vars,
         )
 
     def test_writes_addon_payload_at_transcript_level(self, ldata_with_us_layers):
@@ -192,24 +190,24 @@ class TestIsoformVelocity:
                 ldata_with_us_layers, n_pcs=10, n_neighbors=15,
                 min_shared_counts=0,
             )
-        payload = ldata_with_us_layers.tx.uns["isoform_velocity"]
+        payload = ldata_with_us_layers.mod["transcript"].uns["isoform_velocity"]
         assert payload["source_modality"] == "transcript"
         assert payload["feature_axis"] == "transcript"
         fits = payload["tables"]["fits"]
         assert fits.index.name == "tx_id"
 
     def test_missing_layers_raises(self, ldata_with_us_layers):
-        del ldata_with_us_layers.tx.layers["spliced"]
-        with pytest.raises(ValidationError, match="spliced"):
+        del ldata_with_us_layers.mod["transcript"].layers["spliced"]
+        with pytest.raises(ValueError, match="spliced"):
             tl.isoform_velocity(ldata_with_us_layers)
 
     def test_empty_layer_raises(self, ldata_with_us_layers):
         # All-zero unspliced layer → scvelo can't fit anything
-        ldata_with_us_layers.tx.layers["unspliced"] = sp.csr_matrix(
-            (ldata_with_us_layers.tx.n_obs, ldata_with_us_layers.tx.n_vars),
+        ldata_with_us_layers.mod["transcript"].layers["unspliced"] = sp.csr_matrix(
+            (ldata_with_us_layers.mod["transcript"].n_obs, ldata_with_us_layers.mod["transcript"].n_vars),
             dtype=np.float32,
         )
-        with pytest.raises(ValidationError, match="empty"):
+        with pytest.raises(ValueError, match="empty"):
             tl.isoform_velocity(ldata_with_us_layers)
 
 
@@ -231,8 +229,8 @@ class TestSharedHelper:
                 min_shared_counts=0,
             )
         # Two separate uns blocks
-        assert "gene_velocity" in ldata_with_us_layers.gene.uns
-        assert "isoform_velocity" in ldata_with_us_layers.tx.uns
+        assert "gene_velocity" in ldata_with_us_layers.mod["gene"].uns
+        assert "isoform_velocity" in ldata_with_us_layers.mod["transcript"].uns
         # Two separate velocity layers
-        assert "velocity" in ldata_with_us_layers.gene.layers
-        assert "velocity" in ldata_with_us_layers.tx.layers
+        assert "velocity" in ldata_with_us_layers.mod["gene"].layers
+        assert "velocity" in ldata_with_us_layers.mod["transcript"].layers

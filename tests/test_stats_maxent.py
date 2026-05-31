@@ -24,7 +24,6 @@ import math
 import numpy as np
 import pytest
 
-from sclr._exceptions import ValidationError
 from sclr._stats._maxent import (
     _SCORE3_WINDOWS,
     get_matrix3,
@@ -155,19 +154,19 @@ class TestNaNHandling:
 
 class TestProgrammerErrors:
     def test_score5_wrong_length_raises(self):
-        with pytest.raises(ValidationError, match="length must be 9"):
+        with pytest.raises(ValueError, match="length must be 9"):
             score5("AGT")
 
     def test_score3_wrong_length_raises(self):
-        with pytest.raises(ValidationError, match="length must be 23"):
+        with pytest.raises(ValueError, match="length must be 23"):
             score3("AG")
 
     def test_score5_batch_wrong_length_raises(self):
-        with pytest.raises(ValidationError, match="length must be 9"):
+        with pytest.raises(ValueError, match="length must be 9"):
             score5_batch(["cagGTAAGT", "shorter"])
 
     def test_score3_batch_wrong_length_raises(self):
-        with pytest.raises(ValidationError, match="length must be 23"):
+        with pytest.raises(ValueError, match="length must be 23"):
             score3_batch(["ttccaaacgaacttttgtAGgga", "short"])
 
 

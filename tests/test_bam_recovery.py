@@ -68,7 +68,9 @@ def ldata3(cell_names_3):
         obs=obs,
         var=pd.DataFrame(index=["ENST_A"]),
     )
-    return LongData({"gene": gene_ad, "transcript": tx_ad})
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad})
+    ld.obs["raw_barcode"] = RAW_BCS
+    return ld
 
 
 # ---------------------------------------------------------------------------
@@ -188,12 +190,13 @@ def editing_bam(tmp_path):
 
 
 def test_recover_editing_basic_majority_vote(ldata3, editing_bam):
+    ldata3.add_bam(str(editing_bam), sample_name="sample1")
     sites = pd.DataFrame(
         {"chrom": ["chr1"], "pos": [300], "strand": ["+"]},
         index=["chr1:300:+:A>G"],
     )
     adata = bam.recover_editing_from_bam(
-        ldata3, str(editing_bam), sites, write=True
+        ldata3, sites, write=True
     )
     # Schema
     assert "edited" in adata.layers
@@ -222,28 +225,30 @@ def test_recover_editing_basic_majority_vote(ldata3, editing_bam):
 
 
 def test_recover_editing_attaches_to_modality(ldata3, editing_bam):
+    ldata3.add_bam(str(editing_bam), sample_name="sample1")
     sites = pd.DataFrame(
         {"chrom": ["chr1"], "pos": [300], "strand": ["+"]},
         index=["chr1:300:+:A>G"],
     )
-    bam.recover_editing_from_bam(ldata3, str(editing_bam), sites)
-    assert ldata3.has_editing
-    assert ldata3.editing.n_obs == 3
-    assert ldata3.editing.n_vars == 1
+    bam.recover_editing_from_bam(ldata3, sites)
+    assert ("editing" in ldata3.mod)
+    assert ldata3.mod["editing"].n_obs == 3
+    assert ldata3.mod["editing"].n_vars == 1
     # var contract
     for col in ("chrom", "pos", "strand", "ref_base", "alt_base", "gene_id",
                 "transcript_ids", "region", "coverage_min"):
-        assert col in ldata3.editing.var.columns
+        assert col in ldata3.mod["editing"].var.columns
 
 
 def test_recover_editing_min_coverage_threshold(ldata3, editing_bam):
+    ldata3.add_bam(str(editing_bam), sample_name="sample1")
     sites = pd.DataFrame(
         {"chrom": ["chr1"], "pos": [300], "strand": ["+"]},
         index=["chr1:300:+:A>G"],
     )
     # min_coverage=10 forces all three cells to NaN (none has 10 molecules).
     ad = bam.recover_editing_from_bam(
-        ldata3, str(editing_bam), sites, min_coverage=10, write=False
+        ldata3, sites, min_coverage=10, write=False
     )
     assert np.isnan(np.asarray(ad.X)).all()
 
@@ -263,11 +268,12 @@ def test_recover_editing_strand_minus(ldata3, tmp_path):
         for i in range(3)
     ]
     path = _write_bam(tmp_path / "ed_minus.bam", reads)
+    ldata3.add_bam(str(path), sample_name="sample1")
     sites = pd.DataFrame(
         {"chrom": ["chr1"], "pos": [300], "strand": ["-"]},
         index=["chr1:300:-:A>G"],
     )
-    ad = bam.recover_editing_from_bam(ldata3, str(path), sites, write=False)
+    ad = bam.recover_editing_from_bam(ldata3, sites, write=False)
     un = np.asarray(ad.layers["unedited"].todense()).ravel()
     ed = np.asarray(ad.layers["edited"].todense()).ravel()
     assert un[0] == 1  # cell_0001 voted unedited
@@ -278,50 +284,58 @@ def test_recover_editing_strand_minus(ldata3, tmp_path):
 
 def test_recover_editing_chrom_map_mismatch_yields_nan(ldata3, editing_bam):
     """A site on an unmapped contig yields no coverage → NaN — does NOT raise."""
+    ldata3.add_bam(str(editing_bam), sample_name="sample1")
     sites = pd.DataFrame(
         {"chrom": ["chrUn_foo"], "pos": [300], "strand": ["+"]},
         index=["chrUn_foo:300:+:A>G"],
     )
-    ad = bam.recover_editing_from_bam(ldata3, str(editing_bam), sites, write=False)
+    ad = bam.recover_editing_from_bam(ldata3, sites, write=False)
     assert np.isnan(np.asarray(ad.X)).all()
 
 
 def test_recover_editing_bad_strand_raises(ldata3, editing_bam):
+    ldata3.add_bam(str(editing_bam), sample_name="sample1")
     sites = pd.DataFrame(
         {"chrom": ["chr1"], "pos": [300], "strand": ["?"]},
         index=["chr1:300:?:A>G"],
     )
-    from sclr._exceptions import ValidationError
-    with pytest.raises(ValidationError, match="unparseable strand"):
-        bam.recover_editing_from_bam(ldata3, str(editing_bam), sites)
+    with pytest.raises(ValueError, match="unparseable strand"):
+        bam.recover_editing_from_bam(ldata3, sites)
 
 
 def test_recover_editing_multiple_bams_sum(ldata3, tmp_path):
-    """Per-flowcell BAMs are SUMMED."""
+    """Per-flowcell BAMs (different cells, different samples) accumulate
+    into the same output AnnData."""
     def seq_with_base(base, length=50, pos_in_query=19):
         s = ["A"] * length
         s[pos_in_query] = base
         return "".join(s)
 
-    # Two BAMs, each with one G-supporting read in cell_0001 under a
-    # DIFFERENT UMI; the per-UMI vote produces 1 edited count each →
-    # summed total = 2.
+    # Two BAMs: BAM 1 carries reads for cell_0001 (sample fc1);
+    # BAM 2 carries reads for cell_0002 (sample fc2). Each emits 1
+    # G-vote in its respective cell → ed[0]==ed[1]==1.
     r1 = [dict(name="r0", seq=seq_with_base("G"), ref_start_0based=280,
                cigar="50M", cb="cell_0001", ub="U_FC1")]
     r2 = [dict(name="r0", seq=seq_with_base("G"), ref_start_0based=280,
-               cigar="50M", cb="cell_0001", ub="U_FC2")]
+               cigar="50M", cb="cell_0002", ub="U_FC2")]
     p1 = _write_bam(tmp_path / "fc1.bam", r1)
     p2 = _write_bam(tmp_path / "fc2.bam", r2)
+
+    # Tag cell_0003 with fc1 too so every cell has a sample (its BAM
+    # carries no reads at the site, so it produces no counts either way).
+    ldata3.add_bam(str(p1), sample_name="fc1", cells=[CELLS[0], CELLS[2]])
+    ldata3.add_bam(str(p2), sample_name="fc2", cells=[CELLS[1]])
 
     sites = pd.DataFrame(
         {"chrom": ["chr1"], "pos": [300], "strand": ["+"]},
         index=["chr1:300:+:A>G"],
     )
     ad = bam.recover_editing_from_bam(
-        ldata3, [str(p1), str(p2)], sites, write=False
+        ldata3, sites, write=False
     )
     ed = np.asarray(ad.layers["edited"].todense()).ravel()
-    assert ed[0] == 2  # cell_0001 got 2 molecule votes (one per BAM)
+    assert ed[0] == 1  # cell_0001 got 1 molecule vote (from fc1)
+    assert ed[1] == 1  # cell_0002 got 1 molecule vote (from fc2)
 
 
 # ---------------------------------------------------------------------------
@@ -361,6 +375,7 @@ def apa_bam(tmp_path):
 
 
 def test_recover_apa_basic(ldata3, apa_bam):
+    ldata3.add_bam(str(apa_bam), sample_name="sample1")
     sites = pd.DataFrame(
         {
             "chrom": ["chr1", "chr1"],
@@ -370,8 +385,8 @@ def test_recover_apa_basic(ldata3, apa_bam):
         },
         index=["chr1:400:+", "chr1:500:+"],
     )
-    ad = bam.recover_apa_from_bam(ldata3, str(apa_bam), sites, write=True)
-    assert ldata3.has_apa
+    ad = bam.recover_apa_from_bam(ldata3, sites, write=True)
+    assert ("apa" in ldata3.mod)
     counts = np.asarray(ad.X.todense(), dtype=np.int32)
     cells = list(ad.obs_names)
     i1, i2, i3 = (cells.index(c) for c in CELLS)
@@ -392,11 +407,12 @@ def test_recover_apa_basic(ldata3, apa_bam):
 
 
 def test_recover_apa_var_schema(ldata3, apa_bam):
+    ldata3.add_bam(str(apa_bam), sample_name="sample1")
     sites = pd.DataFrame(
         {"chrom": ["chr1"], "polya_position": [400], "strand": ["+"]},
         index=["chr1:400:+"],
     )
-    ad = bam.recover_apa_from_bam(ldata3, str(apa_bam), sites, write=False)
+    ad = bam.recover_apa_from_bam(ldata3, sites, write=False)
     for col in ("gene_id", "chrom", "polya_position", "strand", "utr_length", "ip_motif"):
         assert col in ad.var.columns
 
@@ -425,8 +441,9 @@ def junction_bam(tmp_path):
 
 
 def test_derive_junction_matrix_discovers(ldata3, junction_bam):
-    ad = bam.derive_junction_matrix(ldata3, str(junction_bam), write=True)
-    assert ldata3.has_junctions
+    ldata3.add_bam(str(junction_bam), sample_name="sample1")
+    ad = bam.derive_junction_matrix(ldata3, write=True)
+    assert ("junction" in ldata3.mod)
     assert ad.n_obs == 3
     assert ad.n_vars == 1
     counts = np.asarray(ad.X.todense(), dtype=np.int32).ravel()
@@ -444,12 +461,13 @@ def test_derive_junction_matrix_discovers(ldata3, junction_bam):
 
 
 def test_derive_junction_matrix_with_supplied_set(ldata3, junction_bam):
+    ldata3.add_bam(str(junction_bam), sample_name="sample1")
     # Only count one of two junctions when caller supplies the set.
     jc = pd.DataFrame(
         {"chrom": ["chr1", "chr1"], "start": [250, 9000], "end": [350, 9100], "strand": ["+", "+"]},
         index=["chr1:250-350:+", "chr1:9000-9100:+"],
     )
-    ad = bam.derive_junction_matrix(ldata3, str(junction_bam), junctions=jc, write=False)
+    ad = bam.derive_junction_matrix(ldata3, junctions=jc, write=False)
     assert ad.n_vars == 2
     counts = np.asarray(ad.X.todense(), dtype=np.int32)
     cells = list(ad.obs_names)

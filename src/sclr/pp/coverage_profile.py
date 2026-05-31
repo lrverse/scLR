@@ -33,24 +33,23 @@ from typing import Iterable, Optional
 import numpy as np
 import pandas as pd
 
-from sclr._exceptions import ValidationError
-from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._bc import build_bam_bc_to_cell_from_obs
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
-from sclr.core.longdata import LongData
+from sclr.bam._resolve import resolve_bam_slices
+from lrdata import LongData
 
 
 def coverage_profile(
     ldata: LongData,
-    bam_paths: str | Path | Iterable[str | Path],
     *,
+    sample_col: str = "sample_name",
     transcripts: Optional[Iterable[str]] = None,
     n_bins: int = 100,
     min_counts: int = 10,
     remove_UTR: bool = False,
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    bc_strip_regex: str = r"-\d+$",
     min_mapq: int = 0,
     write: bool = True,
     key_added: str = "coverage_profile",
@@ -62,11 +61,13 @@ def coverage_profile(
     ldata
         :class:`LongData` with a catalog containing exon coordinates
         (required) and optionally a CDS table (for ``remove_UTR``).
-    bam_paths
-        Single BAM path or iterable of paths. When multiple, the
-        per-transcript depth contributions are SUMMED (and the read
-        count totals are summed in lockstep, so normalized depth stays
-        comparable across multi-BAM samples).
+        BAM provenance must be registered via :meth:`LongData.add_bam`.
+    sample_col
+        ``obs`` column carrying the per-cell sample tag used to join
+        against ``ldata.uns['bams']`` for BAM path resolution. Default
+        ``"sample_name"``. Depth contributions from each sample's BAM
+        are SUMMED across all samples (read counts sum in lockstep, so
+        normalized depth stays comparable across multi-sample inputs).
     transcripts
         Subset of transcript IDs to profile. ``None`` (default) =
         every transcript in the catalog. With large catalogs you'll
@@ -82,7 +83,7 @@ def coverage_profile(
     remove_UTR
         When True, exclude UTR-only bins from the curve. Requires
         ``catalog.cds``; raises if absent.
-    cb_tag, ub_tag, bc_strip_regex, min_mapq
+    cb_tag, ub_tag, min_mapq
         Standard BAM-reader knobs.
     write
         When True, attach the result table to ``ldata.uns[key_added]``.
@@ -98,8 +99,8 @@ def coverage_profile(
         plot.
     """
     require_pysam()
-    if "catalog" not in ldata.uns:
-        raise ValidationError(
+    if ldata.catalog is None:
+        raise ValueError(
             "pp.coverage_profile: ldata has no catalog. Build one with "
             "`TranscriptCatalog.from_gtf(...)` and assign to "
             "`ldata.catalog`."
@@ -111,17 +112,17 @@ def coverage_profile(
         tx_subset = [str(t) for t in transcripts]
         unknown = [t for t in tx_subset if t not in cat.transcripts.index]
         if unknown:
-            raise ValidationError(
+            raise ValueError(
                 f"pp.coverage_profile: {len(unknown)} unknown transcripts "
                 f"(first: {unknown[:3]!r})."
             )
     if remove_UTR and (cat.cds is None or cat.cds.empty):
-        raise ValidationError(
+        raise ValueError(
             "pp.coverage_profile: remove_UTR=True needs catalog.cds, "
             "but the catalog has no CDS table."
         )
     if n_bins < 2:
-        raise ValidationError(
+        raise ValueError(
             f"pp.coverage_profile: n_bins={n_bins}; expected ≥ 2."
         )
 
@@ -132,14 +133,13 @@ def coverage_profile(
         for tx, g in geo.items()
     }
     reads_per_tx: dict[str, int] = {tx: 0 for tx in geo}
-    paths = _coerce_bam_paths(bam_paths)
 
-    bam_bc_to_cell = build_bam_bc_to_cell(
-        list(ldata.gene.obs_names), strip_regex=bc_strip_regex,
-    )
-
-    for bam_path in paths:
-        with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
+    slices = resolve_bam_slices(ldata, sample_col=sample_col)
+    for slc in slices:
+        bam_bc_to_cell = build_bam_bc_to_cell_from_obs(
+            ldata.obs, cells=slc.cells,
+        )
+        with open_bam(slc.path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
             chrom_user_set = {g["chrom"] for g in geo.values()}
             chrom_map = bh.chrom_map(chrom_user_set)
             _walk_one_bam(
@@ -200,15 +200,6 @@ def coverage_profile(
 # ---------------------------------------------------------------------------
 # Internals
 # ---------------------------------------------------------------------------
-
-
-def _coerce_bam_paths(bam_paths) -> list[Path]:
-    if isinstance(bam_paths, (str, Path)):
-        return [Path(bam_paths)]
-    out = [Path(p) for p in bam_paths]
-    if not out:
-        raise ValidationError("pp.coverage_profile: bam_paths is empty.")
-    return out
 
 
 def _build_tx_geometry(catalog, tx_ids: list[str], *, remove_UTR: bool) -> dict[str, dict]:

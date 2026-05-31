@@ -15,8 +15,7 @@ from typing import Union
 from anndata import AnnData
 from mudata import MuData
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 def backup_counts(
@@ -43,7 +42,7 @@ def backup_counts(
         convention so downstream tools that accept ``layer="counts"``
         find it where they expect.
     overwrite
-        If ``False`` (default), raise :class:`ValidationError` when
+        If ``False`` (default), raise :class:`ValueError` when
         ``layers[to_layer]`` already exists, to prevent silently
         clobbering an existing backup with possibly-already-normalized
         ``.X``. If ``True``, overwrite.
@@ -57,7 +56,7 @@ def backup_counts(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Unsupported ``data`` type, or layer collision with
         ``overwrite=False``.
     """
@@ -66,7 +65,7 @@ def backup_counts(
 
     if isinstance(data, LongData):
         if modality not in data.mod:
-            raise ValidationError(
+            raise ValueError(
                 f"backup_counts: modality {modality!r} not in ldata.mod "
                 f"(have: {sorted(data.mod)!r})."
             )
@@ -76,18 +75,18 @@ def backup_counts(
     elif isinstance(data, MuData):
         # Plain MuData lacks the scLR modality contract that tells us
         # which key is "gene" / "transcript".
-        raise ValidationError(
+        raise ValueError(
             "backup_counts: plain mudata.MuData is not supported; "
             "construct a LongData first."
         )
     else:
-        raise ValidationError(
+        raise ValueError(
             f"backup_counts: data must be AnnData or LongData, got "
             f"{type(data).__name__}."
         )
 
     if to_layer in target.layers and not overwrite:
-        raise ValidationError(
+        raise ValueError(
             f"backup_counts: layer {to_layer!r} already exists on "
             f"{'mod[' + repr(modality) + ']' if isinstance(data, LongData) else 'AnnData'}. "
             f"Pass overwrite=True to replace it (this will discard the "

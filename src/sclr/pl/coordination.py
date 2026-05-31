@@ -18,8 +18,7 @@ import pandas as pd
 import seaborn as sns
 from matplotlib.axes import Axes
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._utils import _finalize_ax, clean_axis
 
 
@@ -96,15 +95,15 @@ def coordinated_splicing_network(
     proportional to ``|z_score|``. Nodes colour by module id, size
     proportional to degree.
     """
-    if key not in ldata.gene.uns:
-        raise ValidationError(
+    if key not in ldata.mod["gene"].uns:
+        raise ValueError(
             f"coordinated_splicing_network: gene.uns has no key {key!r}."
         )
-    payload = ldata.gene.uns[key]
+    payload = ldata.mod["gene"].uns[key]
     edges = payload["tables"]["edges"]
     modules = payload["tables"]["modules"]
     if edges.empty:
-        raise ValidationError(
+        raise ValueError(
             "coordinated_splicing_network: no significant edges to plot. "
             "Try lowering p_threshold or bumping n_perms."
         )
@@ -170,13 +169,13 @@ def module_activity(
     save: Union[str, Path, None] = None,
 ) -> Axes:
     """Modules × clusters heatmap of mean module activity (NaN-tolerant)."""
-    if key not in ldata.gene.uns:
-        raise ValidationError(
+    if key not in ldata.mod["gene"].uns:
+        raise ValueError(
             f"module_activity: gene.uns has no key {key!r}."
         )
-    mat = ldata.gene.uns[key]["tables"]["module_activity"]
+    mat = ldata.mod["gene"].uns[key]["tables"]["module_activity"]
     if mat.empty:
-        raise ValidationError(
+        raise ValueError(
             "module_activity: no module activity rows — either no modules "
             "were detected or the network is empty."
         )

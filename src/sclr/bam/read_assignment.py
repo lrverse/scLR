@@ -51,12 +51,12 @@ from typing import Iterable, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from sclr._exceptions import CatalogError, ValidationError
-from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._bc import build_bam_bc_to_cell_from_obs
+from sclr.bam._resolve import resolve_bam_slices
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam.junction import _iter_introns
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["assign_reads_to_transcripts"]
@@ -64,13 +64,12 @@ __all__ = ["assign_reads_to_transcripts"]
 
 def assign_reads_to_transcripts(
     ldata: LongData,
-    bam_paths: "str | Path | dict[str, str | Path] | Iterable[str | Path]",
+    sample_col: str = "sample_name",
     *,
     genes: Optional[Sequence[str]] = None,
     min_match_score: float = 0.5,
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    bc_strip_regex: str = r"-\d+$",
     min_mapq: int = 0,
     min_intron_size: int = 30,
     dedupe_umi: bool = True,
@@ -83,8 +82,6 @@ def assign_reads_to_transcripts(
     ----------
     ldata
         :class:`LongData` with a :class:`TranscriptCatalog`.
-    bam_paths
-        BAM file path, iterable, or ``{label -> path}`` dict.
     genes
         Optional subset of gene IDs to process. ``None`` (default)
         walks every gene in the catalog.
@@ -95,8 +92,6 @@ def assign_reads_to_transcripts(
         half the read's introns, by Jaccard).
     cb_tag, ub_tag
         BAM tags. 10x default ``CB`` / ``UB``; sicelore-2 ``BC`` / ``U8``.
-    bc_strip_regex
-        Strip suffix from ``obs_names`` to match BAM-stored barcodes.
     min_mapq
         Skip reads below this MAPQ.
     min_intron_size
@@ -129,21 +124,21 @@ def assign_reads_to_transcripts(
 
     Raises
     ------
-    CatalogError
+    ValueError
         ``ldata`` has no catalog.
-    ValidationError
+    ValueError
         ``min_match_score`` not in ``[0, 1]``; ``genes`` contains
         unknown IDs; ``bam_paths`` empty.
     """
     if not (0.0 <= min_match_score <= 1.0):
-        raise ValidationError(
+        raise ValueError(
             f"assign_reads_to_transcripts: min_match_score="
             f"{min_match_score!r}; must be in [0, 1]."
         )
 
     require_pysam()
-    if not ldata.has_catalog:
-        raise CatalogError(
+    if not (ldata.catalog is not None):
+        raise ValueError(
             "assign_reads_to_transcripts: ldata has no catalog. Build "
             "one via `TranscriptCatalog.from_gtf(...)` and assign to "
             "`ldata.catalog`."
@@ -157,7 +152,7 @@ def assign_reads_to_transcripts(
         gene_list = [str(g) for g in genes]
         unknown = [g for g in gene_list if g not in cat.genes.index]
         if unknown:
-            raise ValidationError(
+            raise ValueError(
                 f"assign_reads_to_transcripts: {len(unknown)} unknown "
                 f"gene_id(s) (first: {unknown[:3]!r})."
             )
@@ -171,7 +166,7 @@ def assign_reads_to_transcripts(
         if write:
             ldata.uns[key_added] = {
                 "params": _make_params(
-                    bam_paths=bam_paths, genes=genes,
+                    genes=genes,
                     min_match_score=min_match_score,
                     cb_tag=cb_tag, ub_tag=ub_tag,
                     min_mapq=min_mapq, min_intron_size=min_intron_size,
@@ -181,9 +176,11 @@ def assign_reads_to_transcripts(
             }
         return df
 
-    paths = _coerce_bam_paths(bam_paths)
-    cells = list(ldata.gene.obs_names)
-    bam_bc_to_cell = build_bam_bc_to_cell(cells, strip_regex=bc_strip_regex)
+    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
+
+    paths = [_slc.path for _slc in _slices]
+    cells = list(ldata.mod["gene"].obs_names)
+    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cells)
 
     rows: list[dict] = []
     metrics: dict[str, int] = defaultdict(int)
@@ -275,16 +272,14 @@ def assign_reads_to_transcripts(
         df = _empty_results_df()
 
     if write:
-        from sclr._constants import RESULT_SCHEMA_VERSION
         ldata.uns[key_added] = {
             "params": _make_params(
-                bam_paths=bam_paths, genes=genes,
+                genes=genes,
                 min_match_score=min_match_score,
                 cb_tag=cb_tag, ub_tag=ub_tag,
                 min_mapq=min_mapq, min_intron_size=min_intron_size,
                 dedupe_umi=dedupe_umi,
             ),
-            "schema_version": str(RESULT_SCHEMA_VERSION),
             "source_modality": "<catalog+bam>",
             "feature_axis": "read",
             "results": df,
@@ -306,23 +301,6 @@ def assign_reads_to_transcripts(
 # ===========================================================================
 # Internals
 # ===========================================================================
-
-
-def _coerce_bam_paths(bam_paths) -> list[Path]:
-    if isinstance(bam_paths, (str, Path)):
-        return [Path(bam_paths)]
-    if isinstance(bam_paths, dict):
-        if not bam_paths:
-            raise ValidationError(
-                "assign_reads_to_transcripts: bam_paths dict is empty."
-            )
-        return [Path(v) for v in bam_paths.values()]
-    out = [Path(p) for p in bam_paths]
-    if not out:
-        raise ValidationError(
-            "assign_reads_to_transcripts: bam_paths is empty."
-        )
-    return out
 
 
 def _build_per_gene_tx_intron_sets(
@@ -435,11 +413,4 @@ def _empty_results_df() -> pd.DataFrame:
 
 
 def _make_params(**kwargs) -> dict:
-    bp = kwargs.pop("bam_paths")
-    if isinstance(bp, (str, Path)):
-        bp_str = str(bp)
-    elif isinstance(bp, dict):
-        bp_str = {str(k): str(v) for k, v in bp.items()}
-    else:
-        bp_str = [str(p) for p in bp]
-    return {"bam_paths": bp_str, **kwargs}
+    return dict(kwargs)

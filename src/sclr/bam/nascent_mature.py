@@ -100,14 +100,13 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._constants import GENE, TRANSCRIPT
-from sclr._exceptions import CatalogError, ValidationError
-from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._bc import build_bam_bc_to_cell_from_obs
+from sclr.bam._resolve import resolve_bam_slices
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam.junction import _iter_introns
 from sclr.bam.read_assignment import _build_per_gene_tx_intron_sets
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["classify_nascent_mature"]
@@ -115,13 +114,12 @@ __all__ = ["classify_nascent_mature"]
 
 def classify_nascent_mature(
     ldata: LongData,
-    bam_paths: "str | Path | dict[str, str | Path] | Iterable[str | Path]",
+    sample_col: str = "sample_name",
     *,
     genes: Optional[Sequence[str]] = None,
     exclude_detained_introns: Optional[Union[str, Path, pd.DataFrame]] = None,
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    bc_strip_regex: str = r"-\d+$",
     min_mapq: int = 0,
     min_intron_size: int = 30,
     min_reads_per_umi: int = 1,
@@ -163,14 +161,10 @@ def classify_nascent_mature(
     ldata
         :class:`LongData` with a :class:`TranscriptCatalog` and a
         ``transcript`` modality. Cells come from
-        ``ldata.gene.obs_names``. The transcript modality's
+        ``ldata.mod["gene"].obs_names``. The transcript modality's
         ``var_names`` define the feature axis of the output layers —
         transcripts absent from the modality are skipped silently
         (they won't have a place in the output matrix).
-    bam_paths
-        Single path, iterable of paths, or ``{label -> path}`` dict.
-        Multiple BAMs are **summed** at the (cell, T) level after
-        per-BAM molecule deduplication.
     genes
         Optional subset of gene IDs from the catalog to process.
         ``None`` walks every gene in the catalog.
@@ -200,9 +194,6 @@ def classify_nascent_mature(
     cb_tag, ub_tag
         SAM tags carrying the cell barcode and UMI. 10x default
         ``CB`` / ``UB``; sicelore-2 long-read uses ``BC`` / ``U8``.
-    bc_strip_regex
-        Forwarded to :func:`build_bam_bc_to_cell` for matching BAM
-        barcodes against ``obs_names``.
     min_mapq
         Per-read MAPQ floor.
     min_intron_size
@@ -215,7 +206,7 @@ def classify_nascent_mature(
         (best-match passes, spans ≥ 1 of T_R's introns).
     aggregate_to_gene
         When True (default), **also** populate
-        ``ldata.gene.layers['unspliced']`` and ``['spliced']`` by
+        ``ldata.mod["gene"].layers['unspliced']`` and ``['spliced']`` by
         summing transcript-level counts per gene. This gives users a
         ready-to-go gene-level :func:`scvelo.tl.velocity` view.
     write
@@ -233,12 +224,12 @@ def classify_nascent_mature(
 
     Raises
     ------
-    CatalogError
+    ValueError
         ``ldata`` has no catalog (intron sets unavailable).
-    ModalityMissingError
+    ValueError
         Transcript modality not present (raised by
         :meth:`LongData.require`).
-    ValidationError
+    ValueError
         ``genes`` references unknown IDs; ``min_reads_per_umi < 1``;
         ``bam_paths`` empty; ``aggregate_to_gene=True`` and the
         transcript modality lacks a ``var['gene_id']`` column;
@@ -258,20 +249,22 @@ def classify_nascent_mature(
     """
     require_pysam()
     if min_reads_per_umi < 1:
-        raise ValidationError(
+        raise ValueError(
             f"classify_nascent_mature: min_reads_per_umi="
             f"{min_reads_per_umi}; must be ≥ 1."
         )
-    if not ldata.has_catalog:
-        raise CatalogError(
+    if not (ldata.catalog is not None):
+        raise ValueError(
             "classify_nascent_mature: ldata has no catalog — needed for "
             "per-transcript intron sets. Attach via "
             "ldata.catalog = TranscriptCatalog.from_gtf(...)."
         )
-    ldata.require(TRANSCRIPT, _caller="bam.classify_nascent_mature")
+    if "transcript" not in ldata.mod:
+
+        raise ValueError("bam.classify_nascent_mature" + f" requires modality {'transcript'!r}.")
 
     cat = ldata.catalog
-    tx_ad = ldata.tx
+    tx_ad = ldata.mod["transcript"]
     tx_in_modality = set(tx_ad.var_names.astype(str))
 
     if genes is None:
@@ -280,7 +273,7 @@ def classify_nascent_mature(
         gene_list = [str(g) for g in genes]
         unknown = [g for g in gene_list if g not in cat.genes.index]
         if unknown:
-            raise ValidationError(
+            raise ValueError(
                 f"classify_nascent_mature: {len(unknown)} unknown gene_id(s) "
                 f"(first: {unknown[:3]!r})."
             )
@@ -297,15 +290,17 @@ def classify_nascent_mature(
 
     detained_by_chrom = _parse_detained_introns(exclude_detained_introns)
 
-    cells = list(ldata.gene.obs_names)
+    cells = list(ldata.mod["gene"].obs_names)
     cell_to_idx = {c: i for i, c in enumerate(cells)}
     n_cells = len(cells)
     tx_names = list(tx_ad.var_names.astype(str))
     tx_to_idx = {t: i for i, t in enumerate(tx_names)}
     n_tx = len(tx_names)
 
-    paths = _coerce_bam_paths(bam_paths)
-    bam_bc_to_cell = build_bam_bc_to_cell(cells, strip_regex=bc_strip_regex)
+    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
+
+    paths = [_slc.path for _slc in _slices]
+    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cells)
 
     # LIL is fast for incremental writes; convert to CSR at the end.
     unspliced = sp.lil_matrix((n_cells, n_tx), dtype=np.int32)
@@ -670,15 +665,15 @@ def _aggregate_to_gene(
 
     Raises
     ------
-    ValidationError
+    ValueError
         ``tx_ad.var`` lacks a ``'gene_id'`` column.
     """
     if "gene_id" not in tx_ad.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "classify_nascent_mature(aggregate_to_gene=True): transcript "
             "modality lacks var['gene_id']."
         )
-    gene_ad = ldata.gene
+    gene_ad = ldata.mod["gene"]
     gene_index = list(gene_ad.var_names.astype(str))
     gene_to_pos = {g: i for i, g in enumerate(gene_index)}
 
@@ -735,7 +730,7 @@ def _parse_detained_introns(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Input type unsupported; DataFrame missing required columns;
         coordinates non-numeric or non-positive in width;
         file empty.
@@ -757,7 +752,7 @@ def _parse_detained_introns(
         # Keep only the first 3 cols + an optional strand col 5
         # (which we currently ignore — match is by (s, e) tuple only).
         if df.shape[1] < 3:
-            raise ValidationError(
+            raise ValueError(
                 f"exclude_detained_introns: BED file {path} has "
                 f"{df.shape[1]} columns; need ≥ 3 (chrom, start, end)."
             )
@@ -767,20 +762,20 @@ def _parse_detained_introns(
         df = source
         missing = [c for c in ("chrom", "start", "end") if c not in df.columns]
         if missing:
-            raise ValidationError(
+            raise ValueError(
                 f"exclude_detained_introns: DataFrame missing columns "
                 f"{missing!r}. Required: ['chrom', 'start', 'end'] in "
                 "BED-style 0-based half-open coords."
             )
         df = df[["chrom", "start", "end"]].copy()
     else:
-        raise ValidationError(
+        raise ValueError(
             "exclude_detained_introns: expected None, a BED file path, "
             f"or a pandas DataFrame; got {type(source).__name__}."
         )
 
     if df.empty:
-        raise ValidationError(
+        raise ValueError(
             "exclude_detained_introns: source has zero entries."
         )
 
@@ -789,7 +784,7 @@ def _parse_detained_introns(
     df["end"] = pd.to_numeric(df["end"], errors="raise").astype(int)
     bad_width = (df["end"] <= df["start"]).sum()
     if bad_width:
-        raise ValidationError(
+        raise ValueError(
             f"exclude_detained_introns: {int(bad_width)} entries have "
             "end <= start (BED requires end > start)."
         )
@@ -809,21 +804,3 @@ def _parse_detained_introns(
 # ---------------------------------------------------------------------------
 
 
-def _coerce_bam_paths(
-    bam_paths,
-) -> list[Path]:
-    """Normalize ``bam_paths`` to ``list[Path]`` — same contract as siblings."""
-    if isinstance(bam_paths, (str, Path)):
-        return [Path(bam_paths)]
-    if isinstance(bam_paths, dict):
-        if not bam_paths:
-            raise ValidationError(
-                "classify_nascent_mature: bam_paths dict is empty."
-            )
-        return [Path(v) for v in bam_paths.values()]
-    out = [Path(p) for p in bam_paths]
-    if not out:
-        raise ValidationError(
-            "classify_nascent_mature: bam_paths iterable is empty."
-        )
-    return out

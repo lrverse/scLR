@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 from tests._fixtures.synthetic_isoform import simulate_sc_isoform_data
 

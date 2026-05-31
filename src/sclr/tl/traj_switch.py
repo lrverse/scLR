@@ -39,7 +39,7 @@ would catch any along-trajectory compositional shift).
 
 Trajectory input — single column on ``obs``
 -------------------------------------------
-``pseudotime_key`` must be a numeric column on ``ldata.gene.obs``
+``pseudotime_key`` must be a numeric column on ``ldata.mod['gene'].obs``
 (scanpy DPT, scVelo latent_time, etc.). Optional ``lineage_key`` is a
 categorical column carrying a hard lineage assignment (one cell, one
 lineage). Slingshot users with the per-lineage pseudotime matrix on
@@ -60,12 +60,10 @@ import scipy.sparse as sp
 from scipy.signal import savgol_filter
 from scipy.stats import chi2
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import ValidationError
 from sclr._resolvers import resolve_gene_groups, write_uns_payload
 from sclr._stats._beta_binomial import bb_lrt_pooled_vs_split
 from sclr._stats._fdr import bh_fdr
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 __all__ = ["traj_switch"]
 
@@ -83,7 +81,7 @@ def traj_switch(
     pseudotime_key: str,
     *,
     lineage_key: Optional[str] = None,
-    modality: str = TRANSCRIPT,
+    modality: str = "transcript",
     layer: Optional[str] = None,
     early_quantile: float = 0.3,
     late_quantile: float = 0.3,
@@ -103,14 +101,14 @@ def traj_switch(
     ----------
     ldata
         Container with a transcript modality and the trajectory metadata
-        on ``ldata.gene.obs``.
+        on ``ldata.mod['gene'].obs``.
     pseudotime_key
-        Name of a **numeric** column on ``ldata.gene.obs`` carrying the
+        Name of a **numeric** column on ``ldata.mod['gene'].obs`` carrying the
         pseudotime. Categorical / string columns are rejected (use
         :func:`sclr.tl.switch` for those).
     lineage_key
         Optional name of a **categorical / string** column on
-        ``ldata.gene.obs`` carrying a hard lineage assignment. When
+        ``ldata.mod['gene'].obs`` carrying a hard lineage assignment. When
         given, the test runs independently per lineage and the result
         index gets a ``lineage`` level. When ``None``, all cells are
         treated as one synthetic lineage labelled ``"all"`` (the index
@@ -118,11 +116,11 @@ def traj_switch(
         Numeric ``lineage_key`` is rejected.
     modality
         Source of the per-cell isoform counts. v0.2 only supports
-        ``"transcript"`` (raises ``ValidationError`` otherwise — the
+        ``"transcript"`` (raises ``ValueError`` otherwise — the
         ``"event"`` modality has different incumbent/challenger
         semantics and is planned for a follow-up).
     layer
-        Layer on ``ldata.tx`` to read counts from. ``None`` (default)
+        Layer on ``ldata.mod['transcript']`` to read counts from. ``None`` (default)
         reads ``.X``.
     early_quantile, late_quantile
         The fraction of cells (per lineage) used as the "early" and
@@ -165,7 +163,7 @@ def traj_switch(
         **per lineage stratum** (so each lineage gets honest local FDR
         rather than mixing strata).
     key_added
-        Key written into ``ldata.gene.uns[key_added]``.
+        Key written into ``ldata.mod['gene'].uns[key_added]``.
     copy
         Standard scLR semantics.
 
@@ -173,7 +171,7 @@ def traj_switch(
     -------
     ``ldata`` (or a copy when ``copy=True``); ``None`` otherwise. The
     canonical result lives at
-    ``ldata.gene.uns[key_added]['tables']['results']`` as a DataFrame
+    ``ldata.mod['gene'].uns[key_added]['tables']['results']`` as a DataFrame
     with a 2-level MultiIndex ``(gene_id, lineage)`` and the following
     columns (every row carries every column; method-irrelevant fields
     are NaN, never absent):
@@ -234,7 +232,7 @@ def traj_switch(
 
     Raises
     ------
-    ValidationError
+    ValueError
         ``pseudotime_key`` not on ``gene.obs`` or non-numeric;
         ``lineage_key`` not on ``gene.obs`` or numeric;
         ``modality`` not ``"transcript"``;
@@ -279,8 +277,8 @@ def traj_switch(
         fdr_threshold=fdr_threshold,
     )
 
-    tx_ad = ldata.tx
-    pt = ldata.gene.obs[pseudotime_key].to_numpy(dtype=np.float64)
+    tx_ad = ldata.mod['transcript']
+    pt = ldata.mod['gene'].obs[pseudotime_key].to_numpy(dtype=np.float64)
     pt_finite_mask = np.isfinite(pt)
 
     counts_dense = _materialise_counts(tx_ad, layer)
@@ -345,7 +343,7 @@ def traj_switch(
     )
 
     write_uns_payload(
-        ldata.gene,
+        ldata.mod['gene'],
         key_added,
         params={
             "pseudotime_key": pseudotime_key,
@@ -392,67 +390,69 @@ def _validate_inputs(
     smoothing_polyorder: int,
     fdr_threshold: float,
 ) -> None:
-    """Fail-fast validation. Every check raises ValidationError; nothing silent."""
-    if modality != TRANSCRIPT:
-        raise ValidationError(
+    """Fail-fast validation. Every check raises ValueError; nothing silent."""
+    if modality != "transcript":
+        raise ValueError(
             f"tl.traj_switch: modality={modality!r}. v0.2 only supports "
             "modality='transcript'. The 'event' modality has different "
             "incumbent/challenger semantics (inclusion vs exclusion are the "
             "only two states, no top-K selection) and is planned for a "
             "follow-up release."
         )
-    ldata.require(TRANSCRIPT, _caller="tl.traj_switch")
-    tx_ad = ldata.tx
+    if "transcript" not in ldata.mod:
+
+        raise ValueError("tl.traj_switch" + f" requires modality {'transcript'!r}.")
+    tx_ad = ldata.mod['transcript']
     if "gene_id" not in tx_ad.var.columns:
-        raise ValidationError(
+        raise ValueError(
             "tl.traj_switch: transcript modality lacks var['gene_id']. "
             "Attach a catalog (or set the column manually) so transcripts "
             "can be grouped per gene."
         )
-    if pseudotime_key not in ldata.gene.obs.columns:
-        raise ValidationError(
+    if pseudotime_key not in ldata.mod['gene'].obs.columns:
+        raise ValueError(
             f"tl.traj_switch: pseudotime_key={pseudotime_key!r} not in "
             f"gene.obs.columns. Available (first 8): "
-            f"{list(ldata.gene.obs.columns)[:8]}..."
+            f"{list(ldata.mod['gene'].obs.columns)[:8]}..."
         )
-    pt_col = ldata.gene.obs[pseudotime_key]
+    pt_col = ldata.mod['gene'].obs[pseudotime_key]
     if not pd.api.types.is_numeric_dtype(pt_col):
-        raise ValidationError(
+        raise ValueError(
             f"tl.traj_switch: pseudotime_key={pseudotime_key!r} is dtype "
             f"{pt_col.dtype!r}; traj_switch requires a NUMERIC pseudotime "
             "column. For categorical sub-group switches use tl.switch."
         )
     if lineage_key is not None:
-        if lineage_key not in ldata.gene.obs.columns:
-            raise ValidationError(
+        if lineage_key not in ldata.mod['gene'].obs.columns:
+            raise ValueError(
                 f"tl.traj_switch: lineage_key={lineage_key!r} not in "
                 "gene.obs.columns. Available (first 8): "
-                f"{list(ldata.gene.obs.columns)[:8]}..."
+                f"{list(ldata.mod['gene'].obs.columns)[:8]}..."
             )
-        lin_col = ldata.gene.obs[lineage_key]
+        lin_col = ldata.mod['gene'].obs[lineage_key]
         if pd.api.types.is_numeric_dtype(lin_col):
-            raise ValidationError(
+            raise ValueError(
                 f"tl.traj_switch: lineage_key={lineage_key!r} is numeric "
                 f"(dtype {lin_col.dtype!r}). The lineage assignment must be "
                 "categorical / string. Cast it first with "
-                f"ldata.gene.obs['{lineage_key}'] = "
-                f"ldata.gene.obs['{lineage_key}'].astype('category')."
+                f"ldata.mod['gene'].obs['{lineage_key}'] = "
+                f"ldata.mod['gene'].obs['{lineage_key}'].astype('category')."
             )
     if layer is not None and layer not in tx_ad.layers:
-        raise ValidationError(
+        raise ValueError(
             f"tl.traj_switch: layer={layer!r} not on transcript modality. "
             f"Available: {sorted(tx_ad.layers)}."
         )
     if not (0.0 < early_quantile <= 1.0):
-        raise ValidationError(
+        raise ValueError(
             f"tl.traj_switch: early_quantile={early_quantile!r} must be in (0, 1]."
         )
     if not (0.0 < late_quantile <= 1.0):
-        raise ValidationError(
+        raise ValueError(
             f"tl.traj_switch: late_quantile={late_quantile!r} must be in (0, 1]."
         )
     if early_quantile + late_quantile > 1.0:
-        raise ValidationError(
+        raise ValueError(
             f"tl.traj_switch: early_quantile + late_quantile = "
             f"{early_quantile + late_quantile:.3f} > 1.0 — the early and "
             "late subsets would overlap. Lower one of them so their sum is "
@@ -465,7 +465,7 @@ def _validate_inputs(
     smaller_q = min(early_quantile, late_quantile)
     required_min = int(np.ceil(5.0 / smaller_q))
     if min_cells_per_gene_per_lineage < required_min:
-        raise ValidationError(
+        raise ValueError(
             f"tl.traj_switch: min_cells_per_gene_per_lineage="
             f"{min_cells_per_gene_per_lineage} is too small for "
             f"early_quantile={early_quantile} / late_quantile="
@@ -475,40 +475,40 @@ def _validate_inputs(
             "floor or widen the quantile fractions."
         )
     if min_gene_total_per_cell < 1:
-        raise ValidationError(
+        raise ValueError(
             f"tl.traj_switch: min_gene_total_per_cell="
             f"{min_gene_total_per_cell} < 1; a cell with zero gene reads "
             "has undefined isoform proportions."
         )
     if n_pseudotime_bins < 3:
-        raise ValidationError(
+        raise ValueError(
             f"tl.traj_switch: n_pseudotime_bins={n_pseudotime_bins} < 3; "
             "switch-point localisation needs at least three bins."
         )
     if smoothing not in ("savgol", "none"):
-        raise ValidationError(
+        raise ValueError(
             f"tl.traj_switch: smoothing={smoothing!r}; expected "
             "'savgol' or 'none'."
         )
     if smoothing == "savgol":
         if smoothing_window % 2 == 0:
-            raise ValidationError(
+            raise ValueError(
                 f"tl.traj_switch: smoothing_window={smoothing_window} must be "
                 "odd (Savitzky-Golay requirement)."
             )
         if smoothing_window <= smoothing_polyorder:
-            raise ValidationError(
+            raise ValueError(
                 f"tl.traj_switch: smoothing_window={smoothing_window} must be "
                 f"> smoothing_polyorder={smoothing_polyorder} (Savitzky-Golay "
                 "requirement)."
             )
         if smoothing_polyorder < 0:
-            raise ValidationError(
+            raise ValueError(
                 f"tl.traj_switch: smoothing_polyorder={smoothing_polyorder} "
                 "must be ≥ 0."
             )
     if not (0.0 < fdr_threshold <= 1.0):
-        raise ValidationError(
+        raise ValueError(
             f"tl.traj_switch: fdr_threshold={fdr_threshold!r} must be in (0, 1]."
         )
 
@@ -550,7 +550,7 @@ def _resolve_lineages(
         because its cell count fell below
         ``min_cells_per_gene_per_lineage``. Surfaces in summary.
     """
-    n_cells = ldata.gene.n_obs
+    n_cells = ldata.mod['gene'].n_obs
     if lineage_key is None:
         mask = pt_finite_mask.copy()
         n_cells_in_lineage = int(mask.sum())
@@ -567,10 +567,10 @@ def _resolve_lineages(
             return [], {}, {"all": n_cells_in_lineage}
         return ["all"], {"all": mask}, {}
 
-    lin_col = ldata.gene.obs[lineage_key].astype("object")
+    lin_col = ldata.mod['gene'].obs[lineage_key].astype("object")
     # Use the categorical category order if available — keeps lineage
     # ordering stable across runs.
-    lin_dtype = ldata.gene.obs[lineage_key].dtype
+    lin_dtype = ldata.mod['gene'].obs[lineage_key].dtype
     if isinstance(lin_dtype, pd.CategoricalDtype):
         all_lineages_ordered = [str(c) for c in lin_dtype.categories]
     else:
@@ -587,7 +587,7 @@ def _resolve_lineages(
         all_lineages_ordered = seen
 
     if not all_lineages_ordered:
-        raise ValidationError(
+        raise ValueError(
             f"tl.traj_switch: lineage_key={lineage_key!r} has no non-NaN "
             "values; nothing to test."
         )

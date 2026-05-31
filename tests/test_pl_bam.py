@@ -89,7 +89,7 @@ def catalog_gene1():
 
 
 @pytest.fixture
-def ldata_gene1(catalog_gene1):
+def ldata_gene1(catalog_gene1, bam_two_clusters):
     obs = pd.DataFrame({"cluster": ["A", "A", "B"]}, index=CELLS)
     gene_ad = AnnData(
         X=sp.csr_matrix(np.ones((3, 1), dtype=np.float32)),
@@ -102,6 +102,10 @@ def ldata_gene1(catalog_gene1):
     )
     ld = LongData({"gene": gene_ad, "transcript": tx_ad})
     ld.catalog = catalog_gene1
+    # The synthetic BAM in bam_two_clusters uses raw barcodes
+    # cell_0001, cell_0002, cell_0003 (no -1 suffix).
+    ld.obs["raw_barcode"] = ["cell_0001", "cell_0002", "cell_0003"]
+    ld.add_bam(str(bam_two_clusters), sample_name="sample1")
     return ld
 
 
@@ -178,7 +182,7 @@ def bam_two_clusters(tmp_path):
 class TestCoverage:
     def test_groupby_partition(self, ldata_gene1, bam_two_clusters):
         fig = pl.coverage(
-            ldata_gene1, "GENE1", str(bam_two_clusters),
+            ldata_gene1, "GENE1",
             groupby="cluster", show=False,
         )
         assert fig is not None
@@ -190,27 +194,19 @@ class TestCoverage:
                        for c in ax.collections + ax.patches)
         plt.close(fig)
 
-    def test_dict_input(self, ldata_gene1, bam_two_clusters):
-        # The same BAM but referenced twice under different labels.
+    def test_per_sample_default(self, ldata_gene1, bam_two_clusters):
+        # Default (groupby=None) → one panel per sample in ldata.bams.
         fig = pl.coverage(
             ldata_gene1, "GENE1",
-            {"A": str(bam_two_clusters), "B": str(bam_two_clusters)},
             show=False,
         )
-        assert len(fig.axes) == 2
+        # Only one sample registered.
+        assert len(fig.axes) == 1
         plt.close(fig)
-
-    def test_rejects_both_dict_and_groupby(self, ldata_gene1, bam_two_clusters):
-        from sclr._exceptions import ValidationError
-        with pytest.raises(ValidationError, match="ambiguous"):
-            pl.coverage(
-                ldata_gene1, "GENE1",
-                {"A": str(bam_two_clusters)}, groupby="cluster", show=False,
-            )
 
     def test_normalize_cpm_normalizes_per_panel(self, ldata_gene1, bam_two_clusters):
         fig = pl.coverage(
-            ldata_gene1, "GENE1", str(bam_two_clusters),
+            ldata_gene1, "GENE1",
             groupby="cluster", normalize="cpm", show=False,
         )
         # CPM means each panel sums to ~1e6.
@@ -227,7 +223,7 @@ class TestCoverage:
 class TestReadStack:
     def test_clusters_by_intron_chain(self, ldata_gene1, bam_two_clusters):
         fig = pl.read_stack(
-            ldata_gene1, "GENE1", str(bam_two_clusters),
+            ldata_gene1, "GENE1",
             cluster_by="intron_chain", show=False,
         )
         assert fig is not None
@@ -235,7 +231,7 @@ class TestReadStack:
 
     def test_cluster_by_tss(self, ldata_gene1, bam_two_clusters):
         fig = pl.read_stack(
-            ldata_gene1, "GENE1", str(bam_two_clusters),
+            ldata_gene1, "GENE1",
             cluster_by="tss", show=False,
         )
         assert fig is not None
@@ -243,7 +239,7 @@ class TestReadStack:
 
     def test_groupby_makes_n_panels(self, ldata_gene1, bam_two_clusters):
         fig = pl.read_stack(
-            ldata_gene1, "GENE1", str(bam_two_clusters),
+            ldata_gene1, "GENE1",
             groupby="cluster", show=False,
         )
         assert len(fig.axes) == 2  # two clusters
@@ -252,7 +248,7 @@ class TestReadStack:
     def test_max_reads_per_cluster(self, ldata_gene1, bam_two_clusters):
         # Cap aggressively; should still draw without error.
         fig = pl.read_stack(
-            ldata_gene1, "GENE1", str(bam_two_clusters),
+            ldata_gene1, "GENE1",
             cluster_by="intron_chain", max_reads_per_cluster=2, show=False,
         )
         assert fig is not None
@@ -267,7 +263,7 @@ class TestReadStack:
 class TestCoverageProfile:
     def test_round_trip(self, ldata_gene1, bam_two_clusters):
         df = pp.coverage_profile(
-            ldata_gene1, str(bam_two_clusters),
+            ldata_gene1,
             n_bins=10, min_counts=1,
         )
         # Both Tx_A and Tx_B should appear with non-zero counts.
@@ -281,7 +277,7 @@ class TestCoverageProfile:
 
     def test_plot_single_curve(self, ldata_gene1, bam_two_clusters):
         pp.coverage_profile(
-            ldata_gene1, str(bam_two_clusters),
+            ldata_gene1,
             n_bins=10, min_counts=1,
         )
         ax = pl.gene_body_coverage(ldata_gene1, show=False)
@@ -293,7 +289,7 @@ class TestCoverageProfile:
 
     def test_plot_detailed_curves(self, ldata_gene1, bam_two_clusters):
         pp.coverage_profile(
-            ldata_gene1, str(bam_two_clusters),
+            ldata_gene1,
             n_bins=10, min_counts=1,
         )
         ax = pl.gene_body_coverage(ldata_gene1, detailed=True, show=False)
@@ -353,8 +349,7 @@ class TestProteinDomains:
         )
         ld = LongData({"gene": gene_ad, "transcript": tx_ad})
         ld.catalog = catalog_gene1  # cds is None by default
-        from sclr._exceptions import ValidationError
-        with pytest.raises(ValidationError, match="CDS"):
+        with pytest.raises(ValueError, match="CDS"):
             pl.protein_domains(
                 ld, ["Tx_A"],
                 pd.DataFrame([{"tx_id": "Tx_A", "name": "X",

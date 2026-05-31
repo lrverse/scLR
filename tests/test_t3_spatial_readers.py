@@ -20,7 +20,6 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr import LongData
-from sclr._exceptions import ValidationError
 from sclr.core.spatial_io import (
     read_slide_seq_lr,
     read_slide_tags,
@@ -86,7 +85,7 @@ class TestSlideSeqLr:
         pd.DataFrame({
             "barcode": cells[:2], "x": [10.0, 20.0], "y": [1.0, 2.0],
         }).to_csv(coords_path, index=False)
-        with pytest.raises(ValidationError, match="have no coords"):
+        with pytest.raises(ValueError, match="have no coords"):
             read_slide_seq_lr(
                 coords_path, "ignored",
                 lr_reader=_stub_lr_reader(cells),
@@ -142,7 +141,7 @@ class TestSlideSeqLr:
 
         def bad_reader(path, **kw):
             return "not a longdata"
-        with pytest.raises(ValidationError, match="lr_reader must return"):
+        with pytest.raises(ValueError, match="lr_reader must return"):
             read_slide_seq_lr(coords_path, "x", lr_reader=bad_reader)
 
 
@@ -163,7 +162,7 @@ class TestStereoLr:
             lr_reader=_stub_lr_reader(cells),
         )
         assert ld.n_obs == 3
-        assert "spatial" in ld.gene.obsm
+        assert "spatial" in ld.mod["gene"].obsm
 
 
 # ---------------------------------------------------------------------------
@@ -211,8 +210,8 @@ class TestSlideTags:
             lr_reader=_stub_lr_reader(cells),
         )
         assert isinstance(ld, LongData)
-        assert ld.has_gene_sr
-        assert "spatial" in ld.gene.obsm
+        assert ("gene_sr" in ld.mod)
+        assert "spatial" in ld.mod["gene"].obsm
 
     def test_lr_path_without_reader_raises(self, tmp_path):
         snrna = AnnData(
@@ -228,7 +227,7 @@ class TestSlideTags:
         # Backwards arg: lr_path supplied but lr_reader missing → still
         # works as SR-only path because we only check both when one is given.
         # Reverse: lr_reader without lr_path must raise.
-        with pytest.raises(ValidationError, match="lr_path"):
+        with pytest.raises(ValueError, match="lr_path"):
             read_slide_tags(snrna_path, coords_path,
                             lr_reader=_stub_lr_reader(["X"]))
 
@@ -325,7 +324,7 @@ class TestVisiumLr:
         )
         assert isinstance(ld, LongData)
         # mod["gene_sr"] attached from Visium.
-        assert ld.has_gene_sr
+        assert ("gene_sr" in ld.mod)
         # Spatial coords mirrored to every modality.
         for mod in ("gene", "transcript", "gene_sr"):
             assert "spatial" in ld.mod[mod].obsm
@@ -341,6 +340,6 @@ class TestVisiumLr:
 
         def bad_reader(path, **kw):
             return None
-        with pytest.raises(ValidationError, match="lr_reader must return"):
+        with pytest.raises(ValueError, match="lr_reader must return"):
             read_visium_lr(outs, "ignored", lr_reader=bad_reader,
                            library_id="testlib")

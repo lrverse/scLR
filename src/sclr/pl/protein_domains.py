@@ -22,8 +22,7 @@ import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.patches import Rectangle
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import _finalize_ax, require_catalog
 
@@ -81,23 +80,23 @@ def protein_domains(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Missing column on ``domains``; transcript without CDS rows;
         empty ``transcripts`` list.
     """
     require_catalog(ldata, "pl.protein_domains")
     cat = ldata.catalog
     if not transcripts:
-        raise ValidationError("pl.protein_domains: `transcripts` is empty.")
+        raise ValueError("pl.protein_domains: `transcripts` is empty.")
     if cat.cds is None or cat.cds.empty:
-        raise ValidationError(
+        raise ValueError(
             "pl.protein_domains: catalog has no CDS table — cannot "
             "determine AA spans. Pass a GTF with CDS features to "
             "TranscriptCatalog.from_gtf."
         )
     for col in (tx_id_col, domain_col, start_aa_col, end_aa_col):
         if col not in domains.columns:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.protein_domains: domains is missing column {col!r}; "
                 f"saw {list(domains.columns)!r}."
             )
@@ -122,7 +121,7 @@ def protein_domains(
     for y, tx_id in enumerate(transcripts):
         aa_len = aa_lengths.get(tx_id)
         if aa_len is None:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.protein_domains: transcript {tx_id!r} has no CDS "
                 f"rows in catalog.cds."
             )

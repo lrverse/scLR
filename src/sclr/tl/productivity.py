@@ -61,7 +61,6 @@ from typing import Iterable, Literal
 import numpy as np
 import pandas as pd
 
-from sclr._exceptions import ValidationError
 
 
 Productivity = Literal["PRO", "PTC", "NST", "NGO"]
@@ -80,7 +79,7 @@ def predict_productivity(
     Parameters
     ----------
     catalog
-        :class:`~sclr.core.catalog.TranscriptCatalog`. Must have
+        :class:`~lrdata.TranscriptCatalog`. Must have
         non-empty ``exons``; ``cds`` is required for any tx to be
         labeled PRO/PTC (no CDS → NGO).
     ptc_window_nt
@@ -106,13 +105,13 @@ def predict_productivity(
 
     Raises
     ------
-    ValidationError
+    ValueError
         ``ptc_window_nt`` < 0, or ``fasta`` is supplied but pysam
         is missing. Cell-level edge cases (a tx with no exons) raise
         with the offending ``tx_id``.
     """
     if ptc_window_nt < 0:
-        raise ValidationError(
+        raise ValueError(
             f"predict_productivity: ptc_window_nt must be ≥ 0 "
             f"(got {ptc_window_nt!r})."
         )
@@ -122,7 +121,7 @@ def predict_productivity(
     cds_df = catalog.cds
 
     if exons_df.empty:
-        raise ValidationError(
+        raise ValueError(
             "predict_productivity: catalog.exons is empty; cannot compute "
             "stop-codon position relative to junctions."
         )
@@ -144,7 +143,7 @@ def predict_productivity(
             tx_row = tx_df.loc[tx_id]
             ex_rows = exons_by_tx.get(tx_id)
             if ex_rows is None or len(ex_rows) == 0:
-                raise ValidationError(
+                raise ValueError(
                     f"predict_productivity: transcript {tx_id!r} has no "
                     f"exon rows in catalog.exons."
                 )
@@ -308,7 +307,7 @@ def _orf_end_mrna_position(
     elif strand == "-":
         last_coding_genomic = int(cds["start"].min())
     else:
-        raise ValidationError(
+        raise ValueError(
             f"_orf_end_mrna_position: strand={strand!r}; expected '+' or '-'."
         )
     last_coding_mrna = _genomic_to_mrna(
@@ -329,7 +328,7 @@ def _mrna_exon_sizes(*, strand: str, exons: pd.DataFrame) -> list[int]:
         return sizes.tolist()
     if strand == "-":
         return sizes[::-1].tolist()
-    raise ValidationError(
+    raise ValueError(
         f"_mrna_exon_sizes: strand={strand!r}; expected '+' or '-'."
     )
 
@@ -346,7 +345,7 @@ def _cds_start_mrna_position(
     elif strand == "-":
         start_genomic = int(cds["end"].max())
     else:
-        raise ValidationError(
+        raise ValueError(
             f"_cds_start_mrna_position: strand={strand!r}; expected '+' or '-'."
         )
     return _genomic_to_mrna(strand=strand, exons=exons, genomic_pos=start_genomic)
@@ -386,7 +385,7 @@ def _genomic_to_mrna(
             cum += (e - s + 1)
         return None
     else:
-        raise ValidationError(
+        raise ValueError(
             f"_genomic_to_mrna: strand={strand!r}; expected '+' or '-'."
         )
 
@@ -419,7 +418,7 @@ def _splice_mrna_sequence(
     elif strand == "-":
         order = np.arange(len(starts))[::-1]
     else:
-        raise ValidationError(
+        raise ValueError(
             f"_splice_mrna_sequence: strand={strand!r}; expected '+' or '-'."
         )
     parts: list[str] = []

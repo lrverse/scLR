@@ -28,9 +28,7 @@ import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from sclr._constants import GENE, TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._utils import _finalize_ax, _finalize_fig
 
 
@@ -113,7 +111,7 @@ def velocity_stream(
     ------
     ImportError
         scVelo not installed.
-    ValidationError
+    ValueError
         ``level`` unknown; modality missing; ``basis`` not on the
         modality's ``obsm``; velocity graph not present (i.e.
         :func:`tl.gene_velocity` / :func:`tl.isoform_velocity` not yet
@@ -132,7 +130,7 @@ def velocity_stream(
         "arrow": scv.pl.velocity_embedding,
     }
     if kind not in dispatch:
-        raise ValidationError(
+        raise ValueError(
             f"pl.velocity_stream: kind={kind!r}; expected one of "
             f"{list(dispatch)!r}."
         )
@@ -242,7 +240,7 @@ def velocity_phase(
     ------
     ImportError
         scVelo not installed.
-    ValidationError
+    ValueError
         ``level`` unknown; ``feature_id`` not in modality var_names;
         velocity fits absent.
     """
@@ -255,12 +253,12 @@ def velocity_phase(
     else:
         feature_list = list(feature_id)
     if not feature_list:
-        raise ValidationError(
+        raise ValueError(
             "pl.velocity_phase: feature_id list is empty."
         )
     missing = [f for f in feature_list if f not in ad.var_names]
     if missing:
-        raise ValidationError(
+        raise ValueError(
             f"pl.velocity_phase: feature(s) not in mod[{level!r}].var_names: "
             f"{missing!r}."
         )
@@ -308,20 +306,20 @@ def _import_scvelo():
 def _resolve_modality(
     ldata: LongData, *, level: VelocityLevel, caller: str,
 ):
-    """Return ``ldata.gene`` or ``ldata.tx`` based on ``level``."""
-    if level == GENE:
-        if GENE not in ldata.mod:
-            raise ValidationError(
-                f"{caller}: mod[{GENE!r}] not present on ldata."
+    """Return ``ldata.mod["gene"]`` or ``ldata.mod["transcript"]`` based on ``level``."""
+    if level == "gene":
+        if "gene" not in ldata.mod:
+            raise ValueError(
+                f"{caller}: mod[{'gene'!r}] not present on ldata."
             )
-        return ldata.gene
-    if level == TRANSCRIPT:
-        if TRANSCRIPT not in ldata.mod:
-            raise ValidationError(
-                f"{caller}: mod[{TRANSCRIPT!r}] not present on ldata."
+        return ldata.mod["gene"]
+    if level == "transcript":
+        if "transcript" not in ldata.mod:
+            raise ValueError(
+                f"{caller}: mod[{'transcript'!r}] not present on ldata."
             )
-        return ldata.tx
-    raise ValidationError(
+        return ldata.mod["transcript"]
+    raise ValueError(
         f"{caller}: level={level!r}; expected 'gene' or 'transcript'."
     )
 
@@ -329,13 +327,13 @@ def _resolve_modality(
 def _check_velocity_ready(ad, *, basis: Optional[str], caller: str) -> None:
     """Validate that scVelo has already run on this modality."""
     if "velocity" not in ad.layers:
-        raise ValidationError(
+        raise ValueError(
             f"{caller}: layers['velocity'] missing on the modality. Run "
             "sclr.tl.gene_velocity(ldata) or sclr.tl.isoform_velocity(ldata) "
             "first."
         )
     if basis is not None and basis not in ad.obsm:
-        raise ValidationError(
+        raise ValueError(
             f"{caller}: obsm[{basis!r}] not present on the modality. "
             "Compute a 2D embedding (sc.tl.umap / sc.tl.pca with n_pcs=2) "
             "before plotting."

@@ -249,10 +249,10 @@ class TestEndToEndRecovery:
             random_state=0,
             detect_modules=False,
         )
-        # Storage block: ldata.gene.uns['coordinated_splicing']['tables'].
+        # Storage block: ldata.mod["gene"].uns['coordinated_splicing']['tables'].
         # The pair-level table is ``scores`` (per scLR convention) with
         # the Clopper-Pearson upper bound at ``p_value_perm_upper``.
-        res = ld.gene.uns["coordinated_splicing"]["tables"]["scores"]
+        res = ld.mod["gene"].uns["coordinated_splicing"]["tables"]["scores"]
         # All three planted G_COORD pairs must be among the smallest p_upper.
         planted = {
             tuple(sorted([a, b])): True

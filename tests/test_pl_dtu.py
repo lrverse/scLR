@@ -20,7 +20,6 @@ from anndata import AnnData
 import sclr.pl as pl
 import sclr.tl as tl
 from sclr import LongData
-from sclr._exceptions import ValidationError
 
 
 # ---------------------------------------------------------------------------
@@ -87,9 +86,9 @@ def ldata_with_dtu_results():
 @pytest.fixture
 def ldata_single_pair(ldata_with_dtu_results):
     """Trim the DTU table down to ONE pair so auto-detection works."""
-    df = ldata_with_dtu_results.gene.uns["dtu"]["results"]
+    df = ldata_with_dtu_results.mod["gene"].uns["dtu"]["results"]
     one_pair = df.xs(("A", "B"), level=("group_a", "group_b"), drop_level=False)
-    ldata_with_dtu_results.gene.uns["dtu"]["results"] = one_pair
+    ldata_with_dtu_results.mod["gene"].uns["dtu"]["results"] = one_pair
     return ldata_with_dtu_results
 
 
@@ -137,15 +136,15 @@ class TestSmoke:
 
 class TestPairSelection:
     def test_ambiguous_pair_raises(self, ldata_with_dtu_results):
-        with pytest.raises(ValidationError, match="multiple group pairs"):
+        with pytest.raises(ValueError, match="multiple group pairs"):
             pl.dtu_volcano(ldata_with_dtu_results, show=False)
 
     def test_partial_pair_raises(self, ldata_with_dtu_results):
-        with pytest.raises(ValidationError, match="BOTH group_a and group_b"):
+        with pytest.raises(ValueError, match="BOTH group_a and group_b"):
             pl.dtu_volcano(ldata_with_dtu_results, group_a="A", show=False)
 
     def test_unknown_pair_raises(self, ldata_with_dtu_results):
-        with pytest.raises(ValidationError, match="not in results"):
+        with pytest.raises(ValueError, match="not in results"):
             pl.dtu_volcano(
                 ldata_with_dtu_results, group_a="X", group_b="Y", show=False,
             )
@@ -158,27 +157,27 @@ class TestPairSelection:
 
 class TestResultFetch:
     def test_missing_key_raises(self, ldata_with_dtu_results):
-        with pytest.raises(ValidationError, match="no key"):
+        with pytest.raises(ValueError, match="no key"):
             pl.dtu_volcano(
                 ldata_with_dtu_results, key="not_a_key",
                 group_a="A", group_b="B", show=False,
             )
 
     def test_empty_results_raises(self, ldata_with_dtu_results):
-        ldata_with_dtu_results.gene.uns["dtu"]["results"] = (
-            ldata_with_dtu_results.gene.uns["dtu"]["results"].iloc[0:0]
+        ldata_with_dtu_results.mod["gene"].uns["dtu"]["results"] = (
+            ldata_with_dtu_results.mod["gene"].uns["dtu"]["results"].iloc[0:0]
         )
-        with pytest.raises(ValidationError, match="empty"):
+        with pytest.raises(ValueError, match="empty"):
             pl.dtu_volcano(
                 ldata_with_dtu_results, group_a="A", group_b="B", show=False,
             )
 
     def test_missing_columns_raise(self, ldata_with_dtu_results):
-        ldata_with_dtu_results.gene.uns["dtu"]["results"] = (
-            ldata_with_dtu_results.gene.uns["dtu"]["results"]
+        ldata_with_dtu_results.mod["gene"].uns["dtu"]["results"] = (
+            ldata_with_dtu_results.mod["gene"].uns["dtu"]["results"]
             .drop(columns=["p_adj"])
         )
-        with pytest.raises(ValidationError, match="columns missing"):
+        with pytest.raises(ValueError, match="columns missing"):
             pl.dtu_volcano(
                 ldata_with_dtu_results, group_a="A", group_b="B",
                 pvalue_col="p_adj", show=False,
@@ -206,7 +205,7 @@ class TestCategorization:
         plt.close(ax.figure)
 
     def test_invalid_category_order_raises(self, ldata_with_dtu_results):
-        with pytest.raises(ValidationError, match="permutation"):
+        with pytest.raises(ValueError, match="permutation"):
             pl.dtu_volcano(
                 ldata_with_dtu_results, group_a="A", group_b="B",
                 category_order=("up", "down"),  # incomplete
@@ -285,14 +284,14 @@ class TestLabelTop:
         plt.close(ax.figure)
 
     def test_label_by_invalid_raises(self, ldata_with_dtu_results):
-        with pytest.raises(ValidationError, match="label_by"):
+        with pytest.raises(ValueError, match="label_by"):
             pl.dtu_volcano(
                 ldata_with_dtu_results, group_a="A", group_b="B",
                 label_top=5, label_by="bogus", show=False,
             )
 
     def test_label_col_missing_raises(self, ldata_with_dtu_results):
-        with pytest.raises(ValidationError, match="label_col"):
+        with pytest.raises(ValueError, match="label_col"):
             pl.dtu_volcano(
                 ldata_with_dtu_results, group_a="A", group_b="B",
                 label_top=2, label_col="does_not_exist",

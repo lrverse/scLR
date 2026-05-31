@@ -294,7 +294,7 @@ class TestKnnImputePsiEndToEndParity:
         fresh full-pipeline oracle. Both consume the same seed so
         prefill noise is identical."""
         ld = _build_psi_longdata(seed=seed)
-        psi_in = np.asarray(ld.event.X, dtype=np.float64)
+        psi_in = np.asarray(ld.mod["event"].X, dtype=np.float64)
         # Production
         pp.knn_impute_psi(
             ld, on="event", layer=None,
@@ -302,7 +302,7 @@ class TestKnnImputePsiEndToEndParity:
             n_neighbors=5, n_iter=3, noise_std=0.01,
             random_state=seed,
         )
-        prod = np.asarray(ld.event.layers["psi_imputed"], dtype=np.float64)
+        prod = np.asarray(ld.mod["event"].layers["psi_imputed"], dtype=np.float64)
         # Oracle
         oracle = _scasl_full_oracle(
             psi_in, k=5, n_iter=3, rng=np.random.default_rng(seed),
@@ -318,8 +318,8 @@ class TestKnnImputePsiEndToEndParity:
         # Implementation detail: zero-init produces different values
         # than row_mean — we just confirm the call works and the
         # imputed layer fills every originally-NaN cell.
-        ind = np.asarray(ld.event.layers["psi_observed_mask"])
-        imp = np.asarray(ld.event.layers["psi_imputed"])
+        ind = np.asarray(ld.mod["event"].layers["psi_observed_mask"])
+        imp = np.asarray(ld.mod["event"].layers["psi_imputed"])
         assert not np.isnan(imp[ind.astype(bool)]).any()
 
     def test_indicator_layer_optional(self):
@@ -328,8 +328,8 @@ class TestKnnImputePsiEndToEndParity:
             ld, on="event", indicator_layer_added=None,
             n_neighbors=5, n_iter=2, random_state=0,
         )
-        assert "psi_imputed" in ld.event.layers
-        assert "psi_observed_mask" not in ld.event.layers
+        assert "psi_imputed" in ld.mod["event"].layers
+        assert "psi_observed_mask" not in ld.mod["event"].layers
 
 
 # ---------------------------------------------------------------------------
@@ -379,7 +379,7 @@ class TestClusterBySplicingSCASLParity:
         # With indicator features, PCA input is (cells × 2·n_events).
         # Without it, PCA input is (cells × n_events). The PCA matrix
         # dimensions should reflect the wider input.
-        pca = ld.event.obsm["X_splicing_pca"]
+        pca = ld.mod["event"].obsm["X_splicing_pca"]
         # PCA dim is min(n_pca_dim_default, n_features-1, n_samples-1)
         # With indicator features: n_features = 2*10 = 20 → dim = min(20, 19, 39) = 19
         # Without: n_features = 10 → dim = min(20, 9, 39) = 9
@@ -398,6 +398,6 @@ class TestClusterBySplicingSCASLParity:
             n_pca=20, kmeans_random_state=0,
             use_indicator_features=False,
         )
-        pca = ld.event.obsm["X_splicing_pca"]
+        pca = ld.mod["event"].obsm["X_splicing_pca"]
         # Without indicator, n_features = n_events = 10 → PCA dim = 9.
         assert pca.shape[1] == 9

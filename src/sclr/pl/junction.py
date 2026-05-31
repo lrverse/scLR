@@ -21,10 +21,8 @@ import matplotlib.patheffects as pe
 from matplotlib.patches import PathPatch
 from matplotlib.path import Path as MplPath
 
-from sclr._constants import JUNCTION
-from sclr._exceptions import ValidationError
-from sclr.core.coords import GenomicMapper
-from sclr.core.longdata import LongData
+from lrdata._core.coords import GenomicMapper
+from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -173,7 +171,7 @@ def sashimi(
     gene
         Gene ID to plot (must be in ``catalog.genes.index``).
     groupby
-        Column in ``ldata.gene.obs`` providing the per-group split.
+        Column in ``ldata.mod["gene"].obs`` providing the per-group split.
     min_junction_reads
         Junctions whose maximum across groups is below this are dropped
         from the figure. Default 5.
@@ -212,32 +210,34 @@ def sashimi(
 
     Raises
     ------
-    ModalityMissingError
+    ValueError
         Junction modality not present.
-    CatalogError
+    ValueError
         Catalog not attached.
-    ValidationError
+    ValueError
         No junctions for ``gene`` after the read-count filter.
     """
-    ldata.require(JUNCTION, _caller="pl.sashimi")
+    if "junction" not in ldata.mod:
+
+        raise ValueError("pl.sashimi" + f" requires modality {'junction'!r}.")
     require_catalog(ldata, "sashimi")
     cat = ldata.catalog
     if gene not in cat.genes.index:
-        raise ValidationError(f"pl.sashimi: gene={gene!r} not in catalog.genes.")
+        raise ValueError(f"pl.sashimi: gene={gene!r} not in catalog.genes.")
     if max_count_labels < 0:
-        raise ValidationError(
+        raise ValueError(
             f"pl.sashimi: max_count_labels must be >= 0, got {max_count_labels}."
         )
     if not 0 <= count_label_min_fraction <= 1:
-        raise ValidationError(
+        raise ValueError(
             "pl.sashimi: count_label_min_fraction must be between 0 and 1."
         )
     if count_label_min_gap_fraction < 0:
-        raise ValidationError(
+        raise ValueError(
             "pl.sashimi: count_label_min_gap_fraction must be >= 0."
         )
     if annotate_counts not in {True, False, "auto"}:
-        raise ValidationError(
+        raise ValueError(
             "pl.sashimi: annotate_counts must be True, False, or 'auto'."
         )
     if track_kwargs is None:
@@ -247,21 +247,21 @@ def sashimi(
     reserved_track_kwargs = {"mapper", "ax", "show", "save"}
     overlap = sorted(reserved_track_kwargs.intersection(track_kwargs))
     if overlap:
-        raise ValidationError(
+        raise ValueError(
             "pl.sashimi: track_kwargs must not include "
             f"{overlap}; these are managed by pl.sashimi."
         )
     if mapper is None:
-        mapper = cat.coords.from_gene(
+        mapper = GenomicMapper.from_gene(cat, 
             gene,
             intron_scale=intron_scale,
             collapse_introns=collapse_introns,
         )
 
     jc_df = _junctions_for_gene(ldata, gene)
-    eligible = [j for j in jc_df.index if j in ldata.jc.var_names]
+    eligible = [j for j in jc_df.index if j in ldata.mod["junction"].var_names]
     if not eligible:
-        raise ValidationError(
+        raise ValueError(
             f"pl.sashimi: no junctions of gene {gene!r} present in the "
             f"junction modality (after filtering)."
         )
@@ -270,12 +270,12 @@ def sashimi(
     group_labels = ordered_categories(groups)
     n_groups = len(group_labels)
     if n_groups == 0:
-        raise ValidationError(
+        raise ValueError(
             f"pl.sashimi: groupby={groupby!r} has no groups to plot."
         )
 
-    jc_idx = [ldata.jc.var_names.get_loc(j) for j in eligible]
-    X = ldata.jc.X
+    jc_idx = [ldata.mod["junction"].var_names.get_loc(j) for j in eligible]
+    X = ldata.mod["junction"].X
     sub = X[:, jc_idx]
     counts = {}
     for g in group_labels:
@@ -290,7 +290,7 @@ def sashimi(
     max_per_j = matrix.max(axis=0)
     keep = max_per_j >= min_junction_reads
     if not keep.any():
-        raise ValidationError(
+        raise ValueError(
             f"pl.sashimi: every junction of gene {gene!r} has max read "
             f"support < {min_junction_reads}; loosen `min_junction_reads`."
         )
@@ -309,7 +309,7 @@ def sashimi(
         m = matrix.max()
         norm = matrix / m if m > 0 else matrix * 0.0
     else:
-        raise ValidationError(
+        raise ValueError(
             f"pl.sashimi: normalize={normalize!r}; expected 'per_group' or 'global'."
         )
 
@@ -439,12 +439,14 @@ def junction_arc(
     novel_highlight
         Junctions with ``var['novel']`` true get a red outline overlay.
     """
-    ldata.require(JUNCTION, _caller="pl.junction_arc")
+    if "junction" not in ldata.mod:
+
+        raise ValueError("pl.junction_arc" + f" requires modality {'junction'!r}.")
     require_catalog(ldata, "junction_arc")
 
     m = _REGION_RE.match(region)
     if not m:
-        raise ValidationError(
+        raise ValueError(
             f"pl.junction_arc: region {region!r} not of form 'chrom:start-end'."
         )
     chrom = m["chrom"]
@@ -458,17 +460,17 @@ def junction_arc(
         & (j["end"] >= region_start)
     )
     region_juncs = j[mask]
-    eligible = [k for k in region_juncs.index if k in ldata.jc.var_names]
+    eligible = [k for k in region_juncs.index if k in ldata.mod["junction"].var_names]
     if not eligible:
-        raise ValidationError(
+        raise ValueError(
             f"pl.junction_arc: no junctions in region {region!r} present "
             f"in the junction modality."
         )
 
     groups = get_groupby_values(ldata, groupby)
     group_labels = ordered_categories(groups)
-    jc_idx = [ldata.jc.var_names.get_loc(k) for k in eligible]
-    sub = ldata.jc.X[:, jc_idx]
+    jc_idx = [ldata.mod["junction"].var_names.get_loc(k) for k in eligible]
+    sub = ldata.mod["junction"].X[:, jc_idx]
     counts = []
     for g in group_labels:
         mk = (groups == g).to_numpy()
@@ -480,7 +482,7 @@ def junction_arc(
     max_per_j = matrix.max(axis=0) if matrix.size else np.zeros(len(eligible))
     keep = max_per_j >= min_junction_reads
     if not keep.any():
-        raise ValidationError(
+        raise ValueError(
             f"pl.junction_arc: every junction in region has max read "
             f"support < {min_junction_reads}."
         )

@@ -16,7 +16,6 @@ from typing import Iterable, Iterator
 import numpy as np
 import pandas as pd
 
-from sclr._exceptions import ValidationError
 from sclr.bam._bc import build_bam_bc_to_cell
 from sclr.bam._chrom import build_chrom_map
 from sclr.bam._io import BamHandle
@@ -99,7 +98,7 @@ def pileup(
     """
     for col in (chrom_col, pos_col, strand_col):
         if col not in sites.columns:
-            raise ValidationError(
+            raise ValueError(
                 f"pileup: sites DataFrame missing required column {col!r}. "
                 f"Have: {list(sites.columns)!r}."
             )
@@ -128,7 +127,7 @@ def pileup(
             yield sp
             continue
         if strand not in ("+", "-"):
-            raise ValidationError(
+            raise ValueError(
                 f"pileup: site_idx={site_idx} has unparseable strand "
                 f"{strand!r}. Expected '+' or '-'. Fix the sites table; "
                 f"we do not infer strand."

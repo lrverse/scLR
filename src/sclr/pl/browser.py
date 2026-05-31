@@ -7,11 +7,13 @@ The available panels are (in default top→bottom order):
                            split — call :func:`sclr.pl.sashimi` directly
                            for the multi-panel per-group sashimi)
   ``"coverage"``        — per-cluster BAM coverage densities, overlaid
-                           on one axes (when ``groupby`` or a
-                           ``{label: bam_path}`` dict is provided)
+                           on one axes. Paths are resolved from
+                           ``ldata.bams`` via ``obs[sample_col]``;
+                           ``groupby`` controls how cells are partitioned
+                           into the overlaid curves.
   ``"apa_peaks"``       — polyA-site lollipops from ``mod['apa']``
-  ``"tss_peaks"``       — alt-TSS lollipops from ``mod['tss']``
-  ``"tes_peaks"``       — alt-TES lollipops from ``mod['tes']``
+  ``"tss_peaks"``       — alt-"tss" lollipops from ``mod['tss']``
+  ``"tes_peaks"``       — alt-"tes" lollipops from ``mod['tes']``
   ``"editing_dots"``    — dot track of A-to-I sites from ``mod['editing']``
   ``"m6a_dots"``        — dot track of m6A sites from ``mod['m6a']``
                            (the modality is not yet a part of v0.1; the
@@ -25,7 +27,7 @@ Validation contract (no silent skip)
 ------------------------------------
 Every requested panel must have its data dependency satisfied:
 
-* ``"coverage"`` requires ``bam_paths``;
+* ``"coverage"`` requires ``ldata.bams`` (set via ``ldata.add_bam(...)``);
 * ``"sashimi"`` requires ``mod['junction']``;
 * ``"apa_peaks"`` requires ``mod[apa_modality]``;
 * ``"tss_peaks"`` requires ``mod[tss_modality]``;
@@ -36,7 +38,7 @@ Every requested panel must have its data dependency satisfied:
 * ``"protein_domains"`` requires ``domains_df=`` argument.
 
 When a requested panel is missing its data, :func:`browser` raises
-:class:`~sclr._exceptions.ValidationError` with a precise hint — it
+:class:`~sclr._exceptions.ValueError` with a precise hint — it
 does **not** silently drop the panel.
 
 Side bar in the browser
@@ -46,14 +48,14 @@ is NOT enabled here in v0.1 because it would require a 2-column
 gridspec that interferes with the shared x-axis. To get the side bar,
 call :func:`pl.tracks` standalone alongside :func:`pl.browser`, OR
 pass ``tracks_kwargs={"side_bar": ..., "side_bar_groupby": ...}``
-which is accepted but currently raises a clear ``ValidationError``
+which is accepted but currently raises a clear ``ValueError``
 explaining the v0.1 limitation.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Iterable, Literal, Mapping, Optional, Sequence, Union
+from typing import Any, Literal, Mapping, Optional, Sequence, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -62,10 +64,8 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.gridspec import GridSpec
 
-from sclr._constants import EDITING, JUNCTION, TES, TSS
-from sclr._exceptions import CatalogError, ValidationError
-from sclr.core.coords import GenomicMapper
-from sclr.core.longdata import LongData
+from lrdata._core.coords import GenomicMapper
+from lrdata import LongData
 from sclr.pl._browser_helpers import (
     draw_arcs_panel,
     draw_bed_panel,
@@ -100,19 +100,17 @@ def browser(
     *,
     panels: Sequence[str] = _DEFAULT_PANELS,
     groupby: Optional[str] = None,
-    bam_paths: Optional[
-        "str | Path | Mapping[str, str | Path] | Iterable[str | Path]"
-    ] = None,
+    sample_col: str = "sample_name",
     transcripts: Optional[Sequence[str]] = None,
     intron_scale: float = 0.15,
     collapse_introns: bool = True,
     height_ratios: Optional[Mapping[str, float]] = None,
     figsize: Optional[tuple[float, float]] = None,
     apa_modality: str = "apa",
-    editing_modality: str = EDITING,
+    editing_modality: str = "editing",
     m6a_modality: str = "m6a",
-    tss_modality: str = TSS,
-    tes_modality: str = TES,
+    tss_modality: str = "tss",
+    tes_modality: str = "tes",
     rbp_bed: Optional[Union[str, Path]] = None,
     rbp_label: str = "RBP",
     domains_df: Optional[pd.DataFrame] = None,
@@ -122,7 +120,6 @@ def browser(
     coverage_normalize: Optional[Literal["cpm", "max"]] = "cpm",
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    bc_strip_regex: str = r"-\d+$",
     min_mapq: int = 0,
     show: bool = True,
     save: Union[str, Path, None] = None,
@@ -140,13 +137,13 @@ def browser(
         ``("sashimi", "coverage", "tracks")``. See module docstring for
         the full list and per-panel data requirements.
     groupby
-        ``ldata.gene.obs`` column used to colour / partition the
+        ``ldata.mod["gene"].obs`` column used to colour / partition the
         coverage and sashimi panels. ``None`` aggregates across all
         cells.
-    bam_paths
-        BAM file(s) for the coverage / sashimi panels. Single path,
-        iterable, or ``{label: path}`` dict. **Required** when
-        ``"coverage"`` is in ``panels``.
+    sample_col
+        Column on ``ldata.obs`` carrying the per-cell sample identifier
+        used to resolve BAM paths from ``ldata.bams`` for the coverage
+        panel. Default ``"sample_name"``.
     transcripts
         Subset of transcript IDs for the tracks panel.
     intron_scale, collapse_introns
@@ -171,7 +168,7 @@ def browser(
         docstring for why.
     sashimi_min_junction_reads, coverage_n_bins, coverage_normalize
         Per-panel knobs.
-    cb_tag, ub_tag, bc_strip_regex, min_mapq
+    cb_tag, ub_tag, min_mapq
         Forwarded to coverage when used.
     show, save
         Standard finalize hooks.
@@ -184,9 +181,9 @@ def browser(
 
     Raises
     ------
-    CatalogError
+    ValueError
         ``ldata`` has no catalog.
-    ValidationError
+    ValueError
         Unknown panel key; ``gene_id`` not in catalog; explicit panel
         requested without its required data; ``side_bar`` family forwarded
         through ``tracks_kwargs``.
@@ -194,12 +191,12 @@ def browser(
     panel_list = list(panels)
     unknown = [p for p in panel_list if p not in _VALID_PANELS]
     if unknown:
-        raise ValidationError(
+        raise ValueError(
             f"pl.browser: unknown panel(s) {unknown!r}. Valid keys: "
             f"{sorted(_VALID_PANELS)!r}."
         )
     if len(panel_list) != len(set(panel_list)):
-        raise ValidationError(
+        raise ValueError(
             f"pl.browser: duplicate panels in {panel_list!r}; each panel "
             "key must appear at most once."
         )
@@ -207,7 +204,7 @@ def browser(
     require_catalog(ldata, "browser")
     cat = ldata.catalog
     if gene_id not in cat.genes.index:
-        raise ValidationError(
+        raise ValueError(
             f"pl.browser: gene_id={gene_id!r} not in catalog.genes."
         )
 
@@ -216,7 +213,7 @@ def browser(
     if any(k in tk for k in ("side_bar", "side_bar_groupby", "side_bar_layer",
                               "side_bar_cmap", "side_bar_width",
                               "side_bar_annotate")):
-        raise ValidationError(
+        raise ValueError(
             "pl.browser: side_bar=... cannot be forwarded through "
             "tracks_kwargs in v0.1 (would conflict with the shared "
             "x-axis layout). Call pl.tracks(side_bar=...) standalone "
@@ -226,7 +223,7 @@ def browser(
     # Per-panel data validation BEFORE we touch any axes.
     _validate_panels_have_data(
         panel_list,
-        ldata=ldata, bam_paths=bam_paths,
+        ldata=ldata,
         apa_modality=apa_modality, editing_modality=editing_modality,
         m6a_modality=m6a_modality,
         tss_modality=tss_modality, tes_modality=tes_modality,
@@ -234,7 +231,7 @@ def browser(
     )
 
     # Build the shared mapper once.
-    mapper = cat.coords.from_gene(
+    mapper = GenomicMapper.from_gene(cat, 
         gene_id, intron_scale=intron_scale, collapse_introns=collapse_introns,
     )
 
@@ -277,10 +274,10 @@ def browser(
         elif panel == "coverage":
             draw_coverage_panel(
                 ax, ldata=ldata, gene=gene_id, mapper=mapper,
-                bam_paths=bam_paths, groupby=groupby,
+                sample_col=sample_col, groupby=groupby,
                 n_bins=coverage_n_bins, normalize=coverage_normalize,
                 cb_tag=cb_tag, ub_tag=ub_tag,
-                bc_strip_regex=bc_strip_regex, min_mapq=min_mapq,
+                min_mapq=min_mapq,
             )
         elif panel == "apa_peaks":
             draw_site_peaks_panel(
@@ -294,14 +291,14 @@ def browser(
                 ax, ldata=ldata, gene=gene_id, mapper=mapper,
                 modality=tss_modality,
                 position_col="tss_position",
-                label="TSS", color="seagreen",
+                label="tss", color="seagreen",
             )
         elif panel == "tes_peaks":
             draw_site_peaks_panel(
                 ax, ldata=ldata, gene=gene_id, mapper=mapper,
                 modality=tes_modality,
                 position_col="tes_position",
-                label="TES", color="indianred",
+                label="tes", color="indianred",
             )
         elif panel == "editing_dots":
             draw_site_dots_panel(
@@ -404,7 +401,6 @@ def _validate_panels_have_data(
     panel_list: Sequence[str],
     *,
     ldata: LongData,
-    bam_paths,
     apa_modality: str,
     editing_modality: str,
     m6a_modality: str,
@@ -413,57 +409,55 @@ def _validate_panels_have_data(
     rbp_bed: Optional[Union[str, Path]],
     domains_df: Optional[pd.DataFrame],
 ) -> None:
-    """Raise ValidationError if a requested panel lacks its data dependency.
+    """Raise ValueError if a requested panel lacks its data dependency.
 
     No silent skip — the user explicitly asked for this panel, so absence
     should surface as a clear error.
     """
-    if "coverage" in panel_list and bam_paths is None:
-        raise ValidationError(
-            "pl.browser: panel 'coverage' requires bam_paths=. "
-            "Pass a BAM path / dict / iterable, or drop the panel from "
-            "`panels=`."
+    if "coverage" in panel_list and ldata.bams is None:
+        raise ValueError(
+            "pl.browser: panel 'coverage' requires ldata.bams. "
+            "Attach BAM provenance via ldata.add_bam(path, sample_name=...) "
+            "or drop the panel from `panels=`."
         )
-    if "sashimi" in panel_list and JUNCTION not in ldata.mod:
-        raise ValidationError(
+    if "sashimi" in panel_list and "junction" not in ldata.mod:
+        raise ValueError(
             "pl.browser: panel 'sashimi' requires mod['junction']. Build "
-            "it via lr.bam.derive_junction_matrix(ldata, bam_paths) or use "
+            "it via lr.bam.derive_junction_matrix(ldata) or use "
             "a reader that emits a native junction matrix (e.g. read_sicelore)."
         )
     if "apa_peaks" in panel_list and apa_modality not in ldata.mod:
-        raise ValidationError(
+        raise ValueError(
             f"pl.browser: panel 'apa_peaks' requires mod[{apa_modality!r}]. "
-            "Build it via lr.bam.recover_apa_from_bam(ldata, bam_paths, sites) "
+            "Build it via lr.bam.recover_apa_from_bam(ldata, sites) "
             "or lr.read_scalpel(...)."
         )
     if "tss_peaks" in panel_list and tss_modality not in ldata.mod:
-        raise ValidationError(
+        raise ValueError(
             f"pl.browser: panel 'tss_peaks' requires mod[{tss_modality!r}]. "
-            "Build it via lr.bam.recover_tss_tes_from_bam(ldata, bam_paths, "
-            "end='5p')."
+            "Build it via lr.bam.recover_tss_tes_from_bam(ldata, end='5p')."
         )
     if "tes_peaks" in panel_list and tes_modality not in ldata.mod:
-        raise ValidationError(
+        raise ValueError(
             f"pl.browser: panel 'tes_peaks' requires mod[{tes_modality!r}]. "
-            "Build it via lr.bam.recover_tss_tes_from_bam(ldata, bam_paths, "
-            "end='3p')."
+            "Build it via lr.bam.recover_tss_tes_from_bam(ldata, end='3p')."
         )
     if "editing_dots" in panel_list and editing_modality not in ldata.mod:
-        raise ValidationError(
+        raise ValueError(
             f"pl.browser: panel 'editing_dots' requires mod[{editing_modality!r}]. "
             "Build it via lr.bam.recover_editing_from_bam(...)."
         )
     if "m6a_dots" in panel_list and m6a_modality not in ldata.mod:
-        raise ValidationError(
+        raise ValueError(
             f"pl.browser: panel 'm6a_dots' requires mod[{m6a_modality!r}] "
             "(not yet a built-in modality; provide it yourself)."
         )
     if "rbp_bed" in panel_list and rbp_bed is None:
-        raise ValidationError(
+        raise ValueError(
             "pl.browser: panel 'rbp_bed' requires rbp_bed=<path to BED file>."
         )
     if "protein_domains" in panel_list and domains_df is None:
-        raise ValidationError(
+        raise ValueError(
             "pl.browser: panel 'protein_domains' requires domains_df=<DataFrame> "
             "(see pl.protein_domains for the schema)."
         )

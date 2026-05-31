@@ -24,9 +24,7 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from scipy.cluster.hierarchy import leaves_list, linkage
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import _finalize_fig, ordered_categories, truncate_labels
 
@@ -36,7 +34,7 @@ def isoform_heatmap_percell(
     gene: str,
     *,
     groupby: str,
-    modality: str = TRANSCRIPT,
+    modality: str = "transcript",
     transcripts: Optional[Sequence[str]] = None,
     top_n: int = 8,
     normalize: Literal["psi", "counts"] = "psi",
@@ -60,7 +58,7 @@ def isoform_heatmap_percell(
         Gene ID (used to pick isoforms via ``var["gene_id"]`` or the
         catalog).
     groupby
-        Column in ``ldata.gene.obs`` partitioning the columns. Cells
+        Column in ``ldata.mod["gene"].obs`` partitioning the columns. Cells
         are sorted by group then (when ``cluster_within_groups``)
         hierarchically clustered within each group.
     modality
@@ -97,21 +95,21 @@ def isoform_heatmap_percell(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Gene has no isoforms / groupby missing / modality missing.
     """
     if modality not in ldata.mod:
-        raise ValidationError(
+        raise ValueError(
             f"pl.isoform_heatmap_percell: modality {modality!r} not in ldata.mod."
         )
-    if groupby not in ldata.gene.obs.columns:
-        raise ValidationError(
+    if groupby not in ldata.mod["gene"].obs.columns:
+        raise ValueError(
             f"pl.isoform_heatmap_percell: gene.obs has no column {groupby!r}."
         )
     ad = ldata.mod[modality]
     tx_ids = _pick_isoforms(ldata, ad, gene, transcripts, top_n)
     if not tx_ids:
-        raise ValidationError(
+        raise ValueError(
             f"pl.isoform_heatmap_percell: gene {gene!r} has no transcripts "
             f"in mod[{modality!r}]."
         )
@@ -130,15 +128,15 @@ def isoform_heatmap_percell(
         vmin = vmax = None
         cbar_label = "counts"
     else:
-        raise ValidationError(
+        raise ValueError(
             f"pl.isoform_heatmap_percell: normalize={normalize!r}; "
             f"expected 'psi' or 'counts'."
         )
 
-    group_series = ldata.gene.obs[groupby]
+    group_series = ldata.mod["gene"].obs[groupby]
     group_order = [str(g) for g in ordered_categories(group_series)]
     labels = group_series.astype(object).astype(str).to_numpy()
-    cells = np.asarray(ldata.gene.obs_names)
+    cells = np.asarray(ldata.mod["gene"].obs_names)
     ordered_col_idx, ordered_group_labels = _order_columns(
         M=M, labels=labels,
         group_order=group_order,
@@ -202,8 +200,8 @@ def _pick_isoforms(
         return [t for t in transcripts if t in ad.var_names][:top_n]
     if "gene_id" in ad.var.columns:
         tx_ids = list(ad.var_names[ad.var["gene_id"].astype(str) == gene])
-        if not tx_ids and "catalog" in ldata.uns:
-            cat = ldata.uns["catalog"]
+        if not tx_ids and ldata.catalog is not None:
+            cat = ldata.catalog
             if gene in cat.genes.index:
                 tx_ids = list(
                     cat.transcripts.index[cat.transcripts["gene_id"] == gene]

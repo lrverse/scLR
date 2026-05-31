@@ -29,7 +29,6 @@ mofapy2 = pytest.importorskip("mofapy2")
 
 import sclr.tl as tl  # noqa: E402
 from sclr import LongData  # noqa: E402
-from sclr._exceptions import ValidationError  # noqa: E402
 from sclr.tl.embed import _resolve_likelihoods  # noqa: E402
 
 
@@ -137,7 +136,7 @@ class TestMofaShapeContract:
         tl.joint_embedding(ld, modalities=["gene", "gene_sr"],
                            method="mofa", n_components=4)
         np.testing.assert_array_equal(
-            ld.obsm["X_joint"], ld.gene.obsm["X_joint"],
+            ld.obsm["X_joint"], ld.mod["gene"].obsm["X_joint"],
         )
 
     def test_provenance_records_params(self):
@@ -175,15 +174,15 @@ class TestResolveLikelihoods:
         assert out == ["gaussian", "poisson", "gaussian"]
 
     def test_rejects_unknown_value(self):
-        with pytest.raises(ValidationError, match="not in"):
+        with pytest.raises(ValueError, match="not in"):
             _resolve_likelihoods(["a"], "garbage")
 
     def test_rejects_mapping_unknown_modality(self):
-        with pytest.raises(ValidationError, match="unknown modality"):
+        with pytest.raises(ValueError, match="unknown modality"):
             _resolve_likelihoods(["gene"], {"no_such": "gaussian"})
 
     def test_rejects_sequence_length_mismatch(self):
-        with pytest.raises(ValidationError, match="length"):
+        with pytest.raises(ValueError, match="length"):
             _resolve_likelihoods(["a", "b"], ["gaussian"])
 
 
@@ -337,7 +336,7 @@ class TestCrossMethodGuards:
     def test_concat_pca_rejects_likelihoods(self):
         ld, _ = _synthetic_ldata(n_cells=40, r_true=2, seed=3,
                                   add_count=False)
-        with pytest.raises(ValidationError, match="MOFA-only"):
+        with pytest.raises(ValueError, match="MOFA-only"):
             tl.joint_embedding(
                 ld, modalities=["gene", "gene_sr"],
                 method="concat_pca", likelihoods="gaussian",
@@ -346,7 +345,7 @@ class TestCrossMethodGuards:
     def test_unknown_likelihood_raises(self):
         ld, _ = _synthetic_ldata(n_cells=40, r_true=2, seed=4,
                                   add_count=False)
-        with pytest.raises(ValidationError, match="not in"):
+        with pytest.raises(ValueError, match="not in"):
             tl.joint_embedding(
                 ld, modalities=["gene", "gene_sr"],
                 method="mofa", likelihoods="negative_binomial",
@@ -355,7 +354,7 @@ class TestCrossMethodGuards:
     def test_missing_layer_raises(self):
         ld, _ = _synthetic_ldata(n_cells=40, r_true=2, seed=5,
                                   add_count=False)
-        with pytest.raises(ValidationError, match="layer"):
+        with pytest.raises(ValueError, match="layer"):
             tl.joint_embedding(
                 ld, modalities=["gene", "gene_sr"],
                 method="mofa", layer="no_such_layer",

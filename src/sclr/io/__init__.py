@@ -1,15 +1,16 @@
-"""I/O helpers that complement the reader functions in :mod:`sclr.core.io`.
+"""Native ``.h5lr`` IO re-exported from :mod:`lrdata`.
 
-The reader functions themselves (``read_flames``, ``read_isoquant``,
-``read_sicelore``, etc.) are re-exported at the top level
-(``sclr.read_flames``, ...). This subpackage hosts the *complementary*
-pieces:
-
-- :func:`migrate_v0_to_v1` — upgrade a LongData written by scLR < 1.0
-  to the v1.0 ``tl.*`` result-payload contract (addon §2.7).
+Reader entry points (``read_flames``, ``read_isoquant``,
+``read_sicelore``, etc.) live in :mod:`sclr.core.io` and are re-exported
+at the top level (``sclr.read_flames``, ...).
 """
 
-from sclr.io._compat import migrate_v0_to_v1
+from lrdata import read_h5lr, read_zarr, write_h5lr, write_zarr
 
 
-__all__ = ["migrate_v0_to_v1"]
+__all__ = [
+    "read_h5lr",
+    "read_zarr",
+    "write_h5lr",
+    "write_zarr",
+]

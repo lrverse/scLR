@@ -39,7 +39,7 @@ import pytest
 import scipy.sparse as sp
 
 from sclr import TranscriptCatalog
-from sclr.core.sqanti import (
+from sclr.tl.sqanti import (
     SQANTI_CATEGORIES,
     _fsm_subcategory,
     _find_ism_match,

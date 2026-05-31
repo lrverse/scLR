@@ -26,7 +26,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import Colormap
 
-from sclr._exceptions import ValidationError
 
 # A type alias for "anything we'll accept as a categorical palette spec".
 PaletteSpec = Union[str, Sequence[str], Mapping[str, str], None]
@@ -126,7 +125,7 @@ def resolve_palette(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Unsupported spec type, unknown named palette, empty sequence,
         or a colormap name that matplotlib doesn't recognize.
     """
@@ -135,7 +134,7 @@ def resolve_palette(
         return {}
 
     if default not in NAMED_PALETTES:
-        raise ValidationError(
+        raise ValueError(
             f"default palette {default!r} is not in NAMED_PALETTES "
             f"(known: {sorted(NAMED_PALETTES)}). This is a programmer "
             f"error in the calling plot function; pick a valid default."
@@ -155,7 +154,7 @@ def resolve_palette(
     if isinstance(palette, Sequence):
         return _resolve_sequence(cats, palette)
 
-    raise ValidationError(
+    raise ValueError(
         f"unsupported palette type {type(palette).__name__!r}; expected "
         f"None, str, Sequence[str], or Mapping[str, str]."
     )
@@ -174,7 +173,7 @@ def resolve_cmap(cmap: CmapSpec = None, *, default: str = "viridis") -> Colormap
 
     Raises
     ------
-    ValidationError
+    ValueError
         Unknown colormap name.
     """
     if cmap is None:
@@ -185,11 +184,11 @@ def resolve_cmap(cmap: CmapSpec = None, *, default: str = "viridis") -> Colormap
         try:
             return mpl.colormaps[cmap]
         except (KeyError, ValueError) as exc:
-            raise ValidationError(
+            raise ValueError(
                 f"unknown matplotlib colormap {cmap!r}; available include "
                 f"viridis, magma, inferno, coolwarm, RdBu_r, ..."
             ) from exc
-    raise ValidationError(
+    raise ValueError(
         f"cmap must be None, str, or matplotlib Colormap; got "
         f"{type(cmap).__name__!r}."
     )
@@ -225,7 +224,7 @@ def _resolve_string(categories: list[str], palette: str) -> dict[str, str]:
     try:
         cmap = mpl.colormaps[palette]
     except (KeyError, ValueError) as exc:
-        raise ValidationError(
+        raise ValueError(
             f"palette {palette!r} is neither a known named palette "
             f"({sorted(NAMED_PALETTES)}) nor a matplotlib colormap. "
             f"Pass a list of colors or a mapping for full control."
@@ -254,7 +253,7 @@ def _resolve_sequence(
 ) -> dict[str, str]:
     colors = list(palette)
     if not colors:
-        raise ValidationError("palette sequence is empty.")
+        raise ValueError("palette sequence is empty.")
     return {
         c: _to_hex(colors[i % len(colors)], context=f"palette[{i}]")
         for i, c in enumerate(categories)
@@ -272,6 +271,6 @@ def _to_hex(color: str, *, context: str) -> str:
     try:
         return mcolors.to_hex(color)
     except (ValueError, TypeError) as exc:
-        raise ValidationError(
+        raise ValueError(
             f"{context}: {color!r} is not a valid matplotlib color."
         ) from exc

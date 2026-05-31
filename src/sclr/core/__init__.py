@@ -1,4 +1,4 @@
-from sclr.core.catalog import TranscriptCatalog
+from lrdata import TranscriptCatalog
 from sclr.core.io import (
     attach_gene_sr,
     read_flames,
@@ -11,7 +11,7 @@ from sclr.core.io import (
     read_visium_sr,
     read_wf_single_cell,
 )
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.core.spatial_io import (
     read_slide_seq_lr,
     read_slide_tags,

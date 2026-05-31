@@ -12,8 +12,6 @@ from anndata import AnnData
 import sclr.pp as pp
 import sclr.tl as tl
 from sclr import LongData, TranscriptCatalog
-from sclr._constants import JUNCTION
-from sclr._exceptions import ModalityMissingError, ValidationError
 
 
 _SE_GTF = """\
@@ -35,16 +33,16 @@ def _attach_synthetic_junctions(ld: LongData) -> None:
     """
     import mudata
 
-    tx_X = ld.tx.X if sp.issparse(ld.tx.X) else sp.csr_matrix(ld.tx.X)
+    tx_X = ld.mod["transcript"].X if sp.issparse(ld.mod["transcript"].X) else sp.csr_matrix(ld.mod["transcript"].X)
     tx2j = ld.catalog.tx2junctions.astype(np.float32)
     JC = sp.csr_matrix(tx_X @ tx2j)
     jc_ad = AnnData(
         X=JC,
-        obs=pd.DataFrame(index=ld.tx.obs_names.copy()),
+        obs=pd.DataFrame(index=ld.mod["transcript"].obs_names.copy()),
         var=ld.catalog.junctions.copy(),
     )
     with mudata.set_options(pull_on_update=False):
-        ld.mod[JUNCTION] = jc_ad
+        ld.mod["junction"] = jc_ad
         ld.update()
 
 
@@ -99,7 +97,7 @@ class TestDsplice:
             ldata_event, groupby="cluster", method="t_test",
             min_coverage=0, min_cells_per_group=3,
         )
-        res = ldata_event.event.uns["dsplice"]["results"]
+        res = ldata_event.mod["event"].uns["dsplice"]["results"]
         assert len(res) >= 1
 
     def test_wilcoxon_method(self, ldata_event):
@@ -107,7 +105,7 @@ class TestDsplice:
             ldata_event, groupby="cluster", method="wilcoxon",
             min_coverage=0, min_cells_per_group=3,
         )
-        res = ldata_event.event.uns["dsplice"]["results"]
+        res = ldata_event.mod["event"].uns["dsplice"]["results"]
         assert "statistic" in res.columns
 
     def test_beta_binomial_method(self, ldata_event):
@@ -115,7 +113,7 @@ class TestDsplice:
             ldata_event, groupby="cluster", method="beta_binomial",
             min_coverage=0, min_cells_per_group=3,
         )
-        res = ldata_event.event.uns["dsplice"]["results"]
+        res = ldata_event.mod["event"].uns["dsplice"]["results"]
         assert len(res) >= 1
 
     def test_payload_has_no_tx_derived_flag(self, ldata_event):
@@ -123,12 +121,12 @@ class TestDsplice:
             ldata_event, groupby="cluster", method="t_test",
             min_coverage=0, min_cells_per_group=3,
         )
-        params = ldata_event.event.uns["dsplice"]["params"]
+        params = ldata_event.mod["event"].uns["dsplice"]["params"]
         assert "tx_derived_warning" not in params
 
     def test_no_event_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ModalityMissingError):
+        with pytest.raises(ValueError):
             tl.dsplice(ld, groupby="cluster")
 
 
@@ -145,7 +143,7 @@ class TestIntronRetention:
             ldata_event, groupby="cluster",
             min_coverage=0, min_cells_per_group=3,
         )
-        res = ldata_event.event.uns["intron_retention"]["results"]
+        res = ldata_event.mod["event"].uns["intron_retention"]["results"]
         # 0 events passed the RI filter
         assert len(res) == 0
 
@@ -162,7 +160,7 @@ class TestSwitch:
             ldata_event, along="cluster",
             ref_state="A", alt_state="B", min_delta_pi=0.1,
         )
-        res = ldata_event.gene.uns["switch"]["results"]
+        res = ldata_event.mod["gene"].uns["switch"]["results"]
         # G1 should appear (strong switch between A and B)
         assert "G1" in res.index
 
@@ -170,8 +168,8 @@ class TestSwitch:
         # tl.switch is categorical-only since v0.2; numeric along must be
         # rejected with a hint pointing at tl.traj_switch.
         pp.normalize_proportion(ldata_event)
-        ldata_event.gene.obs["pt"] = np.linspace(0, 1, ldata_event.n_obs)
-        with pytest.raises(ValidationError, match="traj_switch"):
+        ldata_event.mod["gene"].obs["pt"] = np.linspace(0, 1, ldata_event.n_obs)
+        with pytest.raises(ValueError, match="traj_switch"):
             tl.switch(ldata_event, along="pt", min_delta_pi=0.1)
 
     def test_n_bins_kwarg_removed(self, ldata_event):
@@ -187,7 +185,7 @@ class TestSwitch:
 
     def test_missing_along_raises(self, ldata_event):
         pp.normalize_proportion(ldata_event)
-        with pytest.raises(ValidationError, match="along"):
+        with pytest.raises(ValueError, match="along"):
             tl.switch(ldata_event, along="not_a_col")
 
 
@@ -199,10 +197,10 @@ class TestSwitch:
 class TestMarkers:
     def test_transcript_markers(self, ldata_event):
         tl.markers(ldata_event, groupby="cluster", modality="transcript")
-        assert "markers" in ldata_event.tx.uns
+        assert "markers" in ldata_event.mod["transcript"].uns
 
     def test_missing_groupby_raises(self, ldata_event):
-        with pytest.raises(ValidationError, match="groupby"):
+        with pytest.raises(ValueError, match="groupby"):
             tl.markers(ldata_event, groupby="not_a_col", modality="transcript")
 
 
@@ -221,7 +219,7 @@ class TestJointEmbedding:
         assert ldata_event.obsm["X_joint"].shape[1] <= 5
 
     def test_missing_modality_raises(self, ldata_event):
-        with pytest.raises(ModalityMissingError):
+        with pytest.raises(ValueError):
             tl.joint_embedding(
                 ldata_event, modalities=("gene", "transcript_imputed"),
                 method="concat_pca",

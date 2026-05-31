@@ -32,8 +32,6 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from sclr._constants import EVENT, GENE, JUNCTION, TRANSCRIPT
-from sclr._exceptions import ValidationError
 from sclr._resolvers import (
     edge_table_to_varp,
     resolve_counts_matrix,
@@ -52,7 +50,7 @@ from sclr._stats._network import (
     summarize_modules,
 )
 from sclr._stats._topology import dominant_fraction_matrix, dominant_tx_per_gene
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 __all__ = ["coordinated_splicing"]
@@ -75,7 +73,7 @@ def _build_feature_matrix_transcript(
     if representation == "dominant_fraction":
         if cached_layer is not None:
             if cached_layer not in gene_ad.layers:
-                raise ValidationError(
+                raise ValueError(
                     f"coordinated_splicing: cached layer {cached_layer!r} "
                     "not found in gene.layers."
                 )
@@ -122,7 +120,7 @@ def _build_feature_matrix_transcript(
             g: int(dom_tx.loc[g, "dominant_tx_pos"]) for g in cand
         }
         return df, dominant_pos
-    raise ValidationError(
+    raise ValueError(
         f"coordinated_splicing: representation={representation!r} not "
         f"supported for on='transcript'."
     )
@@ -133,7 +131,7 @@ def _build_feature_matrix_event(
 ) -> pd.DataFrame:
     """Build (cells × candidate events) PSI matrix for event mode."""
     if representation != "psi":
-        raise ValidationError(
+        raise ValueError(
             "coordinated_splicing: only representation='psi' is supported "
             "for on='event'."
         )
@@ -155,12 +153,12 @@ def _build_feature_matrix_junction(
     elif representation == "proportion":
         layer = "proportion"
     else:
-        raise ValidationError(
+        raise ValueError(
             "coordinated_splicing: representation must be 'clr' or "
             "'proportion' for on='junction'."
         )
     if layer not in jc_ad.layers:
-        raise ValidationError(
+        raise ValueError(
             f"coordinated_splicing: junction modality lacks "
             f"layers[{layer!r}]; run pp.normalize_{layer.split('_')[0]} first."
         )
@@ -220,7 +218,7 @@ def coordinated_splicing(
         Currently only ``"spearman_multinomial_perm"`` is implemented.
     candidate_source
         - ``"splicing_variability"``: read candidates from
-          ``ldata.gene.uns[candidate_key]['tables']['feature_classification']``
+          ``ldata.mod["gene"].uns[candidate_key]['tables']['feature_classification']``
           (transcript mode) and rank by ``rho_max`` desc.
         - ``"all"``: every feature in the relevant modality.
         - ``"list"``: use the explicit ``candidates`` argument.
@@ -270,28 +268,28 @@ def coordinated_splicing(
     # draws of isoform counts). For event/junction modes the value space
     # is continuous, so we run a cell-shuffle null instead and accept
     # method='spearman' or method='pearson' as the per-pair statistic.
-    if on != TRANSCRIPT and method == "spearman_multinomial_perm":
+    if on != "transcript" and method == "spearman_multinomial_perm":
         method = "spearman"
 
     # Resolve target modality + feature-axis modality
-    if on == TRANSCRIPT:
-        tx_ad = resolve_modality(ldata, TRANSCRIPT)
-        gene_ad = resolve_modality(ldata, GENE)
-        feature_modality = GENE
+    if on == "transcript":
+        tx_ad = resolve_modality(ldata, "transcript")
+        gene_ad = resolve_modality(ldata, "gene")
+        feature_modality = "gene"
         gene_groups = resolve_gene_groups(tx_ad)
         feature_axis_index = pd.Index(gene_ad.var_names.astype(str))
-    elif on == EVENT:
-        event_ad = resolve_modality(ldata, EVENT)
-        feature_modality = EVENT
+    elif on == "event":
+        event_ad = resolve_modality(ldata, "event")
+        feature_modality = "event"
         feature_axis_index = pd.Index(event_ad.var_names.astype(str))
         # event groups are not used for permutation null directly; gene grouping
         # via resolve_event_groups is informational.
-    elif on == JUNCTION:
-        jc_ad = resolve_modality(ldata, JUNCTION)
-        feature_modality = JUNCTION
+    elif on == "junction":
+        jc_ad = resolve_modality(ldata, "junction")
+        feature_modality = "junction"
         feature_axis_index = pd.Index(jc_ad.var_names.astype(str))
     else:
-        raise ValidationError(
+        raise ValueError(
             f"coordinated_splicing: on={on!r} not supported."
         )
 
@@ -305,7 +303,7 @@ def coordinated_splicing(
     feature_modality_ad = ldata.mod[feature_modality]
     if candidate_source == "splicing_variability":
         if candidate_key not in feature_modality_ad.uns:
-            raise ValidationError(
+            raise ValueError(
                 f"coordinated_splicing: candidate_source='splicing_variability' "
                 f"but {candidate_key!r} not in {feature_modality}.uns. "
                 "Run sclr.tl.splicing_variability first or pass "
@@ -320,13 +318,13 @@ def coordinated_splicing(
         cand = list(feature_axis_index)[:max_candidate_features]
     elif candidate_source == "list":
         if candidates is None:
-            raise ValidationError(
+            raise ValueError(
                 "coordinated_splicing: candidate_source='list' requires candidates=..."
             )
         valid = set(feature_axis_index)
         cand = [str(g) for g in candidates if str(g) in valid][:max_candidate_features]
     else:
-        raise ValidationError(
+        raise ValueError(
             f"coordinated_splicing: unknown candidate_source={candidate_source!r}."
         )
 
@@ -359,7 +357,7 @@ def coordinated_splicing(
     # ------------------------------------------------------------------
     # Build the feature matrix
     # ------------------------------------------------------------------
-    if on == TRANSCRIPT:
+    if on == "transcript":
         counts_X = resolve_counts_matrix(
             tx_ad, counts_layer, caller="coordinated_splicing",
             require_nonnegative_int=True,
@@ -370,7 +368,7 @@ def coordinated_splicing(
             min_total_count=min_total_count,
             cached_layer=cached_dominant_layer, gene_ad=gene_ad,
         )
-    elif on == EVENT:
+    elif on == "event":
         counts_X = None  # null is data-driven for event PSI
         feature_matrix = _build_feature_matrix_event(
             event_ad, representation=representation, candidates=cand,
@@ -398,7 +396,7 @@ def coordinated_splicing(
     # ------------------------------------------------------------------
     # Score pairs — dispatch the null model on `on`
     # ------------------------------------------------------------------
-    if on == TRANSCRIPT:
+    if on == "transcript":
         # Cluster-aware Multinomial null: per-cell isoform counts are
         # redrawn from cluster-specific p-vectors. The right null for
         # dominant-tx-fraction features because the underlying data IS
@@ -433,7 +431,7 @@ def coordinated_splicing(
         elif method == "spearman":
             corr_method = "spearman"
         else:
-            raise ValidationError(
+            raise ValueError(
                 f"coordinated_splicing: method={method!r} not supported "
                 f"for on={on!r}; use 'spearman' or 'pearson'."
             )

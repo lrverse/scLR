@@ -1,4 +1,4 @@
-"""Differential alternative polyadenylation (APA) test.
+"""Differential alternative polyadenylation ("apa") test.
 
 DTU machinery applied to ``mod["apa"]`` polyA-site usage. The
 mathematical model is identical to :func:`sclr.tl.dtu` (the within-
@@ -7,12 +7,12 @@ that features are polyA-sites instead of transcripts, and the
 per-gene grouping comes from ``apa.var["gene_id"]``.
 
 Evidence:
-  - SCALPEL [38] — APA characterization in single-cell long-read,
+  - SCALPEL [38] — "apa" characterization in single-cell long-read,
     EM-derived fractional counts. The DM-LRT path handles fractional
     counts correctly (Dirichlet-Multinomial is defined on
     non-negative reals via continuous parameter, and our MLE uses
     ``scipy.optimize`` which accepts floats).
-  - scTaILoR-seq [40] — APA in the polyA-site usage analysis arm.
+  - scTaILoR-seq [40] — "apa" in the polyA-site usage analysis arm.
 
 Methods
 -------
@@ -22,7 +22,7 @@ Methods
 
 ``"dirichlet_multinomial"`` (alias ``"em"`` per DESIGN nomenclature)
     Dirichlet-Multinomial likelihood-ratio of "shared α across
-    groups" vs "separate α per group". Principled for sparse APA
+    groups" vs "separate α per group". Principled for sparse "apa"
     matrices where many sites have few reads; handles fractional
     counts from SCALPEL's EM stage.
 
@@ -40,9 +40,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from sclr._constants import APA
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.tl._utils import apply_bh_per_pair, gene_tx_groups, resolve_group_pairs
 from sclr.tl.die import _die_one_gene
 from sclr.tl.dtu import _dtu_chi2, _dtu_dirichlet_multinomial
@@ -73,7 +71,7 @@ def apa_test(
         it with :func:`sclr.read_scalpel` or
         :func:`sclr.bam.recover_apa_from_bam`.
     groupby
-        Column in ``ldata.gene.obs`` providing cell group labels.
+        Column in ``ldata.mod["gene"].obs`` providing cell group labels.
     method
         ``"chi2"`` — χ² on (groups × sites) contingency. Default.
         ``"dirichlet_multinomial"`` or ``"em"`` — DM-LRT (handles
@@ -101,13 +99,13 @@ def apa_test(
         at top-K sites by pooled count, plus an "other" residual
         column (same convention as :func:`sclr.tl.die`).
     key_added
-        Key under which results land: ``ldata.apa.uns[key_added]``.
+        Key under which results land: ``ldata.mod["apa"].uns[key_added]``.
     copy
         Standard semantics.
 
     Results
     -------
-    Written under ``ldata.apa.uns[key_added]``::
+    Written under ``ldata.mod["apa"].uns[key_added]``::
 
         {
             "params": {...},
@@ -121,24 +119,27 @@ def apa_test(
     if copy:
         ldata = ldata.copy()
 
-    ldata.require(APA, _caller="tl.apa_test")
-    apa_ad = ldata.apa
+    if "apa" not in ldata.mod:
+
+
+        raise ValueError("tl.apa_test requires modality 'apa'.")
+    apa_ad = ldata.mod["apa"]
 
     if "gene_id" not in apa_ad.var.columns:
-        raise ValidationError(
-            "tl.apa_test requires var['gene_id'] on the APA modality. "
+        raise ValueError(
+            "tl.apa_test requires var['gene_id'] on the 'apa' modality. "
             "read_scalpel and bam.recover_apa_from_bam both populate it; "
             "if you attached an apa AnnData manually, ensure the column "
             "is present."
         )
-    if groupby not in ldata.gene.obs.columns:
-        raise ValidationError(
+    if groupby not in ldata.mod["gene"].obs.columns:
+        raise ValueError(
             f"tl.apa_test: groupby={groupby!r} not in gene.obs.columns."
         )
     # Resolve method alias.
     method_resolved = "dirichlet_multinomial" if method == "em" else method
     if method_resolved not in ("chi2", "dirichlet_multinomial", "fisher"):
-        raise ValidationError(
+        raise ValueError(
             f"tl.apa_test: method={method!r}; expected one of "
             f"{{chi2, dirichlet_multinomial, em, fisher}}."
         )
@@ -148,23 +149,23 @@ def apa_test(
         X = apa_ad.X
     else:
         if layer not in apa_ad.layers:
-            raise ValidationError(f"tl.apa_test: layer {layer!r} not found.")
+            raise ValueError(f"tl.apa_test: layer {layer!r} not found.")
         X = apa_ad.layers[layer]
     X_dense = X.toarray() if sp.issparse(X) else np.asarray(X)
     X_dense = X_dense.astype(np.float64)
 
-    groups = ldata.gene.obs[groupby].astype(str).to_numpy()
+    groups = ldata.mod["gene"].obs[groupby].astype(str).to_numpy()
     if len(groups) != apa_ad.n_obs:
         # Tolerate the case where apa modality was reindexed against
-        # ldata.gene; require obs_name set match.
-        raise ValidationError(
+        # ldata.mod["gene"]; require obs_name set match.
+        raise ValueError(
             f"tl.apa_test: gene.obs has {len(groups)} cells but "
             f"mod['apa'] has {apa_ad.n_obs}. Re-run apa attachment with "
             f"intersect_cells=True or use pp.sync."
         )
     group_labels = sorted(pd.unique(groups).tolist())
     if len(group_labels) < 2:
-        raise ValidationError(
+        raise ValueError(
             f"tl.apa_test: need ≥2 groups in obs[{groupby!r}]; got "
             f"{group_labels!r}."
         )
@@ -268,7 +269,7 @@ def _apa_one_gene(
         res = _dtu_chi2(gene_counts, mask_a, mask_b)
         if res is None:
             return None
-        # Repack to APA naming + add reads / test_used / top_site_id.
+        # Repack to "apa" naming + add reads / test_used / top_site_id.
         delta = (
             counts_b / max(n_b, 1e-12) - counts_a / max(n_a, 1e-12)
         )

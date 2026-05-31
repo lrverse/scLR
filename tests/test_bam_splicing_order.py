@@ -47,7 +47,6 @@ from anndata import AnnData
 pysam = pytest.importorskip("pysam")
 
 from sclr import LongData, TranscriptCatalog, bam, pl
-from sclr._exceptions import CatalogError, ValidationError
 
 
 REF_NAME = "chr1"
@@ -99,7 +98,7 @@ def cat_gene_2_introns():
 
 
 @pytest.fixture
-def ld_2cells(cat_gene_2_introns):
+def ld_2cells(cat_gene_2_introns, order_bam):
     obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS)
     gene_ad = AnnData(
         X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
@@ -109,8 +108,11 @@ def ld_2cells(cat_gene_2_introns):
         X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
         obs=obs, var=pd.DataFrame({"gene_id": ["G"]}, index=["TX1"]),
     )
-    return LongData({"gene": gene_ad, "transcript": tx_ad},
-                    catalog=cat_gene_2_introns)
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad},
+                  catalog=cat_gene_2_introns)
+    ld.obs["raw_barcode"] = RAW_BCS
+    ld.add_bam(str(order_bam), sample_name="sample1")
+    return ld
 
 
 def _make_header():
@@ -191,19 +193,18 @@ def order_bam(tmp_path):
 class TestSplicingOrder:
     def test_runs_and_writes_payload(self, ld_2cells, order_bam):
         df = bam.splicing_order(
-            ld_2cells, str(order_bam),
+            ld_2cells,
             min_reads_per_pair=10, min_informative_per_pair=5,
         )
         assert isinstance(df, pd.DataFrame)
         assert "splicing_order" in ld_2cells.uns
         payload = ld_2cells.uns["splicing_order"]
-        assert payload["schema_version"] == "1.0"
         assert payload["feature_axis"] == "intron_pair"
         assert "results" in payload
 
     def test_asymmetry_matches_designed_direction(self, ld_2cells, order_bam):
         df = bam.splicing_order(
-            ld_2cells, str(order_bam),
+            ld_2cells,
             min_reads_per_pair=10, min_informative_per_pair=5,
         )
         # 1 gene, 2 introns → exactly 1 pair
@@ -222,7 +223,7 @@ class TestSplicingOrder:
     def test_below_threshold_not_tested(self, ld_2cells, order_bam):
         """Setting min_informative very high → asymmetry / p stays NaN."""
         df = bam.splicing_order(
-            ld_2cells, str(order_bam),
+            ld_2cells,
             min_reads_per_pair=10, min_informative_per_pair=10_000,
         )
         assert len(df) == 1
@@ -233,27 +234,27 @@ class TestSplicingOrder:
 
     def test_below_min_reads_skipped(self, ld_2cells, order_bam):
         df = bam.splicing_order(
-            ld_2cells, str(order_bam),
+            ld_2cells,
             min_reads_per_pair=10_000,
         )
         assert len(df) == 0
 
     def test_no_catalog_raises(self, ld_2cells, order_bam):
-        del ld_2cells.uns["catalog"]
-        with pytest.raises(CatalogError, match="no catalog"):
-            bam.splicing_order(ld_2cells, str(order_bam))
+        ld_2cells.catalog = None
+        with pytest.raises(ValueError, match="no catalog"):
+            bam.splicing_order(ld_2cells)
 
     def test_genes_filter_unknown_raises(self, ld_2cells, order_bam):
-        with pytest.raises(ValidationError, match="unknown gene_id"):
+        with pytest.raises(ValueError, match="unknown gene_id"):
             bam.splicing_order(
-                ld_2cells, str(order_bam),
+                ld_2cells,
                 genes=["NOT_A_GENE"],
             )
 
     def test_bad_min_reads_per_pair_raises(self, ld_2cells, order_bam):
-        with pytest.raises(ValidationError, match="min_reads_per_pair"):
+        with pytest.raises(ValueError, match="min_reads_per_pair"):
             bam.splicing_order(
-                ld_2cells, str(order_bam), min_reads_per_pair=0,
+                ld_2cells, min_reads_per_pair=0,
             )
 
     def test_strand_minus_reverses_intron_order(
@@ -263,7 +264,7 @@ class TestSplicingOrder:
         count buckets should map symmetrically."""
         ld_2cells.catalog.genes.loc["G", "strand"] = "-"
         df = bam.splicing_order(
-            ld_2cells, str(order_bam),
+            ld_2cells,
             min_reads_per_pair=10, min_informative_per_pair=5,
         )
         assert len(df) == 1
@@ -284,30 +285,30 @@ class TestSplicingOrder:
 
 
 class TestArrowsPlot:
-    def _run(self, ld, bam_path):
+    def _run(self, ld):
         bam.splicing_order(
-            ld, str(bam_path),
+            ld,
             min_reads_per_pair=10, min_informative_per_pair=5,
         )
         return ld
 
     def test_plot_renders(self, ld_2cells, order_bam):
-        self._run(ld_2cells, order_bam)
+        self._run(ld_2cells)
         ax = pl.splicing_order_arrows(ld_2cells, "G", show=False)
         assert ax is not None
         plt.close(ax.figure)
 
     def test_no_payload_raises(self, ld_2cells):
-        with pytest.raises(ValidationError, match="not found"):
+        with pytest.raises(ValueError, match="not found"):
             pl.splicing_order_arrows(ld_2cells, "G", show=False)
 
     def test_unknown_gene_raises(self, ld_2cells, order_bam):
-        self._run(ld_2cells, order_bam)
-        with pytest.raises(ValidationError, match="not in results"):
+        self._run(ld_2cells)
+        with pytest.raises(ValueError, match="not in results"):
             pl.splicing_order_arrows(ld_2cells, "BOGUS", show=False)
 
     def test_show_insignificant_doesnt_crash(self, ld_2cells, order_bam):
-        self._run(ld_2cells, order_bam)
+        self._run(ld_2cells)
         ax = pl.splicing_order_arrows(
             ld_2cells, "G",
             show_insignificant=True,

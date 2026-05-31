@@ -27,7 +27,6 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr import LongData, TranscriptCatalog
-from sclr._exceptions import ValidationError
 import sclr.pp as pp
 import sclr.pl as pl
 import sclr.ext as ext
@@ -142,7 +141,8 @@ class TestSpliceGraph:
 
     def test_unknown_gene_raises(self):
         cat = _make_catalog()
-        with pytest.raises(ValidationError, match="not in catalog"):
+        # lrdata raises KeyError for missing gene IDs (built-in semantics).
+        with pytest.raises(KeyError, match="NOPE"):
             cat.build_splice_graph("NOPE")
 
 
@@ -184,8 +184,8 @@ class TestInfrepsWriteback:
         ld = _make_ld()
         refit = AnnData(
             X=sp.csr_matrix(np.ones((3, 4), dtype=np.float32) * 5),
-            obs=pd.DataFrame(index=ld.tx.obs_names),
-            var=pd.DataFrame(index=ld.tx.var_names),
+            obs=pd.DataFrame(index=ld.mod["transcript"].obs_names),
+            var=pd.DataFrame(index=ld.mod["transcript"].var_names),
         )
         # 5 reps × 3 cells × 4 tx
         rng = np.random.default_rng(0)
@@ -194,11 +194,11 @@ class TestInfrepsWriteback:
             ld, refit, mode="weighted_avg", infreps=infreps,
         )
         # varm["infreps"] populated.
-        assert "infreps" in ld.tx.varm
-        assert ld.tx.varm["infreps"].shape == (4, 1)
+        assert "infreps" in ld.mod["transcript"].varm
+        assert ld.mod["transcript"].varm["infreps"].shape == (4, 1)
         # Raw 3-D also stashed in uns.
-        assert "infreps_3d" in ld.tx.uns
-        assert ld.tx.uns["infreps_3d"].shape == (5, 3, 4)
+        assert "infreps_3d" in ld.mod["transcript"].uns
+        assert ld.mod["transcript"].uns["infreps_3d"].shape == (5, 3, 4)
 
 
 # ---------------------------------------------------------------------------
@@ -211,30 +211,30 @@ class TestAttachTcc:
         ld = _make_ld()
         tcc = AnnData(
             X=sp.csr_matrix(np.ones((3, 4), dtype=np.float32) * 7),
-            obs=pd.DataFrame(index=ld.tx.obs_names),
-            var=pd.DataFrame(index=ld.tx.var_names),
+            obs=pd.DataFrame(index=ld.mod["transcript"].obs_names),
+            var=pd.DataFrame(index=ld.mod["transcript"].var_names),
         )
         pp.attach_tcc(ld, tcc)
-        assert "tcc" in ld.tx.layers
+        assert "tcc" in ld.mod["transcript"].layers
 
     def test_ndarray_input(self):
         ld = _make_ld()
         pp.attach_tcc(ld, np.ones((3, 4), dtype=np.float32))
-        assert "tcc" in ld.tx.layers
+        assert "tcc" in ld.mod["transcript"].layers
 
     def test_shape_mismatch_raises(self):
         ld = _make_ld()
-        with pytest.raises(ValidationError, match="shape mismatch"):
+        with pytest.raises(ValueError, match="shape mismatch"):
             pp.attach_tcc(ld, np.ones((5, 4), dtype=np.float32))
 
     def test_var_mismatch_raises(self):
         ld = _make_ld()
         bad = AnnData(
             X=sp.csr_matrix(np.ones((3, 4), dtype=np.float32)),
-            obs=pd.DataFrame(index=ld.tx.obs_names),
+            obs=pd.DataFrame(index=ld.mod["transcript"].obs_names),
             var=pd.DataFrame(index=["X1", "X2", "X3", "X4"]),  # wrong names
         )
-        with pytest.raises(ValidationError, match="var_names"):
+        with pytest.raises(ValueError, match="var_names"):
             pp.attach_tcc(ld, bad)
 
 
@@ -259,7 +259,7 @@ class TestAttachJunctionConfidence:
         }, index=["J1", "J2", "J3"])
         jc = AnnData(
             X=sp.csr_matrix(np.ones((3, 3), dtype=np.float32)),
-            obs=pd.DataFrame(index=ld.tx.obs_names), var=jc_var,
+            obs=pd.DataFrame(index=ld.mod["transcript"].obs_names), var=jc_var,
         )
         ld.mod["junction"] = jc
         return ld
@@ -270,7 +270,7 @@ class TestAttachJunctionConfidence:
             ld, pd.Series({"J1": 0.9, "J3": 0.7}),
         )
         assert n == 2  # J1 + J3 had values
-        conf = ld.jc.var["confidence"]
+        conf = ld.mod["junction"].var["confidence"]
         assert conf.loc["J1"] == 0.9
         assert conf.loc["J3"] == 0.7
         assert pd.isna(conf.loc["J2"])
@@ -287,11 +287,11 @@ class TestAttachJunctionConfidence:
             "confidence": [0.5, 0.8],
         })
         pp.attach_junction_confidence(ld, df)
-        assert ld.jc.var["confidence"].loc["J2"] == 0.8
+        assert ld.mod["junction"].var["confidence"].loc["J2"] == 0.8
 
     def test_missing_columns_raises(self):
         ld = self._ld_with_jc()
-        with pytest.raises(ValidationError, match="missing"):
+        with pytest.raises(ValueError, match="missing"):
             pp.attach_junction_confidence(
                 ld, pd.DataFrame({"foo": ["J1"]}),
             )
@@ -314,10 +314,10 @@ class TestFullLengthRatio:
             [[5, 0, 0, 0], [10, 8, 5, 5], [0, 0, 5, 5]],
             dtype=np.float32,
         ))
-        ld.tx.layers["counts"] = total
-        ld.tx.layers["full_length_counts"] = full
+        ld.mod["transcript"].layers["counts"] = total
+        ld.mod["transcript"].layers["full_length_counts"] = full
         pp.full_length_ratio(ld)
-        ratio = ld.tx.layers["full_length_ratio"]
+        ratio = ld.mod["transcript"].layers["full_length_ratio"]
         # First cell, first tx: 5/10 = 0.5
         assert ratio[0, 0] == pytest.approx(0.5)
         # Zero-total entries → NaN
@@ -325,7 +325,7 @@ class TestFullLengthRatio:
 
     def test_missing_layer_raises(self):
         ld = _make_ld()
-        with pytest.raises(ValidationError, match="not found"):
+        with pytest.raises(ValueError, match="not found"):
             pp.full_length_ratio(ld)
 
 
@@ -337,17 +337,17 @@ class TestFullLengthRatio:
 class TestFilterTranscriptsSqanti:
     def test_drops_listed_categories(self):
         ld = _make_ld()
-        ld.tx.var["sqanti_category"] = ["FSM", "Antisense", "Intergenic", "NIC"]
+        ld.mod["transcript"].var["sqanti_category"] = ["FSM", "Antisense", "Intergenic", "NIC"]
         pp.filter_transcripts(
             ld, min_cells=0, min_counts=0,
             drop_sqanti=("Antisense", "Intergenic"),
         )
         # Should only retain FSM + NIC.
-        assert set(ld.tx.var["sqanti_category"]) == {"FSM", "NIC"}
+        assert set(ld.mod["transcript"].var["sqanti_category"]) == {"FSM", "NIC"}
 
     def test_missing_column_raises(self):
         ld = _make_ld()
-        with pytest.raises(ValidationError, match="classify_sqanti"):
+        with pytest.raises(ValueError, match="classify_sqanti"):
             pp.filter_transcripts(
                 ld, min_cells=0, min_counts=0,
                 drop_sqanti=("Antisense",),
@@ -363,22 +363,22 @@ class TestFilterGenes:
     def test_whitelist_ir_preserves_low_count_gene(self):
         ld = _make_ld()
         # Zero out G2 so it would fail thresholds.
-        ld.gene.X = sp.csr_matrix(np.array(
+        ld.mod["gene"].X = sp.csr_matrix(np.array(
             [[10, 0], [10, 0], [10, 0]], dtype=np.float32,
         ))
         # G2 has a retained-intron biotype? Add one to tx.var:
-        ld.tx.var.loc["Tx_g2_a", "biotype"] = "retained_intron"
+        ld.mod["transcript"].var.loc["Tx_g2_a", "biotype"] = "retained_intron"
         pp.filter_genes(ld, min_counts=5, whitelist_ir=True)
         # G2 should survive despite zero counts (IR whitelist).
-        assert "G2" in ld.gene.var_names
+        assert "G2" in ld.mod["gene"].var_names
 
     def test_without_whitelist_drops_low_count(self):
         ld = _make_ld()
-        ld.gene.X = sp.csr_matrix(np.array(
+        ld.mod["gene"].X = sp.csr_matrix(np.array(
             [[10, 0], [10, 0], [10, 0]], dtype=np.float32,
         ))
         pp.filter_genes(ld, min_counts=5, whitelist_ir=False)
-        assert "G2" not in ld.gene.var_names
+        assert "G2" not in ld.mod["gene"].var_names
 
 
 # ---------------------------------------------------------------------------
@@ -401,7 +401,7 @@ class TestSwitchGrid:
         plt.close(ax.figure)
 
     def test_missing_columns_raises(self):
-        with pytest.raises(ValidationError, match="missing"):
+        with pytest.raises(ValueError, match="missing"):
             pl.switch_grid(switch_df=pd.DataFrame({"foo": [1]}), show=False)
 
 
@@ -413,7 +413,7 @@ class TestSwitchGrid:
 class TestIsoformHeatmapPerCell:
     def test_renders(self):
         ld = _make_ld()
-        ld.gene.obs["cluster"] = ["A", "A", "B"]
+        ld.mod["gene"].obs["cluster"] = ["A", "A", "B"]
         fig = pl.isoform_heatmap_percell(
             ld, "G1", groupby="cluster", show=False,
         )
@@ -422,8 +422,8 @@ class TestIsoformHeatmapPerCell:
 
     def test_no_gene_raises(self):
         ld = _make_ld()
-        ld.gene.obs["cluster"] = ["A", "A", "B"]
-        with pytest.raises(ValidationError, match="no transcripts"):
+        ld.mod["gene"].obs["cluster"] = ["A", "A", "B"]
+        with pytest.raises(ValueError, match="no transcripts"):
             pl.isoform_heatmap_percell(
                 ld, "NONEXISTENT", groupby="cluster", show=False,
             )
@@ -463,9 +463,15 @@ class TestExportUcsc:
 
         ld = _make_ld(catalog=_make_catalog())
         # Make obs_names match the BAM's CB tag for the BC plumbing to succeed.
-        ld.gene.obs_names = pd.Index(["BC-1", "c2", "c3"])
+        ld.mod["gene"].obs_names = pd.Index(["BC-1", "c2", "c3"])
         for mod in ld.mod.values():
-            mod.obs_names = ld.gene.obs_names
+            mod.obs_names = ld.mod["gene"].obs_names
+        # Refresh the global obs index after the mutation, then attach
+        # raw_barcode per plan D17.
+        import mudata
+        with mudata.set_options(pull_on_update=False):
+            ld.update()
+        ld.obs["raw_barcode"] = ["BC", "c2", "c3"]
 
         out_dir = tmp_path / "ucsc_out"
         outputs = ext.export_ucsc(
@@ -490,7 +496,7 @@ class TestExportUcsc:
 class TestScisoxBridge:
     def test_writes_all_files(self, tmp_path):
         ld = _make_ld()
-        ld.gene.obs["cluster"] = ["A", "A", "B"]
+        ld.mod["gene"].obs["cluster"] = ["A", "A", "B"]
         paths = ext.scisox_bridge(ld, tmp_path)
         assert paths["counts"].exists()
         assert paths["metadata"].exists()
@@ -503,5 +509,5 @@ class TestScisoxBridge:
 
     def test_missing_modality_raises(self, tmp_path):
         ld = _make_ld()
-        with pytest.raises(ValidationError, match="not in ldata.mod"):
+        with pytest.raises(ValueError, match="not in ldata.mod"):
             ext.scisox_bridge(ld, tmp_path, modality="event")

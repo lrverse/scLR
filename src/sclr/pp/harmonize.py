@@ -13,9 +13,7 @@ from typing import Iterable, Optional
 import mudata
 import pandas as pd
 
-from sclr._constants import ALL_MODALITIES
-from sclr._exceptions import CellAlignmentError, ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 def harmonize_barcodes(
@@ -44,29 +42,29 @@ def harmonize_barcodes(
     -----
     Mutates ``obs_names`` in place. After harmonization, all targeted
     modalities should agree on barcodes; we re-run the alignment check
-    (the same one ``__init__`` uses) and raise :class:`CellAlignmentError`
+    (the same one ``__init__`` uses) and raise :class:`ValueError`
     if any disagreement remains.
 
     Raises
     ------
-    ValidationError
+    ValueError
         Both ``strip_suffix`` and ``add_suffix`` are ``None`` (nothing to
         do — likely a caller mistake), or an unknown modality name was
         passed.
-    CellAlignmentError
+    ValueError
         Post-harmonization barcodes still don't agree across modalities.
     """
     if strip_suffix is None and add_suffix is None:
-        raise ValidationError(
+        raise ValueError(
             "harmonize_barcodes: at least one of `strip_suffix` or "
             "`add_suffix` must be provided."
         )
 
     targets = list(ldata.mod) if modalities is None else list(modalities)
-    unknown = [m for m in targets if m not in ALL_MODALITIES or m not in ldata.mod]
-    if unknown:
-        raise ValidationError(
-            f"harmonize_barcodes: unknown / absent modalities {unknown}; "
+    absent = [m for m in targets if m not in ldata.mod]
+    if absent:
+        raise ValueError(
+            f"harmonize_barcodes: modalities {absent} not present; "
             f"available: {sorted(ldata.mod)}."
         )
 
@@ -84,10 +82,10 @@ def harmonize_barcodes(
             ad.obs_names = pd.Index(names)
         ldata.update()
 
-    gene_set = set(ldata.gene.obs_names)
+    gene_set = set(ldata.mod["gene"].obs_names)
     for name, ad in ldata.mod.items():
         if set(ad.obs_names) != gene_set:
-            raise CellAlignmentError(
+            raise ValueError(
                 f"harmonize_barcodes: modality {name!r} obs_names still "
                 f"disagree with {'gene'!r} after harmonization. "
                 f"Check that your strip/add suffixes are correct, and that "

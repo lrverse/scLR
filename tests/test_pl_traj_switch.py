@@ -21,7 +21,6 @@ from anndata import AnnData
 import sclr.pl as pl
 import sclr.tl as tl
 from sclr import LongData
-from sclr._exceptions import ValidationError
 
 
 # ---------------------------------------------------------------------------
@@ -226,34 +225,34 @@ class TestCurvesBehaviour:
 
 class TestCurvesValidation:
     def test_missing_payload(self, ldata_after_traj_switch):
-        del ldata_after_traj_switch.gene.uns["traj_switch"]
-        with pytest.raises(ValidationError, match="no key"):
+        del ldata_after_traj_switch.mod["gene"].uns["traj_switch"]
+        with pytest.raises(ValueError, match="no key"):
             pl.traj_switch_curves(
                 ldata_after_traj_switch, gene="G_mid", show=False,
             )
 
     def test_unknown_gene(self, ldata_after_traj_switch):
-        with pytest.raises(ValidationError, match="gene"):
+        with pytest.raises(ValueError, match="gene"):
             pl.traj_switch_curves(
                 ldata_after_traj_switch, gene="G_not_here", show=False,
             )
 
     def test_unknown_lineage_in_single_mode(self, ldata_after_traj_switch):
-        with pytest.raises(ValidationError, match="lineage"):
+        with pytest.raises(ValueError, match="lineage"):
             pl.traj_switch_curves(
                 ldata_after_traj_switch, gene="G_mid",
                 lineage="not_all", show=False,
             )
 
     def test_invalid_smoothing_method(self, ldata_after_traj_switch):
-        with pytest.raises(ValidationError, match="smoothing"):
+        with pytest.raises(ValueError, match="smoothing"):
             pl.traj_switch_curves(
                 ldata_after_traj_switch, gene="G_mid",
                 smoothing="lowess", show=False,
             )
 
     def test_n_bins_too_small(self, ldata_after_traj_switch):
-        with pytest.raises(ValidationError, match="n_bins"):
+        with pytest.raises(ValueError, match="n_bins"):
             pl.traj_switch_curves(
                 ldata_after_traj_switch, gene="G_mid",
                 n_bins=2, show=False,
@@ -274,7 +273,7 @@ class TestCurvesMultiLineage:
         self, ldata_two_lineage_after_traj_switch,
     ):
         # Default 'all' is invalid because lineage_key is set
-        with pytest.raises(ValidationError, match="lineage"):
+        with pytest.raises(ValueError, match="lineage"):
             pl.traj_switch_curves(
                 ldata_two_lineage_after_traj_switch, gene="G1",
                 show=False,
@@ -347,27 +346,27 @@ class TestHeatmapBehaviour:
 
 class TestHeatmapValidation:
     def test_missing_payload(self, ldata_after_traj_switch):
-        del ldata_after_traj_switch.gene.uns["traj_switch"]
-        with pytest.raises(ValidationError, match="no key"):
+        del ldata_after_traj_switch.mod["gene"].uns["traj_switch"]
+        with pytest.raises(ValueError, match="no key"):
             pl.traj_switch_heatmap(ldata_after_traj_switch, show=False)
 
     def test_unknown_lineage(self, ldata_after_traj_switch):
-        with pytest.raises(ValidationError, match="lineage"):
+        with pytest.raises(ValueError, match="lineage"):
             pl.traj_switch_heatmap(
                 ldata_after_traj_switch, lineage="not_all", show=False,
             )
 
     def test_unknown_rank_by(self, ldata_after_traj_switch):
-        with pytest.raises(ValidationError, match="rank_by"):
+        with pytest.raises(ValueError, match="rank_by"):
             pl.traj_switch_heatmap(
                 ldata_after_traj_switch, rank_by="not_a_col", show=False,
             )
 
     def test_no_rows_after_filter(self, ldata_after_traj_switch):
         # Force significance threshold so high that nothing passes
-        df = ldata_after_traj_switch.gene.uns["traj_switch"]["results"]
+        df = ldata_after_traj_switch.mod["gene"].uns["traj_switch"]["results"]
         df["significant"] = False
-        with pytest.raises(ValidationError, match="no rows"):
+        with pytest.raises(ValueError, match="no rows"):
             pl.traj_switch_heatmap(
                 ldata_after_traj_switch, significant_only=True, show=False,
             )

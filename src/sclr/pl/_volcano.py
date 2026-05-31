@@ -20,7 +20,6 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 
-from sclr._exceptions import ValidationError
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import draw_threshold_lines
 
@@ -82,7 +81,7 @@ def validate_category_order(
     seen = set(category_order)
     expected = set(DEFAULT_CATEGORY_ORDER)
     if seen != expected:
-        raise ValidationError(
+        raise ValueError(
             f"{caller}: category_order must be a permutation of "
             f"{sorted(expected)}; got {sorted(seen)}."
         )
@@ -196,7 +195,7 @@ def select_top_for_labels(
     elif label_by == "effect":
         score = np.abs(eff)
     else:
-        raise ValidationError(
+        raise ValueError(
             f"{caller}: label_by must be 'combined', 'p', or 'effect'; "
             f"got {label_by!r}."
         )

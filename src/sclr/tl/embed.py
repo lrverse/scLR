@@ -24,8 +24,7 @@ import numpy as np
 import scanpy as sc
 import scipy.sparse as sp
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 JointEmbeddingMethod = Literal["concat_pca", "mofa"]
 MofaLikelihood = Literal["gaussian", "poisson", "bernoulli"]
@@ -78,22 +77,24 @@ def joint_embedding(
 
     Raises
     ------
-    ModalityMissingError
+    ValueError
         Any modality in ``modalities`` is absent.
     ImportError
         ``method="mofa"`` and ``mofapy2`` not installed.
-    ValidationError
+    ValueError
         ``method="wnn"`` — removed; use :func:`sclr.tl.wnn` directly.
     """
     if copy:
         ldata = ldata.copy()
 
     for m in modalities:
-        ldata.require(m, _caller="tl.joint_embedding")
+        if m not in ldata.mod:
+
+            raise ValueError("tl.joint_embedding" + f" requires modality {m!r}.")
 
     if method == "concat_pca":
         if likelihoods is not None:
-            raise ValidationError(
+            raise ValueError(
                 "tl.joint_embedding: `likelihoods` is MOFA-only; "
                 "drop it when method='concat_pca'."
             )
@@ -103,19 +104,19 @@ def joint_embedding(
             ldata, modalities, n_components, layer, likelihoods, key_added,
         )
     elif method == "wnn":
-        raise ValidationError(
+        raise ValueError(
             "tl.joint_embedding: method='wnn' was removed — WNN's "
             "canonical output is a sparse graph, not a dense embedding. "
             "Call `sclr.tl.wnn(ldata, modalities=[...])` directly."
         )
     else:
-        raise ValidationError(
+        raise ValueError(
             f"tl.joint_embedding: method={method!r} unknown."
         )
 
     # Store on the MuData root and on the gene modality for scanpy compat
     ldata.obsm[key_added] = emb
-    ldata.gene.obsm[key_added] = emb
+    ldata.mod["gene"].obsm[key_added] = emb
     return ldata if copy else None
 
 
@@ -137,7 +138,7 @@ def _concat_pca(
             X = ad.X
         else:
             if layer not in ad.layers:
-                raise ValidationError(
+                raise ValueError(
                     f"tl.joint_embedding(concat_pca): layer {layer!r} not "
                     f"on modality {m!r}."
                 )
@@ -155,7 +156,7 @@ def _concat_pca(
     # scanpy/sklearn arpack requires n_comps < min(n_samples, n_features).
     n_comp = min(n_components, concat.shape[1] - 1, concat.shape[0] - 1)
     if n_comp <= 0:
-        raise ValidationError(
+        raise ValueError(
             "tl.joint_embedding(concat_pca): too few features / cells for PCA."
         )
     pca = sc.tl.pca(concat, n_comps=n_comp, return_info=False)
@@ -184,7 +185,7 @@ def _resolve_likelihoods(
         return ["gaussian"] * len(modalities)
     if isinstance(likelihoods, str):
         if likelihoods not in _VALID_LIKELIHOODS:
-            raise ValidationError(
+            raise ValueError(
                 f"tl.joint_embedding(mofa): likelihoods={likelihoods!r} "
                 f"not in {_VALID_LIKELIHOODS}."
             )
@@ -192,7 +193,7 @@ def _resolve_likelihoods(
     if isinstance(likelihoods, Mapping):
         unknown = set(likelihoods) - set(modalities)
         if unknown:
-            raise ValidationError(
+            raise ValueError(
                 f"tl.joint_embedding(mofa): likelihoods mapping contains "
                 f"unknown modality keys: {sorted(unknown)}."
             )
@@ -200,7 +201,7 @@ def _resolve_likelihoods(
         for m in modalities:
             lk = likelihoods.get(m, "gaussian")
             if lk not in _VALID_LIKELIHOODS:
-                raise ValidationError(
+                raise ValueError(
                     f"tl.joint_embedding(mofa): likelihoods[{m!r}]={lk!r} "
                     f"not in {_VALID_LIKELIHOODS}."
                 )
@@ -209,13 +210,13 @@ def _resolve_likelihoods(
     # Sequence path
     seq = list(likelihoods)
     if len(seq) != len(modalities):
-        raise ValidationError(
+        raise ValueError(
             f"tl.joint_embedding(mofa): likelihoods sequence has length "
             f"{len(seq)} but expected {len(modalities)} (one per modality)."
         )
     for i, lk in enumerate(seq):
         if lk not in _VALID_LIKELIHOODS:
-            raise ValidationError(
+            raise ValueError(
                 f"tl.joint_embedding(mofa): likelihoods[{i}]={lk!r} "
                 f"not in {_VALID_LIKELIHOODS}."
             )
@@ -256,7 +257,7 @@ def _mofa(
             X = ad.X
         else:
             if layer not in ad.layers:
-                raise ValidationError(
+                raise ValueError(
                     f"tl.joint_embedding(mofa): layer {layer!r} not on "
                     f"modality {m!r}."
                 )
@@ -273,7 +274,7 @@ def _mofa(
     n_obs = ldata.n_obs
     n_factors = min(int(n_components), n_obs - 1)
     if n_factors <= 0:
-        raise ValidationError(
+        raise ValueError(
             "tl.joint_embedding(mofa): too few cells for the requested "
             "factor count."
         )

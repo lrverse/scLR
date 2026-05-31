@@ -20,8 +20,6 @@ from anndata import AnnData
 import sclr.tl as tl
 import sclr.pl as pl
 from sclr import LongData, TranscriptCatalog
-from sclr._constants import TSS, TES
-from sclr._exceptions import ValidationError
 
 
 CELLS = ["c_0001-1", "c_0002-1", "c_0003-1", "c_0004-1",
@@ -30,7 +28,7 @@ CELLS = ["c_0001-1", "c_0002-1", "c_0003-1", "c_0004-1",
 
 @pytest.fixture
 def cat_2genes():
-    """1 gene to test alt-TSS on; one helper gene."""
+    """1 gene to test alt-"tss" on; one helper gene."""
     genes = pd.DataFrame({
         "chrom":   ["chr1", "chr1"],
         "start":   [100,    1500],
@@ -77,7 +75,7 @@ def cat_2genes():
 
 @pytest.fixture
 def ld_with_tss(cat_2genes):
-    """LongData + a hand-rolled mod['tss'] with strong A-vs-B alt-TSS
+    """LongData + a hand-rolled mod['tss'] with strong A-vs-B alt-"tss"
     on GENE_PLUS (peak 150 dominates A; peak 700 dominates B)."""
     obs = pd.DataFrame(
         {"cluster": ["A"] * 4 + ["B"] * 4},
@@ -133,7 +131,7 @@ def ld_with_tss(cat_2genes):
     )
     import mudata
     with mudata.set_options(pull_on_update=False):
-        ld.mod[TSS] = tss_ad
+        ld.mod["tss"] = tss_ad
         ld.update()
     return ld
 
@@ -146,9 +144,8 @@ def ld_with_tss(cat_2genes):
 class TestAltTssTest:
     def test_runs_and_writes_payload(self, ld_with_tss):
         tl.alt_tss_test(ld_with_tss, "cluster", method="chi2")
-        assert "alt_tss" in ld_with_tss.tss.uns
-        payload = ld_with_tss.tss.uns["alt_tss"]
-        assert payload["schema_version"] == "1.0"
+        assert "alt_tss" in ld_with_tss.mod["tss"].uns
+        payload = ld_with_tss.mod["tss"].uns["alt_tss"]
         assert payload["source_modality"] == "tss"
         assert isinstance(payload["results"], pd.DataFrame)
 
@@ -157,8 +154,8 @@ class TestAltTssTest:
             ld_with_tss, "cluster", method="chi2",
             min_sites_per_gene=2, min_reads=5,
         )
-        df = ld_with_tss.tss.uns["alt_tss"]["results"]
-        # GENE_PLUS should be in the results — strong alt-TSS by design.
+        df = ld_with_tss.mod["tss"].uns["alt_tss"]["results"]
+        # GENE_PLUS should be in the results — strong alt-"tss" by design.
         assert "GENE_PLUS" in df.index.get_level_values("gene_id")
         gp = df.xs("GENE_PLUS", level="gene_id").iloc[0]
         # χ² with the designed contingency table is highly significant.
@@ -166,22 +163,21 @@ class TestAltTssTest:
 
     def test_dirichlet_multinomial_runs(self, ld_with_tss):
         tl.alt_tss_test(ld_with_tss, "cluster", method="dirichlet_multinomial")
-        df = ld_with_tss.tss.uns["alt_tss"]["results"]
+        df = ld_with_tss.mod["tss"].uns["alt_tss"]["results"]
         assert len(df) >= 1
 
     def test_fisher_runs(self, ld_with_tss):
         tl.alt_tss_test(ld_with_tss, "cluster", method="fisher")
-        df = ld_with_tss.tss.uns["alt_tss"]["results"]
+        df = ld_with_tss.mod["tss"].uns["alt_tss"]["results"]
         assert len(df) >= 1
 
     def test_missing_groupby_raises(self, ld_with_tss):
-        with pytest.raises(ValidationError, match="groupby"):
+        with pytest.raises(ValueError, match="groupby"):
             tl.alt_tss_test(ld_with_tss, "not_a_column")
 
     def test_no_tss_modality_raises(self, ld_with_tss):
-        from sclr._exceptions import ModalityMissingError
-        del ld_with_tss.mod[TSS]
-        with pytest.raises(ModalityMissingError):
+        del ld_with_tss.mod["tss"]
+        with pytest.raises(ValueError):
             tl.alt_tss_test(ld_with_tss, "cluster")
 
 
@@ -193,7 +189,7 @@ class TestAltTssTest:
 class TestAltTesTest:
     def test_runs_on_tes(self, ld_with_tss):
         # Reuse the tss fixture's data shape but expose it as `tes`.
-        tss_ad = ld_with_tss.mod[TSS]
+        tss_ad = ld_with_tss.mod["tss"]
         tes_var = tss_ad.var.rename(
             columns={
                 "tss_position": "tes_position",
@@ -205,10 +201,10 @@ class TestAltTesTest:
         )
         import mudata
         with mudata.set_options(pull_on_update=False):
-            ld_with_tss.mod[TES] = tes_ad
+            ld_with_tss.mod["tes"] = tes_ad
             ld_with_tss.update()
         tl.alt_tes_test(ld_with_tss, "cluster", method="chi2")
-        assert "alt_tes" in ld_with_tss.tes.uns
+        assert "alt_tes" in ld_with_tss.mod["tes"].uns
 
 
 # ===========================================================================
@@ -251,17 +247,17 @@ class TestTssArch:
         plt.close(ax.figure)
 
     def test_empty_gene_returns_axes(self, ld_with_tss):
-        # GENE_MINUS has only 1 TSS peak; tss_arch still renders.
+        # GENE_MINUS has only 1 "tss" peak; tss_arch still renders.
         ax = pl.tss_arch(ld_with_tss, "GENE_MINUS", show=False)
         assert ax is not None
         plt.close(ax.figure)
 
     def test_unknown_gene_raises(self, ld_with_tss):
-        with pytest.raises(ValidationError, match="not in catalog"):
+        with pytest.raises(ValueError, match="not in catalog"):
             pl.tss_arch(ld_with_tss, "BOGUS_GENE", show=False)
 
     def test_modality_validation(self, ld_with_tss):
-        with pytest.raises(ValidationError, match="modality="):
+        with pytest.raises(ValueError, match="modality="):
             pl.tss_arch(ld_with_tss, "GENE_PLUS", modality="bad", show=False)
 
 
@@ -281,8 +277,8 @@ class TestBrowserTssPeaks:
         plt.close(panels["tracks"].figure)
 
     def test_tss_peaks_without_modality_raises(self, ld_with_tss):
-        del ld_with_tss.mod[TSS]
-        with pytest.raises(ValidationError, match="tss_peaks"):
+        del ld_with_tss.mod["tss"]
+        with pytest.raises(ValueError, match="tss_peaks"):
             pl.browser(
                 ld_with_tss, "GENE_PLUS",
                 panels=("tss_peaks", "tracks"),

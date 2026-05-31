@@ -22,22 +22,41 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._constants import JUNCTION, LAYERS_JUNCTION
-from sclr._exceptions import ValidationError
-from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._bc import build_bam_bc_to_cell_from_obs
+from sclr.bam._resolve import resolve_bam_slices
 from sclr.bam._io import BamHandle, open_bam
 from sclr.bam._umi import collect_umi_evidence, umi_majority_vote
-from sclr.core.longdata import LongData
+from lrdata import LongData
+
+
+
+VAR_JUNCTION_COLS: tuple[str, ...] = (
+    "chrom",
+    "start",
+    "end",
+    "strand",
+    "motif",
+    "canonical",
+    "novel",
+    "gene_id",
+    "gene_ids_all",
+    "donor_site",
+    "acceptor_site",
+    "confidence",
+    "maxent_5p",
+    "maxent_3p",
+    "spliceai_donor",
+    "spliceai_acceptor",
+)
 
 
 def derive_junction_matrix(
     ldata: LongData,
-    bam_paths: str | Path | dict[str, str | Path] | Iterable[str | Path],
+    sample_col: str = "sample_name",
     *,
     junctions: pd.DataFrame | None = None,
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    bc_strip_regex: str = r"-\d+$",
     min_mapq: int = 0,
     min_intron_size: int = 30,
     min_reads_per_umi: int = 1,
@@ -48,9 +67,7 @@ def derive_junction_matrix(
     Parameters
     ----------
     ldata
-        Target :class:`LongData` (cells from ``ldata.gene.obs_names``).
-    bam_paths
-        Path(s) — single, iterable, or dict; SUMMED if multiple.
+        Target :class:`LongData` (cells from ``ldata.mod["gene"].obs_names``).
     junctions
         Optional DataFrame constraining the output features. Columns
         ``chrom`` / ``start`` (intron 0-based start) / ``end`` (intron
@@ -70,9 +87,10 @@ def derive_junction_matrix(
     AnnData
         Cells × junctions, sparse int32 ``.X``.
     """
-    paths = _coerce_bam_paths(bam_paths)
-    cells = list(ldata.gene.obs_names)
-    bam_bc_to_cell = build_bam_bc_to_cell(cells, strip_regex=bc_strip_regex)
+    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
+    paths = [_slc.path for _slc in _slices]
+    cells = list(ldata.mod["gene"].obs_names)
+    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cells)
     cell_to_idx = {c: i for i, c in enumerate(cells)}
     n_cells = len(cells)
 
@@ -138,7 +156,7 @@ def derive_junction_matrix(
     adata.uns["recover_metrics"] = dict(metrics)
 
     if write:
-        ldata.mod[JUNCTION] = adata
+        ldata.mod["junction"] = adata
     return adata
 
 
@@ -151,24 +169,11 @@ def derive_junction_matrix(
 _CIGAR_REF_CONSUMING = {0, 2, 3, 7, 8}
 
 
-def _coerce_bam_paths(bam_paths) -> list[Path]:
-    if isinstance(bam_paths, (str, Path)):
-        return [Path(bam_paths)]
-    if isinstance(bam_paths, dict):
-        if not bam_paths:
-            raise ValidationError("derive_junction_matrix: `bam_paths` dict is empty.")
-        return [Path(v) for v in bam_paths.values()]
-    out = [Path(p) for p in bam_paths]
-    if not out:
-        raise ValidationError("derive_junction_matrix: `bam_paths` iterable is empty.")
-    return out
-
-
 def _normalize_junctions(jc: pd.DataFrame) -> pd.DataFrame:
     jc = jc.copy()
     for col in ("chrom", "start", "end", "strand"):
         if col not in jc.columns:
-            raise ValidationError(
+            raise ValueError(
                 f"derive_junction_matrix: `junctions` missing column {col!r}."
             )
     jc["chrom"] = jc["chrom"].astype(str)
@@ -184,7 +189,7 @@ def _normalize_junctions(jc: pd.DataFrame) -> pd.DataFrame:
             name=None,
         )
         if not jc.index.is_unique:
-            raise ValidationError(
+            raise ValueError(
                 "derive_junction_matrix: junction (chrom, start, end, strand) "
                 "tuples are non-unique. Deduplicate first."
             )
@@ -350,9 +355,6 @@ def _build_junction_var(
         "acceptor_site": np.nan,
         "confidence": np.nan,
     }
-    for col in LAYERS_JUNCTION:  # not strictly used here, kept for symmetry
-        pass
-    from sclr._constants import VAR_JUNCTION_COLS
     for col in VAR_JUNCTION_COLS:
         if col not in var.columns:
             var[col] = defaults.get(col, "")

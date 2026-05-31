@@ -51,7 +51,7 @@ def hsic_test(
     ----------
     coords
         ``(n_cells, 2)`` array of spatial coordinates (e.g.,
-        ``ldata.gene.obsm["spatial"]``).
+        ``ldata.mod["gene"].obsm["spatial"]``).
     isoform_ratio
         ``(n_cells, n_genes, K)`` ratio tensor for HSIC-IR (per-gene
         isoform compositions). Required when ``kernel='hsic-ir'``.

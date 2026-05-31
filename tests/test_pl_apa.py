@@ -21,7 +21,6 @@ from anndata import AnnData
 import sclr.pl as pl
 import sclr.tl as tl
 from sclr import LongData
-from sclr._exceptions import ValidationError
 
 
 @pytest.fixture
@@ -128,20 +127,20 @@ class TestApaVolcanoResultFetch:
                 var=pd.DataFrame({"gene_id": ["G1"]}, index=["T1"]),
             ),
         })
-        with pytest.raises(ValidationError, match="mod\\['apa'\\]"):
+        with pytest.raises(ValueError, match="mod\\['apa'\\]"):
             pl.apa_volcano(ld, show=False)
 
     def test_missing_key_raises(self, ldata_apa_with_results):
-        with pytest.raises(ValidationError, match="no key"):
+        with pytest.raises(ValueError, match="no key"):
             pl.apa_volcano(
                 ldata_apa_with_results, key="not_a_key", show=False,
             )
 
     def test_empty_results_raises(self, ldata_apa_with_results):
-        ldata_apa_with_results.apa.uns["apa_test"]["results"] = (
-            ldata_apa_with_results.apa.uns["apa_test"]["results"].iloc[0:0]
+        ldata_apa_with_results.mod["apa"].uns["apa_test"]["results"] = (
+            ldata_apa_with_results.mod["apa"].uns["apa_test"]["results"].iloc[0:0]
         )
-        with pytest.raises(ValidationError, match="empty"):
+        with pytest.raises(ValueError, match="empty"):
             pl.apa_volcano(ldata_apa_with_results, show=False)
 
 
@@ -170,7 +169,7 @@ class TestApaVolcanoCategorisation:
         plt.close(ax.figure)
 
     def test_invalid_category_order_raises(self, ldata_apa_with_results):
-        with pytest.raises(ValidationError, match="permutation"):
+        with pytest.raises(ValueError, match="permutation"):
             pl.apa_volcano(
                 ldata_apa_with_results,
                 category_order=("up", "down"), show=False,
@@ -202,11 +201,11 @@ class TestApaVolcanoLabels:
 
     def test_label_with_site_without_column_raises(self, ldata_apa_with_results):
         # Remove top_site_id to force the error.
-        df = ldata_apa_with_results.apa.uns["apa_test"]["results"]
-        ldata_apa_with_results.apa.uns["apa_test"]["results"] = (
+        df = ldata_apa_with_results.mod["apa"].uns["apa_test"]["results"]
+        ldata_apa_with_results.mod["apa"].uns["apa_test"]["results"] = (
             df.drop(columns=["top_site_id"])
         )
-        with pytest.raises(ValidationError, match="top_site_id"):
+        with pytest.raises(ValueError, match="top_site_id"):
             pl.apa_volcano(
                 ldata_apa_with_results, label_with_site=True,
                 show=False,
@@ -239,14 +238,14 @@ class TestApaPieSmoke:
 
 class TestApaPieDataResolution:
     def test_unknown_gene_raises(self, ldata_apa_with_results):
-        with pytest.raises(ValidationError, match="no polyA sites"):
+        with pytest.raises(ValueError, match="no polyA sites"):
             pl.apa_pie(
                 ldata_apa_with_results, "GENE_NOT_HERE", "cluster",
                 show=False,
             )
 
     def test_missing_groupby_raises(self, ldata_apa_with_results):
-        with pytest.raises(ValidationError, match="groupby"):
+        with pytest.raises(ValueError, match="groupby"):
             pl.apa_pie(
                 ldata_apa_with_results, "GENE_A", "no_such_col",
                 show=False,
@@ -263,14 +262,14 @@ class TestApaPieDataResolution:
 
     def test_wrong_gene_for_site_raises(self, ldata_apa_with_results):
         # polya_B_0 belongs to GENE_B, not GENE_A
-        with pytest.raises(ValidationError, match="not assigned"):
+        with pytest.raises(ValueError, match="not assigned"):
             pl.apa_pie(
                 ldata_apa_with_results, "GENE_A", "cluster",
                 sites=["polya_B_0"], show=False,
             )
 
     def test_unknown_site_raises(self, ldata_apa_with_results):
-        with pytest.raises(ValidationError, match="not in mod"):
+        with pytest.raises(ValueError, match="not in mod"):
             pl.apa_pie(
                 ldata_apa_with_results, "GENE_A", "cluster",
                 sites=["does_not_exist"], show=False,
@@ -300,7 +299,7 @@ class TestApaPieAggregation:
         plt.close(fig)
 
     def test_invalid_aggregate_raises(self, ldata_apa_with_results):
-        with pytest.raises(ValidationError, match="aggregate"):
+        with pytest.raises(ValueError, match="aggregate"):
             pl.apa_pie(
                 ldata_apa_with_results, "GENE_A", "cluster",
                 aggregate="not_real", show=False,
@@ -314,7 +313,7 @@ class TestApaPieAggregation:
         plt.close(fig)
 
     def test_invalid_donut_width_raises(self, ldata_apa_with_results):
-        with pytest.raises(ValidationError, match="donut_width"):
+        with pytest.raises(ValueError, match="donut_width"):
             pl.apa_pie(
                 ldata_apa_with_results, "GENE_A", "cluster",
                 donut=True, donut_width=1.5, show=False,

@@ -20,12 +20,12 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 
-from sclr._exceptions import ValidationError
-from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._bc import build_bam_bc_to_cell_from_obs
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
-from sclr.core.coords import GenomicMapper
-from sclr.core.longdata import LongData
+from sclr.bam._resolve import resolve_bam_slices
+from lrdata._core.coords import GenomicMapper
+from lrdata import LongData
 from sclr.pl._utils import _finalize_fig, require_catalog
 
 
@@ -35,8 +35,8 @@ ClusterBy = Literal["intron_chain", "tss", "polya", "none"]
 def read_stack(
     ldata: LongData,
     gene: str,
-    bam_paths: str | Path | dict[str, str | Path],
     *,
+    sample_col: str = "sample_name",
     groupby: Optional[str] = None,
     cluster_by: ClusterBy = "intron_chain",
     max_reads_per_cluster: int = 75,
@@ -50,7 +50,6 @@ def read_stack(
     pad: int = 50,
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    bc_strip_regex: str = r"-\d+$",
     min_mapq: int = 0,
     color: Optional[dict[str, str]] = None,
     cluster_palette: str = "tab10",
@@ -64,15 +63,17 @@ def read_stack(
     Parameters
     ----------
     ldata
-        :class:`LongData` with a catalog (for gene bounds + mapper).
+        :class:`LongData` with a catalog (for gene bounds + mapper) and
+        BAM provenance registered via :meth:`LongData.add_bam`.
     gene
         Gene ID.
-    bam_paths
-        Path or ``{label -> path}`` dict; see :func:`pl.coverage`.
+    sample_col
+        ``obs`` column carrying the per-cell sample tag used to look up
+        BAM paths in ``ldata.uns['bams']``. Default ``"sample_name"``.
     groupby
-        Column in ``ldata.gene.obs`` to partition a single BAM by.
-        Ignored when ``bam_paths`` is a dict (which already encodes
-        groups).
+        Optional ``ldata.mod["gene"].obs`` column to partition cells
+        into panels. When ``None`` (default), one panel per distinct
+        ``obs[sample_col]`` value is drawn.
     cluster_by
         ``"intron_chain"`` (default) — group reads by their intron set
         (i.e. same splice form). Most informative for isoform structure.
@@ -127,21 +128,21 @@ def read_stack(
     matplotlib.figure.Figure
     """
     if min_reads_per_group < 1:
-        raise ValidationError(
+        raise ValueError(
             f"pl.read_stack: min_reads_per_group={min_reads_per_group}; "
             "must be ≥ 1."
         )
     if max_groups is not None and max_groups < 1:
-        raise ValidationError(
+        raise ValueError(
             f"pl.read_stack: max_groups={max_groups}; must be ≥ 1 or None."
         )
     if row_height_per_read <= 0:
-        raise ValidationError(
+        raise ValueError(
             f"pl.read_stack: row_height_per_read={row_height_per_read}; "
             "must be > 0."
         )
     if max_clusters_per_group is not None and max_clusters_per_group < 1:
-        raise ValidationError(
+        raise ValueError(
             f"pl.read_stack: max_clusters_per_group={max_clusters_per_group}; "
             "must be ≥ 1 or None."
         )
@@ -149,41 +150,36 @@ def read_stack(
     require_catalog(ldata, "pl.read_stack")
     cat = ldata.catalog
     if gene not in cat.genes.index:
-        raise ValidationError(f"pl.read_stack: gene={gene!r} not in catalog.")
+        raise ValueError(f"pl.read_stack: gene={gene!r} not in catalog.")
     if mapper is None:
-        mapper = cat.coords.from_gene(
+        mapper = GenomicMapper.from_gene(cat, 
             gene, intron_scale=intron_scale,
             collapse_introns=collapse_introns, pad=pad,
         )
 
-    bam_label_to_path, cells_per_label = _resolve_groups(
-        ldata, bam_paths, groupby=groupby,
-    )
-    labels = list(bam_label_to_path.keys())
+    panels = _resolve_panels(ldata, sample_col=sample_col, groupby=groupby)
+    labels = [p["label"] for p in panels]
     if not labels:
-        raise ValidationError("pl.read_stack: no groups to plot.")
+        raise ValueError("pl.read_stack: no groups to plot.")
 
     gene_row = cat.genes.loc[gene]
     chrom_user = str(gene_row["chrom"])
     g_start, g_end = mapper.genomic_extent
 
     rows_per_label: dict[str, list[dict]] = {}
-    for label in labels:
-        path = bam_label_to_path[label]
-        cells = cells_per_label.get(label)
-        bam_bc_to_cell = (
-            build_bam_bc_to_cell(cells, strip_regex=bc_strip_regex)
-            if cells is not None
-            else build_bam_bc_to_cell(
-                list(ldata.gene.obs_names), strip_regex=bc_strip_regex
+    for panel in panels:
+        label = panel["label"]
+        reads: list[dict] = []
+        for path, panel_cells in panel["bam_to_cells"].items():
+            bam_bc_to_cell = build_bam_bc_to_cell_from_obs(
+                ldata.obs, cells=panel_cells,
             )
-        )
-        reads = _collect_reads(
-            path=path,
-            chrom_user=chrom_user, g_start=g_start, g_end=g_end,
-            bam_bc_to_cell=bam_bc_to_cell,
-            cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq,
-        )
+            reads.extend(_collect_reads(
+                path=Path(path),
+                chrom_user=chrom_user, g_start=g_start, g_end=g_end,
+                bam_bc_to_cell=bam_bc_to_cell,
+                cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq,
+            ))
         clustered = _cluster_reads(reads, by=cluster_by)
         if max_clusters_per_group is not None and cluster_by != "none":
             clustered = _keep_top_clusters(
@@ -208,7 +204,7 @@ def read_stack(
         surviving.sort(key=lambda l: original_order[l])
     labels = surviving
     if not labels:
-        raise ValidationError(
+        raise ValueError(
             f"pl.read_stack: no group reached min_reads_per_group="
             f"{min_reads_per_group} at gene {gene!r}. Lower the threshold "
             "or drop groupby."
@@ -217,7 +213,7 @@ def read_stack(
     n = max(len(labels), 1)
     rows_total = sum(len(rows_per_label[l]) for l in labels)
     if rows_total == 0:
-        raise ValidationError(
+        raise ValueError(
             f"pl.read_stack: no reads found at {gene!r} across all groups."
         )
     panel_heights = [
@@ -295,31 +291,54 @@ def read_stack(
     return _finalize_fig(fig, show=show, save=save)
 
 
-def _resolve_groups(
+def _resolve_panels(
     ldata: LongData,
-    bam_paths,
     *,
+    sample_col: str,
     groupby: Optional[str],
-) -> tuple[dict[str, Path], dict[str, list[str]]]:
-    """Mirror of :func:`pl.coverage._resolve_clusters`."""
-    if isinstance(bam_paths, dict):
-        if groupby is not None:
-            raise ValidationError(
-                "pl.read_stack: pass EITHER bam_paths dict OR "
-                "(single path, groupby) — not both."
-            )
-        return ({str(k): Path(v) for k, v in bam_paths.items()}, {})
+) -> list[dict]:
+    """Build per-panel ``{bam_path -> [cells]}`` mappings.
+
+    Each returned dict has keys ``label`` (panel title) and
+    ``bam_to_cells`` (one entry per source BAM contributing to that
+    panel). When ``groupby`` is ``None``, panels = distinct sample
+    names. When ``groupby`` is given, panels = distinct values in
+    ``ldata.mod["gene"].obs[groupby]`` and each panel may aggregate
+    reads from multiple sample-level BAMs.
+    """
+    slices = resolve_bam_slices(ldata, sample_col=sample_col)
+    if not slices:
+        return []
     if groupby is None:
-        return {"all": Path(bam_paths)}, {}
-    if groupby not in ldata.gene.obs.columns:
-        raise ValidationError(
+        return [
+            {
+                "label": slc.sample_name,
+                "bam_to_cells": {slc.path: list(slc.cells)},
+            }
+            for slc in slices
+        ]
+    obs = ldata.mod["gene"].obs
+    if groupby not in obs.columns:
+        raise ValueError(
             f"pl.read_stack: groupby={groupby!r} not in gene.obs.columns."
         )
-    groups = ldata.gene.obs[groupby].astype(str)
-    by_label: dict[str, list[str]] = defaultdict(list)
-    for cell, lab in zip(ldata.gene.obs_names, groups):
-        by_label[lab].append(cell)
-    return {lab: Path(bam_paths) for lab in by_label}, dict(by_label)
+    cell_to_path: dict[str, str] = {}
+    for slc in slices:
+        for c in slc.cells:
+            cell_to_path[c] = slc.path
+    groups = obs[groupby].astype(str)
+    panel_buf: dict[str, dict[str, list[str]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for cell, lab in zip(obs.index, groups):
+        path = cell_to_path.get(cell)
+        if path is None:
+            continue
+        panel_buf[lab][path].append(cell)
+    return [
+        {"label": lab, "bam_to_cells": dict(by_path)}
+        for lab, by_path in panel_buf.items()
+    ]
 
 
 def _collect_reads(
@@ -398,7 +417,7 @@ def _cluster_reads(
         for r in reads:
             r["cluster_id"] = 0
     else:
-        raise ValidationError(
+        raise ValueError(
             f"pl.read_stack: cluster_by={by!r}; "
             f"expected 'intron_chain', 'tss', 'polya', or 'none'."
         )

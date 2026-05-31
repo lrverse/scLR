@@ -1,6 +1,6 @@
 """Volcano plot for differential transcript usage results.
 
-Consumes ``ldata.gene.uns[key]['results']`` written by :func:`sclr.tl.dtu`.
+Consumes ``ldata.mod['gene'].uns[key]['results']`` written by :func:`sclr.tl.dtu`.
 The result table is multi-indexed by ``(gene_id, group_a, group_b)``;
 this function plots **one pair** at a time. When the table contains
 exactly one pair, ``group_a`` / ``group_b`` are auto-detected.
@@ -21,8 +21,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec
 from sclr.pl._utils import _finalize_ax, place_labels, prepare_ax
 from sclr.pl._volcano import (
@@ -80,9 +79,9 @@ def dtu_volcano(
     Parameters
     ----------
     ldata
-        Container; reads ``ldata.gene.uns[key]['results']``.
+        Container; reads ``ldata.mod['gene'].uns[key]['results']``.
     key
-        Key under ``ldata.gene.uns`` (default ``"dtu"``; matches the
+        Key under ``ldata.mod['gene'].uns`` (default ``"dtu"``; matches the
         ``key_added`` default of :func:`sclr.tl.dtu`).
     group_a, group_b
         The pairwise comparison to plot. If both are ``None`` and the
@@ -108,7 +107,7 @@ def dtu_volcano(
 
         Labels are drawn only for points categorized as ``up`` or ``down``.
     label_col
-        Column in ``ldata.gene.var`` used as the label text. ``None``
+        Column in ``ldata.mod['gene'].var`` used as the label text. ``None``
         (default) labels with the raw gene_id. Typical use:
         ``label_col="gene_name"``.
     label_kwargs, arrow_kwargs, use_adjusttext
@@ -143,7 +142,7 @@ def dtu_volcano(
 
     Raises
     ------
-    ValidationError
+    ValueError
         DTU results missing, columns missing, group pair ambiguous /
         not found, ``category_order`` invalid.
     """
@@ -217,28 +216,28 @@ def dtu_volcano(
 
 
 def _fetch_results(ldata: LongData, key: str) -> pd.DataFrame:
-    """Fetch and validate ``ldata.gene.uns[key]['results']`` for plotting."""
-    gene_ad = ldata.gene
+    """Fetch and validate ``ldata.mod['gene'].uns[key]['results']`` for plotting."""
+    gene_ad = ldata.mod['gene']
     if key not in gene_ad.uns:
-        raise ValidationError(
-            f"pl.dtu_volcano: ldata.gene.uns has no key {key!r}; available: "
+        raise ValueError(
+            f"pl.dtu_volcano: ldata.mod['gene'].uns has no key {key!r}; available: "
             f"{sorted(gene_ad.uns)}. Run sclr.tl.dtu(...) first."
         )
     payload = gene_ad.uns[key]
     if not isinstance(payload, Mapping) or "results" not in payload:
-        raise ValidationError(
-            f"pl.dtu_volcano: ldata.gene.uns[{key!r}] does not contain a "
+        raise ValueError(
+            f"pl.dtu_volcano: ldata.mod['gene'].uns[{key!r}] does not contain a "
             f"'results' DataFrame (got {type(payload).__name__})."
         )
     df = payload["results"]
     if not isinstance(df, pd.DataFrame):
-        raise ValidationError(
-            f"pl.dtu_volcano: ldata.gene.uns[{key!r}]['results'] must be a "
+        raise ValueError(
+            f"pl.dtu_volcano: ldata.mod['gene'].uns[{key!r}]['results'] must be a "
             f"DataFrame, got {type(df).__name__}."
         )
     if df.empty:
-        raise ValidationError(
-            f"pl.dtu_volcano: ldata.gene.uns[{key!r}]['results'] is empty — "
+        raise ValueError(
+            f"pl.dtu_volcano: ldata.mod['gene'].uns[{key!r}]['results'] is empty — "
             f"nothing to plot. tl.dtu may have rejected every gene "
             f"(check min_gene_total / min_isoforms_per_gene)."
         )
@@ -253,7 +252,7 @@ def _select_pair(
     """Return ``(subset, group_a, group_b)`` for the requested pair."""
     pair_levels = ("group_a", "group_b")
     if not all(lvl in df.index.names for lvl in pair_levels):
-        raise ValidationError(
+        raise ValueError(
             f"pl.dtu_volcano: results index must have levels {pair_levels}; "
             f"got {df.index.names}."
         )
@@ -267,20 +266,20 @@ def _select_pair(
         if len(available_pairs) == 1:
             ga, gb = available_pairs[0]
         else:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.dtu_volcano: multiple group pairs in results "
                 f"({len(available_pairs)}); pass group_a= and group_b= "
                 f"to disambiguate. Available pairs: {available_pairs[:6]}..."
             )
     elif group_a is None or group_b is None:
-        raise ValidationError(
+        raise ValueError(
             "pl.dtu_volcano: pass BOTH group_a and group_b, or neither "
             "(in which case the pair is auto-detected when unique)."
         )
     else:
         ga, gb = group_a, group_b
         if (ga, gb) not in available_pairs:
-            raise ValidationError(
+            raise ValueError(
                 f"pl.dtu_volcano: pair ({ga!r}, {gb!r}) not in results. "
                 f"Available pairs: {available_pairs[:6]}..."
             )
@@ -293,7 +292,7 @@ def _validate_columns(sub: pd.DataFrame, pvalue_col: str, effect_col: str) -> No
     """Raise if the per-pair sub-table lacks ``pvalue_col`` or ``effect_col``."""
     missing = [c for c in (pvalue_col, effect_col) if c not in sub.columns]
     if missing:
-        raise ValidationError(
+        raise ValueError(
             f"pl.dtu_volcano: result columns missing: {missing!r}; "
             f"available: {sorted(sub.columns)}."
         )
@@ -304,17 +303,17 @@ def _resolve_label_text(
     gene_ids: np.ndarray,
     label_col: Optional[str],
 ) -> list[str]:
-    """Map gene IDs to label strings using ``ldata.gene.var[label_col]``.
+    """Map gene IDs to label strings using ``ldata.mod['gene'].var[label_col]``.
 
     Falls back to the raw gene_id when ``label_col`` is ``None`` or when
     a particular gene is missing / NaN in the var column.
     """
     if label_col is None:
         return [str(g) for g in gene_ids]
-    var = ldata.gene.var
+    var = ldata.mod['gene'].var
     if label_col not in var.columns:
-        raise ValidationError(
-            f"pl.dtu_volcano: label_col={label_col!r} not in ldata.gene.var "
+        raise ValueError(
+            f"pl.dtu_volcano: label_col={label_col!r} not in ldata.mod['gene'].var "
             f"columns; available: {list(var.columns)[:8]}..."
         )
     series = var[label_col]

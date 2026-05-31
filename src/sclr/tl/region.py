@@ -32,9 +32,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 # ---------------------------------------------------------------------------
@@ -45,7 +43,7 @@ from sclr.core.longdata import LongData
 def celltype_isoform_matrix(
     ldata: LongData,
     *,
-    modality: str = TRANSCRIPT,
+    modality: str = "transcript",
     celltype_key: str = "cell_type",
     region_key: Optional[str] = None,
     agg: Literal["sum", "mean_psi"] = "sum",
@@ -60,12 +58,12 @@ def celltype_isoform_matrix(
     ----------
     ldata
         :class:`LongData` with ``mod[modality]`` and
-        ``ldata.gene.obs[celltype_key]``.
+        ``ldata.mod["gene"].obs[celltype_key]``.
     modality
         Default ``"transcript"`` — but ``"apa"`` / ``"junction"`` /
         ``"editing"`` are all valid choices.
     celltype_key, region_key
-        Grouping columns on ``ldata.gene.obs``. ``region_key=None``
+        Grouping columns on ``ldata.mod["gene"].obs``. ``region_key=None``
         (default) groups by cell-type only; otherwise by
         ``(celltype, region)``.
     agg
@@ -89,22 +87,22 @@ def celltype_isoform_matrix(
         proportion in ``"mean_psi"`` mode).
     """
     if modality not in ldata.mod:
-        raise ValidationError(
+        raise ValueError(
             f"celltype_isoform_matrix: modality {modality!r} not in ldata.mod."
         )
     ad = ldata.mod[modality]
-    if celltype_key not in ldata.gene.obs.columns:
-        raise ValidationError(
+    if celltype_key not in ldata.mod["gene"].obs.columns:
+        raise ValueError(
             f"celltype_isoform_matrix: gene.obs has no column "
             f"{celltype_key!r}."
         )
-    if region_key is not None and region_key not in ldata.gene.obs.columns:
-        raise ValidationError(
+    if region_key is not None and region_key not in ldata.mod["gene"].obs.columns:
+        raise ValueError(
             f"celltype_isoform_matrix: gene.obs has no column "
             f"{region_key!r}."
         )
     if agg == "mean_psi" and gene_id_col not in ad.var.columns:
-        raise ValidationError(
+        raise ValueError(
             f"celltype_isoform_matrix: agg='mean_psi' needs "
             f"var[{gene_id_col!r}] on the modality."
         )
@@ -113,26 +111,26 @@ def celltype_isoform_matrix(
         X = ad.X
     else:
         if layer not in ad.layers:
-            raise ValidationError(
+            raise ValueError(
                 f"celltype_isoform_matrix: layer {layer!r} not found."
             )
         X = ad.layers[layer]
     X = X.toarray() if sp.issparse(X) else np.asarray(X)
     X = X.astype(np.float64)
 
-    cells = list(ldata.gene.obs_names)
+    cells = list(ldata.mod["gene"].obs_names)
     if list(ad.obs_names) != cells:
         # Should not happen under LongData contract, but defend.
-        raise ValidationError(
+        raise ValueError(
             "celltype_isoform_matrix: obs_names of modality and gene "
             "disagree. Run pp.sync first."
         )
 
-    celltype = ldata.gene.obs[celltype_key].astype(str).to_numpy()
+    celltype = ldata.mod["gene"].obs[celltype_key].astype(str).to_numpy()
     if region_key is None:
         groups = pd.Series(celltype, index=cells)
     else:
-        regions = ldata.gene.obs[region_key].astype(str).to_numpy()
+        regions = ldata.mod["gene"].obs[region_key].astype(str).to_numpy()
         groups = pd.Series(
             [(c, r) for c, r in zip(celltype, regions)],
             index=cells,
@@ -146,7 +144,7 @@ def celltype_isoform_matrix(
             groups=groups, var_names=list(ad.var_names),
         )
     else:
-        raise ValidationError(
+        raise ValueError(
             f"celltype_isoform_matrix: agg={agg!r}; expected 'sum' or 'mean_psi'."
         )
 
@@ -209,7 +207,7 @@ def region_isoform_marker(
     ldata: LongData,
     *,
     groupby: str = "region",
-    modality: str = TRANSCRIPT,
+    modality: str = "transcript",
     method: Literal["die", "wilcoxon", "binom"] = "die",
     restrict_to_celltype: Optional[str] = None,
     celltype_key: Optional[str] = "cell_type",
@@ -225,7 +223,7 @@ def region_isoform_marker(
     Parameters
     ----------
     groupby
-        Column on ``ldata.gene.obs`` carrying the region label.
+        Column on ``ldata.mod["gene"].obs`` carrying the region label.
     modality
         Default ``"transcript"``.
     method
@@ -245,7 +243,7 @@ def region_isoform_marker(
     key_added
         Where the result lands. For ``method="die"``, the
         DIE-results DataFrame is stored at
-        ``ldata.gene.uns[key_added]`` (the gene-feature-axis contract
+        ``ldata.mod["gene"].uns[key_added]`` (the gene-feature-axis contract
         used by :func:`sclr.tl.die`). For wilcoxon / binom, the scanpy
         result is in ``ldata.mod[modality].uns[key_added]``
         (scanpy convention).
@@ -255,28 +253,28 @@ def region_isoform_marker(
     if copy:
         ldata = ldata.copy()
     if modality not in ldata.mod:
-        raise ValidationError(
+        raise ValueError(
             f"region_isoform_marker: modality {modality!r} not in ldata.mod."
         )
-    if groupby not in ldata.gene.obs.columns:
-        raise ValidationError(
+    if groupby not in ldata.mod["gene"].obs.columns:
+        raise ValueError(
             f"region_isoform_marker: gene.obs has no column {groupby!r}."
         )
     target = ldata  # where results ultimately live (caller's object)
     if restrict_to_celltype is not None:
         if celltype_key is None:
-            raise ValidationError(
+            raise ValueError(
                 "region_isoform_marker: restrict_to_celltype requires "
                 "celltype_key= (cannot infer)."
             )
-        if celltype_key not in ldata.gene.obs.columns:
-            raise ValidationError(
+        if celltype_key not in ldata.mod["gene"].obs.columns:
+            raise ValueError(
                 f"region_isoform_marker: gene.obs has no column "
                 f"{celltype_key!r}."
             )
-        labels = ldata.gene.obs[celltype_key].astype(str)
+        labels = ldata.mod["gene"].obs[celltype_key].astype(str)
         if restrict_to_celltype not in set(labels):
-            raise ValidationError(
+            raise ValueError(
                 f"region_isoform_marker: celltype "
                 f"{restrict_to_celltype!r} not in obs[{celltype_key!r}]."
             )
@@ -286,7 +284,6 @@ def region_isoform_marker(
         ldata = _subset_cells(ldata, keep)
 
     if method == "die":
-        from sclr._constants import GENE
         from sclr.tl.die import die as _die
 
         _die(
@@ -302,14 +299,14 @@ def region_isoform_marker(
         # Lift the payload from there to the caller's gene modality so
         # the side-object's result is preserved on the original LongData.
         if target is not ldata:
-            target.mod[GENE].uns[key_added] = ldata.mod[GENE].uns[key_added]
+            target.mod["gene"].uns[key_added] = ldata.mod["gene"].uns[key_added]
     elif method in ("wilcoxon", "binom"):
         import scanpy as sc
 
         # Run rank_genes_groups on the modality directly (it's an
         # AnnData) using the obs column carried over to it.
         ad = ldata.mod[modality].copy()
-        ad.obs[groupby] = ldata.gene.obs[groupby].values
+        ad.obs[groupby] = ldata.mod["gene"].obs[groupby].values
         sc.tl.rank_genes_groups(
             ad, groupby=groupby, method=method,
             key_added=key_added,
@@ -317,7 +314,7 @@ def region_isoform_marker(
         )
         target.mod[modality].uns[key_added] = ad.uns[key_added]
     else:
-        raise ValidationError(
+        raise ValueError(
             f"region_isoform_marker: method={method!r}; "
             f"expected 'die', 'wilcoxon', or 'binom'."
         )

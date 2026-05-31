@@ -128,31 +128,31 @@ def main(argv: list[str] | None = None) -> None:
     print(f"reading {flames_out} via sclr.read_flames")
     ld_full = sclr.read_flames(flames_out)
     print(f"  loaded: {ld_full.n_obs} cells, "
-          f"gene={ld_full.gene.n_vars}, transcript={ld_full.tx.n_vars}")
+          f"gene={ld_full.mod['gene'].n_vars}, transcript={ld_full.mod['transcript'].n_vars}")
 
     # --- subset cells -------------------------------------------------
-    cells = list(ld_full.gene.obs_names[:N_CELLS])
+    cells = list(ld_full.mod['gene'].obs_names[:N_CELLS])
     print(f"  selected cells: {len(cells)}")
 
     # --- subset transcripts: top-N by total expression -----------------
-    tx_sums = np.asarray(ld_full.tx.X.sum(axis=0)).ravel()
+    tx_sums = np.asarray(ld_full.mod['transcript'].X.sum(axis=0)).ravel()
     top_tx_idx = np.argsort(tx_sums)[::-1][:N_TX_TOP]
     top_tx_idx = np.sort(top_tx_idx)
-    selected_tx = list(ld_full.tx.var_names[top_tx_idx])
+    selected_tx = list(ld_full.mod['transcript'].var_names[top_tx_idx])
     print(f"  selected transcripts: {len(selected_tx)} (top by expression)")
 
     # --- subset genes: top-N by expression ----------------------------
-    gene_sums = np.asarray(ld_full.gene.X.sum(axis=0)).ravel()
+    gene_sums = np.asarray(ld_full.mod['gene'].X.sum(axis=0)).ravel()
     top_gene_idx = np.argsort(gene_sums)[::-1][:N_GENE_TOP]
     top_gene_idx = np.sort(top_gene_idx)
-    selected_genes = list(ld_full.gene.var_names[top_gene_idx])
+    selected_genes = list(ld_full.mod['gene'].var_names[top_gene_idx])
     print(f"  selected genes: {len(selected_genes)} (top by expression)")
 
     # --- assemble mini LongData ---------------------------------------
     # We slice the AnnData objects directly and reassemble — no manual
     # X-matrix construction.
-    gene_ad = ld_full.gene[cells, selected_genes].copy()
-    tx_ad = ld_full.tx[cells, selected_tx].copy()
+    gene_ad = ld_full.mod['gene'][cells, selected_genes].copy()
+    tx_ad = ld_full.mod['transcript'][cells, selected_tx].copy()
 
     # Pull gene_id mapping for transcripts from the GTF directly.
     # We use a quick parse here because the full-fixture LongData has no
@@ -170,7 +170,7 @@ def main(argv: list[str] | None = None) -> None:
     # --- write h5mu ---------------------------------------------------
     if OUT_H5MU.exists():
         OUT_H5MU.unlink()
-    ld_mini.write_h5mu(str(OUT_H5MU))
+    sclr.write_h5lr(str(OUT_H5MU), ld_mini)
     print(f"wrote {OUT_H5MU} ({OUT_H5MU.stat().st_size / 1024:.1f} KB)")
 
     # --- write subsetted GTF ------------------------------------------

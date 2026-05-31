@@ -300,6 +300,8 @@ def ldata_for_coupling(coupling_bam):
         ),
     )
     ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat)
+    ld.obs["raw_barcode"] = RAW_BCS
+    ld.add_bam(str(coupling_bam), sample_name="sample1")
     return ld
 
 
@@ -312,21 +314,20 @@ class TestIntraReadCoupling:
 
     def test_runs_and_writes_payload(self, ldata_for_coupling, coupling_bam):
         df = bam.intra_read_coupling(
-            ldata_for_coupling, str(coupling_bam),
+            ldata_for_coupling,
             min_reads_per_pair=10,
         )
         assert isinstance(df, pd.DataFrame)
         assert len(df) >= 1
         assert "intra_read_coupling" in ldata_for_coupling.uns
         payload = ldata_for_coupling.uns["intra_read_coupling"]
-        assert payload["schema_version"] == "1.0"
         assert "results" in payload
         # 3 SE events → 3 pairs
         assert payload["summary"]["n_genes_tested"] == 1
 
     def test_required_columns(self, ldata_for_coupling, coupling_bam):
         df = bam.intra_read_coupling(
-            ldata_for_coupling, str(coupling_bam),
+            ldata_for_coupling,
             min_reads_per_pair=10, compute_mi=True,
         )
         for col in (
@@ -343,7 +344,7 @@ class TestIntraReadCoupling:
         """Event pair A↔B (co-included in TX_111/TX_110, co-excluded in
         TX_001/TX_000) should have phi close to +1."""
         df = bam.intra_read_coupling(
-            ldata_for_coupling, str(coupling_bam),
+            ldata_for_coupling,
             min_reads_per_pair=10,
         )
         # Pick the pair with the largest |phi|
@@ -355,7 +356,7 @@ class TestIntraReadCoupling:
 
     def test_bh_fdr_applied(self, ldata_for_coupling, coupling_bam):
         df = bam.intra_read_coupling(
-            ldata_for_coupling, str(coupling_bam),
+            ldata_for_coupling,
             min_reads_per_pair=10,
         )
         assert df["p_adj"].between(0, 1).all()
@@ -364,7 +365,7 @@ class TestIntraReadCoupling:
 
     def test_event_types_filter(self, ldata_for_coupling, coupling_bam):
         df = bam.intra_read_coupling(
-            ldata_for_coupling, str(coupling_bam),
+            ldata_for_coupling,
             min_reads_per_pair=10, event_types=["SE"],
         )
         assert (df["event_i_type"] == "SE").all()
@@ -372,51 +373,47 @@ class TestIntraReadCoupling:
 
     def test_genes_filter(self, ldata_for_coupling, coupling_bam):
         df = bam.intra_read_coupling(
-            ldata_for_coupling, str(coupling_bam),
+            ldata_for_coupling,
             min_reads_per_pair=10, genes=["G"],
         )
         gene_ids = set(df.index.get_level_values("gene_id"))
         assert gene_ids == {"G"}
 
     def test_no_catalog_raises(self, ldata_for_coupling, coupling_bam):
-        from sclr._exceptions import CatalogError
-        del ldata_for_coupling.uns["catalog"]
-        with pytest.raises(CatalogError, match="no catalog"):
+        ldata_for_coupling.catalog = None
+        with pytest.raises(ValueError, match="no catalog"):
             bam.intra_read_coupling(
-                ldata_for_coupling, str(coupling_bam),
+                ldata_for_coupling,
             )
 
     def test_no_events_raises(self, ldata_for_coupling, coupling_bam):
-        from sclr._exceptions import CatalogError
         ldata_for_coupling.catalog.events = None
-        with pytest.raises(CatalogError, match="no events"):
+        with pytest.raises(ValueError, match="no events"):
             bam.intra_read_coupling(
-                ldata_for_coupling, str(coupling_bam),
+                ldata_for_coupling,
             )
 
     def test_min_events_per_gene_below_2_raises(
         self, ldata_for_coupling, coupling_bam,
     ):
-        from sclr._exceptions import ValidationError
-        with pytest.raises(ValidationError, match="min_events_per_gene"):
+        with pytest.raises(ValueError, match="min_events_per_gene"):
             bam.intra_read_coupling(
-                ldata_for_coupling, str(coupling_bam),
+                ldata_for_coupling,
                 min_events_per_gene=1,
             )
 
     def test_unknown_gene_filter_raises(
         self, ldata_for_coupling, coupling_bam,
     ):
-        from sclr._exceptions import ValidationError
-        with pytest.raises(ValidationError, match="not in the\n.*catalog|< 2 events"):
+        with pytest.raises(ValueError, match="not in the\n.*catalog|< 2 events"):
             bam.intra_read_coupling(
-                ldata_for_coupling, str(coupling_bam),
+                ldata_for_coupling,
                 genes=["NONEXISTENT_GENE"],
             )
 
     def test_chi2_method(self, ldata_for_coupling, coupling_bam):
         df = bam.intra_read_coupling(
-            ldata_for_coupling, str(coupling_bam),
+            ldata_for_coupling,
             min_reads_per_pair=10, method="chi2",
         )
         # chi² is undefined for degenerate 2×2 tables (zero margin) —
@@ -432,7 +429,7 @@ class TestIntraReadCoupling:
         # Ensure the key isn't there beforehand.
         ldata_for_coupling.uns.pop("intra_read_coupling", None)
         df = bam.intra_read_coupling(
-            ldata_for_coupling, str(coupling_bam),
+            ldata_for_coupling,
             min_reads_per_pair=10, write=False,
         )
         assert "intra_read_coupling" not in ldata_for_coupling.uns
@@ -446,9 +443,9 @@ class TestIntraReadCoupling:
 
 class TestHeatmap:
 
-    def _run(self, ldata, bam_path):
+    def _run(self, ldata):
         bam.intra_read_coupling(
-            ldata, str(bam_path), min_reads_per_pair=10,
+            ldata, min_reads_per_pair=10,
         )
         return ldata
 
@@ -459,7 +456,7 @@ class TestHeatmap:
 
         from sclr.pl import intra_read_coupling_heatmap
 
-        ld = self._run(ldata_for_coupling, coupling_bam)
+        ld = self._run(ldata_for_coupling)
         ax = intra_read_coupling_heatmap(ld, "G", show=False)
         assert ax is not None
         # 3 events → 3x3 imshow; assert image exists
@@ -468,20 +465,18 @@ class TestHeatmap:
         plt.close(ax.figure)
 
     def test_unknown_gene_raises(self, ldata_for_coupling, coupling_bam):
-        from sclr._exceptions import ValidationError
         from sclr.pl import intra_read_coupling_heatmap
-        self._run(ldata_for_coupling, coupling_bam)
-        with pytest.raises(ValidationError, match="not in results"):
+        self._run(ldata_for_coupling)
+        with pytest.raises(ValueError, match="not in results"):
             intra_read_coupling_heatmap(
                 ldata_for_coupling, "BOGUS_GENE", show=False,
             )
 
     def test_no_payload_raises(self, ldata_for_coupling):
-        from sclr._exceptions import ValidationError
         from sclr.pl import intra_read_coupling_heatmap
         # Payload never written
         ldata_for_coupling.uns.pop("intra_read_coupling", None)
-        with pytest.raises(ValidationError, match="not found"):
+        with pytest.raises(ValueError, match="not found"):
             intra_read_coupling_heatmap(
                 ldata_for_coupling, "G", show=False,
             )
@@ -491,7 +486,7 @@ class TestHeatmap:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
-        self._run(ldata_for_coupling, coupling_bam)
+        self._run(ldata_for_coupling)
         ax = intra_read_coupling_heatmap(
             ldata_for_coupling, "G", value="log_or", show=False,
         )
@@ -503,34 +498,22 @@ class TestHeatmap:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
-        self._run(ldata_for_coupling, coupling_bam)
+        self._run(ldata_for_coupling)
         ax = intra_read_coupling_heatmap(
             ldata_for_coupling, "G", value="mi", show=False,
         )
         assert ax is not None
         plt.close(ax.figure)
 
-    def test_raster_without_bam_raises(
-        self, ldata_for_coupling, coupling_bam,
-    ):
-        from sclr._exceptions import ValidationError
-        from sclr.pl import intra_read_coupling_heatmap
-        self._run(ldata_for_coupling, coupling_bam)
-        with pytest.raises(ValidationError, match="requires bam_paths"):
-            intra_read_coupling_heatmap(
-                ldata_for_coupling, "G",
-                show_read_raster=True, show=False,
-            )
-
     def test_raster_renders(self, ldata_for_coupling, coupling_bam):
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         from sclr.pl import intra_read_coupling_heatmap
-        self._run(ldata_for_coupling, coupling_bam)
+        self._run(ldata_for_coupling)
         fig = intra_read_coupling_heatmap(
             ldata_for_coupling, "G",
-            show_read_raster=True, bam_paths=str(coupling_bam),
+            show_read_raster=True,
             show=False,
         )
         from matplotlib.figure import Figure

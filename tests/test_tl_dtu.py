@@ -10,7 +10,6 @@ from anndata import AnnData
 
 import sclr.tl as tl
 from sclr import LongData
-from sclr._exceptions import ValidationError
 
 
 @pytest.fixture
@@ -60,7 +59,7 @@ def ldata_dtu():
 class TestDTUChi2:
     def test_recovers_dtu_gene(self, ldata_dtu):
         tl.dtu(ldata_dtu, groupby="cluster", method="chi2")
-        results = ldata_dtu.gene.uns["dtu"]["results"]
+        results = ldata_dtu.mod["gene"].uns["dtu"]["results"]
         # G0 should be highly significant
         g0 = results.xs(("G0", "A", "B"))
         assert g0["p_adj"] < 0.01
@@ -71,23 +70,23 @@ class TestDTUChi2:
 
     def test_writes_uns(self, ldata_dtu):
         tl.dtu(ldata_dtu, groupby="cluster", method="chi2", key_added="my_dtu")
-        assert "my_dtu" in ldata_dtu.gene.uns
-        assert "params" in ldata_dtu.gene.uns["my_dtu"]
-        assert "results" in ldata_dtu.gene.uns["my_dtu"]
+        assert "my_dtu" in ldata_dtu.mod["gene"].uns
+        assert "params" in ldata_dtu.mod["gene"].uns["my_dtu"]
+        assert "results" in ldata_dtu.mod["gene"].uns["my_dtu"]
 
     def test_unknown_method_raises(self, ldata_dtu):
-        with pytest.raises(ValidationError, match="method"):
+        with pytest.raises(ValueError, match="method"):
             tl.dtu(ldata_dtu, groupby="cluster", method="bogus")
 
     def test_missing_groupby_raises(self, ldata_dtu):
-        with pytest.raises(ValidationError, match="groupby"):
+        with pytest.raises(ValueError, match="groupby"):
             tl.dtu(ldata_dtu, groupby="not_a_col", method="chi2")
 
 
 class TestDTUDirichletMultinomial:
     def test_recovers_dtu_gene(self, ldata_dtu):
         tl.dtu(ldata_dtu, groupby="cluster", method="dirichlet_multinomial")
-        results = ldata_dtu.gene.uns["dtu"]["results"]
+        results = ldata_dtu.mod["gene"].uns["dtu"]["results"]
         g0 = results.xs(("G0", "A", "B"))
         assert g0["p_value"] < 0.05  # DM might be a little less powerful
 
@@ -95,7 +94,7 @@ class TestDTUDirichletMultinomial:
 class TestDTUBetaBinomial:
     def test_recovers_dtu_gene(self, ldata_dtu):
         tl.dtu(ldata_dtu, groupby="cluster", method="beta_binomial")
-        results = ldata_dtu.gene.uns["dtu"]["results"]
+        results = ldata_dtu.mod["gene"].uns["dtu"]["results"]
         # Expect G0 to be the most significant; other genes may not be flat
         # in the BB-LRT but G0 should win
         if ("G0", "A", "B") in results.index:
@@ -106,17 +105,17 @@ class TestDTUBetaBinomial:
 class TestDTUPseudobulkGLM:
     def test_runs_and_writes_results(self, ldata_dtu):
         tl.dtu(ldata_dtu, groupby="cluster", method="pseudobulk_glm")
-        results = ldata_dtu.gene.uns["dtu"]["results"]
+        results = ldata_dtu.mod["gene"].uns["dtu"]["results"]
         assert len(results) >= 1
 
 
 class TestDTUReference:
     def test_reference_creates_one_vs_rest(self, ldata_dtu):
         # Add a third group
-        ldata_dtu.gene.obs.loc[ldata_dtu.gene.obs.index[:10], "cluster"] = "C"
-        ldata_dtu.tx.obs.loc[ldata_dtu.tx.obs.index[:10], "cluster"] = "C"
+        ldata_dtu.mod["gene"].obs.loc[ldata_dtu.mod["gene"].obs.index[:10], "cluster"] = "C"
+        ldata_dtu.mod["transcript"].obs.loc[ldata_dtu.mod["transcript"].obs.index[:10], "cluster"] = "C"
         tl.dtu(ldata_dtu, groupby="cluster", method="chi2", reference="A")
-        results = ldata_dtu.gene.uns["dtu"]["results"]
+        results = ldata_dtu.mod["gene"].uns["dtu"]["results"]
         pairs = set(results.index.droplevel("gene_id").unique())
         # A vs others only — both directions absent except (A, B) and (A, C)
         for a, b in pairs:

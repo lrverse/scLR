@@ -15,15 +15,13 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._constants import TRANSCRIPT
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 
 
 def highly_variable_isoforms(
     data: Union[AnnData, LongData],
     *,
-    modality: str = TRANSCRIPT,
+    modality: str = "transcript",
     layer: str = "proportion",
     n_top: int = 2000,
     min_mean_gene_count: int = 5,
@@ -54,7 +52,7 @@ def highly_variable_isoforms(
 
     Raises
     ------
-    ValidationError
+    ValueError
         Layer missing; or ``method`` unknown.
     """
     if copy:
@@ -64,9 +62,11 @@ def highly_variable_isoforms(
         adata = data
         gene_modality_for_filter = None
     elif isinstance(data, LongData):
-        data.require(modality, _caller="pp.highly_variable_isoforms")
+        if modality not in data.mod:
+
+            raise ValueError("pp.highly_variable_isoforms" + f" requires modality {modality!r}.")
         adata = data.mod[modality]
-        gene_modality_for_filter = data.gene if min_mean_gene_count > 0 else None
+        gene_modality_for_filter = data.mod["gene"] if min_mean_gene_count > 0 else None
     else:
         raise TypeError(
             f"highly_variable_isoforms: expected AnnData or LongData, got "
@@ -75,7 +75,7 @@ def highly_variable_isoforms(
 
     if method == "compositional_variance":
         if layer not in adata.layers:
-            raise ValidationError(
+            raise ValueError(
                 f"highly_variable_isoforms: layer {layer!r} missing on "
                 f"transcript modality. Run pp.normalize_proportion(...) first."
             )
@@ -88,7 +88,7 @@ def highly_variable_isoforms(
         with np.errstate(invalid="ignore", divide="ignore"):
             scores = np.where(means > 0, X.var(axis=0) / means, 0.0)
     else:
-        raise ValidationError(
+        raise ValueError(
             f"highly_variable_isoforms: method={method!r} unknown."
         )
 

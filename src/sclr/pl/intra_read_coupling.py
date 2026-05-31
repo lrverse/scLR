@@ -24,7 +24,7 @@ co-splicing visible at a glance.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterable, Literal, Optional, Sequence, Union
+from typing import Literal, Optional, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -32,8 +32,7 @@ import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from sclr._exceptions import ValidationError
-from sclr.core.longdata import LongData
+from lrdata import LongData
 from sclr.pl._utils import _finalize_ax, _finalize_fig
 
 
@@ -64,9 +63,7 @@ def intra_read_coupling_heatmap(
     cmap_sequential: str = "viridis",
     log_or_clip: float = 5.0,
     show_read_raster: bool = False,
-    bam_paths: Optional[
-        "str | Path | dict[str, str | Path] | Iterable[str | Path]"
-    ] = None,
+    sample_col: str = "sample_name",
     max_reads_in_raster: int = 200,
     figsize: Optional[tuple[float, float]] = None,
     ax: Optional[Axes] = None,
@@ -74,6 +71,9 @@ def intra_read_coupling_heatmap(
     save: Union[str, Path, None] = None,
 ) -> Union[Axes, Figure]:
     """Render the per-gene intra-read coupling heatmap.
+
+    BAM paths are resolved from ``ldata.bams`` (via
+    ``obs[sample_col]`` + ``uns['bams']``) when ``show_read_raster=True``.
 
     Parameters
     ----------
@@ -108,11 +108,11 @@ def intra_read_coupling_heatmap(
         rendering. Default 5.0.
     show_read_raster
         When True, also render the (molecules × events) binary
-        evidence raster below the heatmap. Requires ``bam_paths``.
-    bam_paths
-        BAM file(s) for the read raster. Same shape as
-        :func:`sclr.bam.intra_read_coupling`'s ``bam_paths``. Ignored
-        when ``show_read_raster=False``.
+        evidence raster below the heatmap. BAMs are resolved from
+        ``ldata.bams``.
+    sample_col
+        ``obs`` column carrying the per-cell sample tag used to join
+        against ``ldata.uns['bams']`` for path resolution.
     max_reads_in_raster
         Cap on rows in the raster (random subsample); avoids unreadable
         thousands-of-rows displays. Default 200.
@@ -128,27 +128,30 @@ def intra_read_coupling_heatmap(
 
     Raises
     ------
-    ValidationError
+    ValueError
         ``key`` not in ``ldata.uns``; ``gene_id`` absent; ``value`` not
-        supported; raster requested without ``bam_paths``; ``value="mi"``
-        but the payload has no ``mutual_information`` column.
+        supported; ``value="mi"`` but the payload has no
+        ``mutual_information`` column. Raster rendering additionally
+        requires ``ldata.bams`` to be populated (see
+        :meth:`LongData.add_bam`).
     """
     if value not in _VALUE_TO_COLUMN:
-        raise ValidationError(
+        raise ValueError(
             f"intra_read_coupling_heatmap: value={value!r}; expected one "
             f"of {sorted(_VALUE_TO_COLUMN)}."
         )
 
     payload = ldata.uns.get(key)
     if payload is None:
-        raise ValidationError(
+        raise ValueError(
             f"intra_read_coupling_heatmap: ldata.uns[{key!r}] not found. "
-            f"Run `sclr.bam.intra_read_coupling(ldata, bam_paths=...)` first."
+            f"Run `sclr.bam.intra_read_coupling(ldata)` first "
+            f"(with BAMs registered via `ldata.add_bam(...)`)."
         )
 
     df = _extract_results_table(payload)
     if "gene_id" not in (df.index.names or []):
-        raise ValidationError(
+        raise ValueError(
             f"intra_read_coupling_heatmap: results table index has names "
             f"{df.index.names!r}; expected at least a 'gene_id' level."
         )
@@ -157,14 +160,14 @@ def intra_read_coupling_heatmap(
         gene_block = df.xs(gene_id, level="gene_id", drop_level=False)
     except KeyError:
         sample = list(dict.fromkeys(df.index.get_level_values("gene_id")))[:5]
-        raise ValidationError(
+        raise ValueError(
             f"intra_read_coupling_heatmap: gene_id {gene_id!r} not in "
             f"results (sample available: {sample!r})."
         )
 
     val_col = _VALUE_TO_COLUMN[value]
     if val_col not in gene_block.columns:
-        raise ValidationError(
+        raise ValueError(
             f"intra_read_coupling_heatmap: column {val_col!r} not in "
             f"results table (have: {list(gene_block.columns)!r}). For "
             f"value='mi', re-run intra_read_coupling with compute_mi=True."
@@ -176,18 +179,13 @@ def intra_read_coupling_heatmap(
     )
 
     if show_read_raster:
-        if bam_paths is None:
-            raise ValidationError(
-                "intra_read_coupling_heatmap: show_read_raster=True "
-                "requires bam_paths=."
-            )
         return _render_with_raster(
             ldata=ldata, gene_id=gene_id, matrix=matrix, events=events,
             p_adj_matrix=p_adj_matrix, payload=payload,
             value=value, val_col=val_col, sig_threshold=sig_threshold,
             annotate=annotate, cmap_diverging=cmap_diverging,
             cmap_sequential=cmap_sequential,
-            bam_paths=bam_paths,
+            sample_col=sample_col,
             max_reads_in_raster=max_reads_in_raster,
             figsize=figsize, show=show, save=save,
         )
@@ -218,7 +216,7 @@ def _extract_results_table(payload) -> pd.DataFrame:
     if isinstance(payload, pd.DataFrame):
         return payload
     if not isinstance(payload, dict):
-        raise ValidationError(
+        raise ValueError(
             f"intra_read_coupling_heatmap: ldata.uns payload has type "
             f"{type(payload).__name__}; expected dict or DataFrame."
         )
@@ -228,7 +226,7 @@ def _extract_results_table(payload) -> pd.DataFrame:
     tables = payload.get("tables", {})
     if isinstance(tables, dict) and isinstance(tables.get("results"), pd.DataFrame):
         return tables["results"]
-    raise ValidationError(
+    raise ValueError(
         "intra_read_coupling_heatmap: payload has no 'results' DataFrame."
     )
 
@@ -385,7 +383,7 @@ def _render_with_raster(
     annotate: bool,
     cmap_diverging: str,
     cmap_sequential: str,
-    bam_paths,
+    sample_col: str,
     max_reads_in_raster: int,
     figsize: Optional[tuple[float, float]],
     show: bool,
@@ -393,7 +391,7 @@ def _render_with_raster(
 ) -> Figure:
     raster, raster_event_ids = _collect_read_raster(
         ldata=ldata, gene_id=gene_id, events=events,
-        bam_paths=bam_paths, payload_params=payload.get("params", {}),
+        sample_col=sample_col, payload_params=payload.get("params", {}),
     )
     # Subsample rows for readability.
     if raster.shape[0] > max_reads_in_raster:
@@ -475,7 +473,7 @@ def _collect_read_raster(
     ldata: LongData,
     gene_id: str,
     events: list[str],
-    bam_paths,
+    sample_col: str,
     payload_params: dict,
 ) -> tuple[np.ndarray, list[str]]:
     """Re-walk the BAM(s) for one gene only to collect the per-molecule
@@ -488,15 +486,16 @@ def _collect_read_raster(
     """
     from sclr.bam.intra_read_coupling import (
         _STATUS_CONFLICT, _STATUS_EXCL, _STATUS_INCL, _STATUS_NA,
-        _build_event_specs, _coerce_bam_paths, _score_event,
+        _build_event_specs, _score_event,
     )
-    from sclr.bam._bc import build_bam_bc_to_cell
+    from sclr.bam._bc import build_bam_bc_to_cell_from_obs
     from sclr.bam._io import open_bam
+    from sclr.bam._resolve import resolve_bam_slices
     from sclr.bam.junction import _iter_introns
 
     cat = ldata.catalog
     if cat.events is None:
-        raise ValidationError(
+        raise ValueError(
             "intra_read_coupling_heatmap: catalog has no events table."
         )
     events_sub = cat.events.loc[cat.events.index.isin(events)]
@@ -517,18 +516,16 @@ def _collect_read_raster(
 
     cb_tag = payload_params.get("cb_tag", "CB")
     ub_tag = payload_params.get("ub_tag", "UB")
-    bc_strip_regex = payload_params.get("bc_strip_regex", r"-\d+$")
     min_mapq = int(payload_params.get("min_mapq", 0))
     min_intron_size = int(payload_params.get("min_intron_size", 30))
 
-    bam_bc_to_cell = build_bam_bc_to_cell(
-        list(ldata.gene.obs_names), strip_regex=bc_strip_regex,
-    )
-
-    paths = _coerce_bam_paths(bam_paths)
+    slices = resolve_bam_slices(ldata, sample_col=sample_col)
     rows: list[np.ndarray] = []
-    for bam_path in paths:
-        with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
+    for _slc in slices:
+        bam_bc_to_cell = build_bam_bc_to_cell_from_obs(
+            ldata.obs, cells=_slc.cells,
+        )
+        with open_bam(_slc.path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
             bam_chrom = bh.chrom_map({chrom_user}).get(chrom_user)
             if bam_chrom is None:
                 continue
