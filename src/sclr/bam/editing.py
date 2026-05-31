@@ -115,8 +115,8 @@ def recover_editing_from_bam(
     Raises
     ------
     ValueError
-        ``sites`` is missing required columns; ``bam_paths`` is empty;
-        cell-barcode collisions in ``ldata.mod["gene"].obs_names``.
+        ``sites`` is missing required columns; BAM provenance is missing;
+        cell-barcode collisions in ``ldata.obs["raw_barcode"]``.
     FileNotFoundError
         A BAM path doesn't exist.
     """

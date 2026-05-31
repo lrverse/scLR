@@ -231,7 +231,7 @@ def classify_nascent_mature(
         :meth:`LongData.require`).
     ValueError
         ``genes`` references unknown IDs; ``min_reads_per_umi < 1``;
-        ``bam_paths`` empty; ``aggregate_to_gene=True`` and the
+        BAM provenance is missing; ``aggregate_to_gene=True`` and the
         transcript modality lacks a ``var['gene_id']`` column;
         ``exclude_detained_introns`` failed parsing (see
         :func:`_parse_detained_introns`).
@@ -802,5 +802,4 @@ def _parse_detained_introns(
 # ---------------------------------------------------------------------------
 # Local utilities
 # ---------------------------------------------------------------------------
-
 

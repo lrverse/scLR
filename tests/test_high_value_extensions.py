@@ -1,4 +1,4 @@
-"""Integration tests for the six high-value DESIGN.md extensions.
+"""Integration tests for high-value scLR analysis extensions.
 
 Covers:
   - tl.coordinated_splicing(on='event' | 'junction') — Task 22

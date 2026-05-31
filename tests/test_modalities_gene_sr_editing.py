@@ -1,11 +1,10 @@
-"""Schema tests for the v0.1.0b1 additions: gene_sr + editing.
+"""Schema tests for gene_sr + editing modalities.
 
 We verify:
   - constants exposed with correct values
   - LongData accepts both modalities at construction
-  - aliases (.gene_sr, .editing) and probes (has_gene_sr, has_editing)
-  - require() hints mention the new modalities
-  - h5mu round-trip preserves them
+  - modality lookup through ``ld.mod``
+  - h5lr round-trip preserves them
 """
 
 from __future__ import annotations
@@ -169,7 +168,7 @@ class TestAbsent:
 
 
 # ---------------------------------------------------------------------------
-# h5mu round-trip
+# h5lr round-trip
 # ---------------------------------------------------------------------------
 
 
@@ -188,7 +187,7 @@ class TestH5muRoundTrip:
             "gene_sr": gene_sr_adata,
             "editing": editing_adata,
         })
-        out = tmp_path / "all_five.h5mu"
+        out = tmp_path / "all_five.h5lr"
         sclr.write_h5lr(str(out), ld)
         ld2 = sclr.read_h5lr(str(out))
         assert ("gene_sr" in ld2.mod)

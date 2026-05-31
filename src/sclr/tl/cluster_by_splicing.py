@@ -257,8 +257,7 @@ def cluster_by_splicing(
         interleaved column-by-column with the imputed layer before
         PCA — the missingness pattern is informative for splicing-
         landscape clustering. Pass False to PCA-reduce the imputed
-        values alone (legacy behaviour; results will differ from
-        SCASL).
+        values alone; results will differ from SCASL.
     auto_impute
         When True (default), invoke :func:`sclr.pp.knn_impute_psi`
         if ``input_layer`` is missing. Set False to require the

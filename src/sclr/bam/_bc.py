@@ -1,13 +1,12 @@
 """Cell-barcode plumbing between :class:`~lrdata.LongData` cells and BAM tag values.
 
 scLR readers populate ``ldata.obs["raw_barcode"]`` with the canonical
-barcode string the upstream BAM emits in ``CB`` / ``BC`` tags (plan D17).
+barcode string the upstream BAM emits in ``CB`` / ``BC`` tags.
 This module turns that column into a ``{raw_barcode -> obs_name}`` map
 that BAM walkers consume.
 
-The legacy strip-suffix-from-obs_names path is gone: any reader that
-produces a ``LongData`` must populate ``obs["raw_barcode"]`` explicitly
-(every shipped reader does so).
+Any reader that produces a ``LongData`` must populate
+``obs["raw_barcode"]`` explicitly when BAM-backed analyses are expected.
 """
 
 from __future__ import annotations

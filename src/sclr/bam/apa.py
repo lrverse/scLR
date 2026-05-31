@@ -64,7 +64,7 @@ def recover_apa_from_bam(
         ``gene_id``, ``utr_length``, ``ip_motif``, ``window`` (per-site
         override of the global ``window``). Row index becomes ``var_names``;
         non-unique indices are replaced by ``"<chrom>:<pos>:<strand>"``.
-    cb_tag, ub_tag, bc_strip_regex, min_mapq, min_reads_per_umi
+    cb_tag, ub_tag, min_mapq, min_reads_per_umi
         See :func:`sclr.bam.editing.recover_editing_from_bam`.
     window
         ± bp tolerance for assigning a read's 3' end to a polyA site.

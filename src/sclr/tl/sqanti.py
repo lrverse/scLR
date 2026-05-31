@@ -1,6 +1,6 @@
 """SQANTI3-style transcript novelty classification.
 
-DESIGN §4.2 / §5. For every transcript in the query catalog, compare
+For every transcript in the query catalog, compare
 its intron chain against a reference catalog and assign one of the
 nine SQANTI3 structural categories. This module is a faithful
 re-implementation of the SQANTI3 categorization defined in

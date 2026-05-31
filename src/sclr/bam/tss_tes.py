@@ -182,7 +182,7 @@ def recover_tss_tes_from_bam(
     ValueError
         ``end`` not in ``{'5p', '3p'}``, ``cluster_window`` or
         ``min_reads_per_*`` not positive, ``sites`` malformed,
-        ``genes`` contains unknown IDs, ``bam_paths`` empty.
+        ``genes`` contains unknown IDs, BAM provenance is missing.
     """
     if end not in ("5p", "3p"):
         raise ValueError(

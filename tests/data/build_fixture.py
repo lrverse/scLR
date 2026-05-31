@@ -4,7 +4,7 @@ This script uses the production ``sclr.read_flames`` reader (no duplicated
 loading logic) to subset a FLAMESv2 output directory to 50 cells × 5000
 genes × 1000 transcripts, and writes:
 
-  - ``flames_day55_mini.h5mu``   ~2.5 MB
+  - ``flames_day55_mini.h5lr``   ~2.5 MB
   - ``flames_day55_mini.gtf.gz``  GTF subset (~100 KB) covering the
                                   selected 1000 transcripts (plus sibling
                                   transcripts of the same genes), used by
@@ -34,7 +34,7 @@ import scipy.sparse as sp
 import sclr
 
 OUT_DIR = Path(__file__).parent
-OUT_H5MU = OUT_DIR / "flames_day55_mini.h5mu"
+OUT_H5LR = OUT_DIR / "flames_day55_mini.h5lr"
 OUT_GTF = OUT_DIR / "flames_day55_mini.gtf.gz"
 
 N_CELLS = 50
@@ -167,11 +167,11 @@ def main(argv: list[str] | None = None) -> None:
     ld_mini = sclr.LongData({"gene": gene_ad, "transcript": tx_ad})
     print(repr(ld_mini))
 
-    # --- write h5mu ---------------------------------------------------
-    if OUT_H5MU.exists():
-        OUT_H5MU.unlink()
-    sclr.write_h5lr(str(OUT_H5MU), ld_mini)
-    print(f"wrote {OUT_H5MU} ({OUT_H5MU.stat().st_size / 1024:.1f} KB)")
+    # --- write h5lr ---------------------------------------------------
+    if OUT_H5LR.exists():
+        OUT_H5LR.unlink()
+    sclr.write_h5lr(str(OUT_H5LR), ld_mini)
+    print(f"wrote {OUT_H5LR} ({OUT_H5LR.stat().st_size / 1024:.1f} KB)")
 
     # --- write subsetted GTF ------------------------------------------
     # Keep both the explicit selected_tx and any other transcripts of the

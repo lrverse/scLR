@@ -195,8 +195,8 @@ class TestEndToEndProductivity:
         """The motivating case for the rewrite.
 
         Build a +strand transcript with exon sizes [200, 30, 30, 200].
-        Place the stop codon deep in exon 0 (5'-most). The legacy
-        scLR rule asked "is L − S > 55?". Here L = 260 (end of exon
+        Place the stop codon deep in exon 0 (5'-most). A simple
+        distance-only rule asks "is L − S > 55?". Here L = 260 (end of exon
         2 = last junction position), and a stop in exon 0 yields
         L − S = 260 − (deep in 200) which is around 60-200 depending
         on placement — sometimes PRO. FLAIR, by contrast, sees

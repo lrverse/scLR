@@ -1,4 +1,4 @@
-"""Unit tests for ``sclr.core.events.detect_events``."""
+"""Unit tests for ``TranscriptCatalog.detect_events``."""
 
 from __future__ import annotations
 

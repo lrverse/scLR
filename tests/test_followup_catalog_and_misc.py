@@ -467,15 +467,16 @@ class TestExportUcsc:
         for mod in ld.mod.values():
             mod.obs_names = ld.mod["gene"].obs_names
         # Refresh the global obs index after the mutation, then attach
-        # raw_barcode per plan D17.
+        # the BAM provenance and raw barcodes expected by BAM walkers.
         import mudata
         with mudata.set_options(pull_on_update=False):
             ld.update()
         ld.obs["raw_barcode"] = ["BC", "c2", "c3"]
+        ld.add_bam(sorted_path, sample_name="S1")
 
         out_dir = tmp_path / "ucsc_out"
         outputs = ext.export_ucsc(
-            ld, sorted_path, out_dir,
+            ld, out_dir,
             formats=("bedgraph", "bed"),
             normalize="raw",
         )

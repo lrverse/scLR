@@ -74,7 +74,7 @@ def derive_junction_matrix(
         0-based end, exclusive) / ``strand``. Row index becomes the
         ``var_names``. When ``None``, junctions are discovered from
         the BAM and a canonical ID is synthesized.
-    cb_tag, ub_tag, bc_strip_regex, min_mapq, min_reads_per_umi
+    cb_tag, ub_tag, min_mapq, min_reads_per_umi
         See :func:`sclr.bam.editing.recover_editing_from_bam`.
     min_intron_size
         CIGAR-N segments below this length are ignored (STAR default

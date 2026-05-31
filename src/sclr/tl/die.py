@@ -813,7 +813,7 @@ def _dpi_top2_winning_sum(
 def _dpi_max_single(
     delta: np.ndarray, iso_labels: Sequence[str],
 ) -> tuple[float, Optional[str], Optional[str]]:
-    """Single max|Δ| effect-size variant (legacy scLR behaviour).
+    """Single max|Δ| effect-size variant.
 
     Returns the signed Δ with maximum absolute value, plus the
     corresponding isoform label; the second contributor is always None.

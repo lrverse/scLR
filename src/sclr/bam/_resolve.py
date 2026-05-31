@@ -1,14 +1,12 @@
 """Resolve BAM paths from a :class:`~lrdata.LongData` BAM-provenance table.
 
-Every BAM-consuming entry point in :mod:`sclr.bam` (and BAM-backed plot
-functions) routes path resolution through this helper instead of
-accepting a ``bam_paths=`` kwarg. The contract:
+Every BAM-consuming entry point in :mod:`sclr.bam` and BAM-backed plot
+functions routes path resolution through this helper. The contract:
 
 - The provenance lives in ``ldata.obs[sample_col]`` (cell → sample
   identifier) plus ``ldata.uns["bams"]`` (sample identifier → path).
 - The cell barcode used to look up alignments comes from
-  ``ldata.obs["raw_barcode"]`` (canonical column per
-  plan D17). Readers must populate this column.
+  ``ldata.obs["raw_barcode"]``. Readers must populate this column.
 """
 
 from __future__ import annotations

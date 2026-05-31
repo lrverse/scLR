@@ -1,7 +1,6 @@
 """Joint spatial + long-read readers.
 
-DESIGN §3.2. Four spatial entry points, all built on the same
-two-step orchestration:
+Spatial entry points share the same orchestration:
 
   1. Build the long-read :class:`LongData` via a caller-supplied LR
      reader (``read_flames``, ``read_sicelore``, ...). The caller
@@ -32,9 +31,9 @@ from typing import Any, Callable, Mapping, Optional
 import numpy as np
 import pandas as pd
 
+from lrdata import LongData, TranscriptCatalog
 from sclr.core.io import attach_gene_sr
 from sclr.pp.sections import mirror_obsm
-from lrdata import LongData, TranscriptCatalog
 
 
 # ---------------------------------------------------------------------------
@@ -149,11 +148,7 @@ def _attach_spatial(
 
 def _intersect_cells(ldata: LongData, keep: list[str]) -> LongData:
     """Restrict every modality to the listed obs_names (preserving order)."""
-    new_mods = {name: ad[keep].copy() for name, ad in ldata.mod.items()}
-    new_ld = LongData(new_mods)
-    for k, v in ldata.uns.items():
-        new_ld.uns[k] = v
-    return new_ld
+    return ldata[keep, :].copy()
 
 
 def _validate_lr_reader_result(obj: Any, reader_name: str) -> LongData:
@@ -174,7 +169,7 @@ def _forwarded_contract_kwargs(
     sample_col: str,
     sample_meta: "Mapping[str, Any] | None",
 ) -> dict[str, Any]:
-    """Pack scLR Reader Contract kwargs into a forwarding dict.
+    """Pack LongData reader kwargs into a forwarding dict.
 
     Only includes entries whose value is non-default, so that an
     explicit ``lr_kwargs`` from the caller still wins via
@@ -348,7 +343,7 @@ def read_slide_seq_lr(
     require_all_spots
         See :func:`read_visium_lr`.
     catalog, bam_path, sample_name, sample_col, sample_meta
-        Forwarded to ``lr_reader`` per the scLR Reader Contract. Use
+        Forwarded to ``lr_reader``. Use
         ``lr_kwargs`` instead if you want to override the same kwarg
         with a different value per-reader.
     """
@@ -401,7 +396,7 @@ def read_stereo_lr(
     Parameters
     ----------
     catalog, bam_path, sample_name, sample_col, sample_meta
-        Forwarded to ``lr_reader`` per the scLR Reader Contract; see
+        Forwarded to ``lr_reader``; see
         :func:`read_slide_seq_lr`.
     """
     coords_df = _coerce_coords_df(
@@ -446,8 +441,8 @@ def read_slide_tags(
 ):
     """Slide-tags adapter.
 
-    DESIGN §3.2: "accepts standard snRNA-seq h5ad + per-cell spatial
-    CSV (DBSCAN-derived bead coordinates)". Two modes:
+    Accepts a standard snRNA-seq h5ad plus per-cell spatial coordinates
+    in two modes:
 
     1. **SR-only** (``lr_reader=None``): returns an :class:`anndata.AnnData`
        — the snRNA-seq matrix with ``obsm["spatial"]`` populated. Use

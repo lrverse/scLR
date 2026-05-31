@@ -312,7 +312,7 @@ def align_sections(
         raise NotImplementedError(
             "align_sections: method='paste' is delegated to "
             "ext.paste_align (PASTE Zeira et al. Nat Methods 2022). "
-            "That wrapper has not landed yet — see DESIGN §10. "
+            "That wrapper has not landed yet. "
             "Use method='min_distance' or method='image' for now."
         )
     else:

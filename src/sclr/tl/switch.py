@@ -255,8 +255,7 @@ def _resolve_contrasts(
 ) -> list[tuple]:
     """Materialize the contrasts argument into an explicit pair list.
 
-    - ``"auto"`` / ``"extreme"`` ⇒ single pair ``(ref_state, alt_state)``
-      (the legacy single-pair behaviour).
+    - ``"auto"`` / ``"extreme"`` ⇒ single pair ``(ref_state, alt_state)``.
     - ``"pairwise"`` ⇒ every unordered pair of observed states.
     - ``"one_vs_rest"`` ⇒ ``(ref_state, other)`` for every other state.
       Requires ``ref_state`` (use it as the "reference" anchor).
@@ -375,7 +374,7 @@ def switch(
         How many pairwise tests to run:
 
         - ``"auto"`` / ``"extreme"`` (default) — one test of
-          ``(ref_state, alt_state)`` (legacy behaviour).
+          ``(ref_state, alt_state)``.
         - ``"pairwise"`` — every unordered pair of observed states (sorted).
         - ``"one_vs_rest"`` — ``(ref_state, other)`` for every other
           observed state. Requires ``ref_state``.

@@ -116,6 +116,8 @@ class TestMultiSampleDispatch:
         ld2 = sclr.read_isoquant(d2)
         ld = sclr.concat({"S1": ld1, "S2": ld2})
         assert set(ld.mod["gene"].obs["sample_name"].astype(str)) == {"S1", "S2"}
+        assert "sample_name" not in ld1.obs.columns
+        assert "sample_name" not in ld2.obs.columns
 
 
 # ---------------------------------------------------------------------------

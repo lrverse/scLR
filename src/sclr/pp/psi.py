@@ -103,7 +103,7 @@ def compute_psi(
     events = cat.events
     if events is None or len(events) == 0:
         # Empty event modality so downstream code can branch cleanly on
-        # `has_events` instead of `has_events and n_events > 0`.
+        # `'event' in ldata.mod` instead of also checking n_events.
         _attach_empty_event_modality(ldata, requested_types)
         return ldata if copy else None
 
@@ -331,8 +331,8 @@ def _attach_empty_event_modality(
     ldata: LongData, requested_types: set
 ) -> None:
     """When no events match (catalog or filter empty), still create an
-    empty mod['event'] so `has_events` is True and downstream branches
-    don't have to special-case `n_events == 0`."""
+    empty mod['event'] so downstream branches don't have to
+    special-case `n_events == 0`."""
     jc_ad = ldata.mod["junction"]
     var = pd.DataFrame({
         "event_type": pd.Series([], dtype=str),

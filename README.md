@@ -62,23 +62,10 @@ merged = sclr.concat(
 sclr.write_h5lr("merged.h5lr", merged)
 ```
 
-## Migration from < 1.0
+## Data Contract
 
-| Before                                              | After                                                  |
-|-----------------------------------------------------|--------------------------------------------------------|
-| `ld.tx` / `ld.jc` / `ld.event` ...                  | `ld.mod["transcript"]` / `ld.mod["junction"]` / ...    |
-| `ld.has_catalog`                                    | `ld.catalog is not None`                               |
-| `ld.require("transcript")`                          | inline guard: `if "transcript" not in ld.mod: raise …` |
-| `ld.validate(...)`                                  | rely on construction-time alignment + tool guards      |
-| `cat.classify_sqanti(...)`                          | `sclr.tl.classify_sqanti(cat, ...)`                    |
-| `cat.predict_productivity(...)`                     | `sclr.tl.predict_productivity(cat, ...)`               |
-| `cat.score_motifs(...)`                             | `sclr.tl.score_motifs(cat, ...)`                       |
-| `cat.coords.from_gene(gene)`                        | `from lrdata._core.coords import GenomicMapper; GenomicMapper.from_gene(cat, gene)` |
-| `sclr.bam.X(ldata, bam_paths=...)`                  | `ldata.add_bam(path, sample_name=...)`; `sclr.bam.X(ldata)` |
-| reader `provenance=True`                            | always on (kwarg removed)                              |
-| `@accepts_multi_sample` decorator                   | use `sclr.concat([reader(...) for ...])`               |
-| `LongData.read_h5mu` / `.write_h5mu`                | `sclr.read_h5lr` / `sclr.write_h5lr`                   |
-| BAM barcode stripping via `bc_strip_regex`          | `ld.obs["raw_barcode"]` populated by readers (plan D17) |
-
-See [`longdata_scLR_plan.md`](../longdata_scLR_plan.md) for the full
-design rationale.
+`LongData` lives in `lrdata`; scLR functions consume it. Access
+modalities through `ld.mod["gene"]`, `ld.mod["transcript"]`,
+`ld.mod["junction"]`, and so on. Catalog-aware tools use `ld.catalog`.
+BAM-backed tools resolve paths from `ld.bams` and map alignments to
+cells via `ld.obs["raw_barcode"]`.

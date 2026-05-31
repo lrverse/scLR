@@ -128,7 +128,7 @@ def assign_reads_to_transcripts(
         ``ldata`` has no catalog.
     ValueError
         ``min_match_score`` not in ``[0, 1]``; ``genes`` contains
-        unknown IDs; ``bam_paths`` empty.
+        unknown IDs; BAM provenance is missing.
     """
     if not (0.0 <= min_match_score <= 1.0):
         raise ValueError(

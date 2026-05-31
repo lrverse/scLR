@@ -4,8 +4,7 @@ Thin wrapper over :func:`lrdata.concat` that defaults to
 ``join="outer"`` (scanpy convention for cell-axis stacking),
 ``label="sample_name"`` (so the result has the canonical sample-tag
 column), and ``index_unique="-"`` (so per-sample raw barcodes don't
-collide). The BAM-table merging is handled by ``lrdata.concat`` itself
-(D23).
+collide). BAM provenance merging is handled by :func:`lrdata.concat`.
 """
 
 from __future__ import annotations
@@ -14,7 +13,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 import lrdata
-import pandas as pd
 
 from lrdata import LongData
 
@@ -98,15 +96,13 @@ def concat(
                 f"number of inputs ({len(items)})."
             )
         # If an input already has obs[label], it must agree with its key.
+        # Missing columns are left untouched; lrdata.concat receives
+        # explicit keys and creates the result label column.
         for i, (item, key) in enumerate(zip(items, keys_eff)):
             if label not in item.obs.columns:
-                # Stamp the key onto a fresh column so mudata.concat
-                # picks it up uniformly.
-                item.obs[label] = key
                 continue
             vals = item.obs[label].dropna().unique()
             if len(vals) == 0:
-                item.obs[label] = key
                 continue
             if len(vals) > 1 or str(vals[0]) != str(key):
                 raise ValueError(

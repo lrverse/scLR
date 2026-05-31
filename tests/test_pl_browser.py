@@ -151,7 +151,7 @@ class TestDefaultPanels:
 
     def test_default_renders(self, ld_full):
         # Default includes sashimi + coverage + tracks. coverage requires
-        # bam_paths so we drop it for the no-BAM default test.
+        # BAM provenance, so we drop it for the no-BAM default test.
         out = browser(
             ld_full, "G",
             panels=("sashimi", "tracks"),

@@ -5,7 +5,7 @@ dataset (50 cells × 5000 genes × 1000 transcripts), confirming that real-shape
 data — versioned Ensembl IDs, sparse counts, GTF-derived ``gene_id`` mapping —
 flows through the data structure without surprises.
 
-The fixture is built by ``tests/data/build_fixture.py``. The resulting h5mu
+The fixture is built by ``tests/data/build_fixture.py``. The resulting h5lr
 is committed to the repo (~2.5 MB); rebuild it manually only when the upstream
 FLAMES output changes.
 
@@ -20,9 +20,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import sclr
 from sclr import LongData
 
-FIXTURE = Path(__file__).parent / "data" / "flames_day55_mini.h5mu"
+FIXTURE = Path(__file__).parent / "data" / "flames_day55_mini.h5lr"
 
 pytestmark = pytest.mark.skipif(
     not FIXTURE.exists(),
@@ -75,34 +76,26 @@ class TestRealModalities:
 
 
 # ---------------------------------------------------------------------------
-# require() against real data
+# Modality presence against real data
 # ---------------------------------------------------------------------------
 
 
-class TestRealRequire:
-    def test_require_transcript_passes(self, real_ld):
-        real_ld.require("transcript")  # no raise
+class TestRealModalityPresence:
+    def test_transcript_present(self, real_ld):
+        assert "transcript" in real_ld.mod
 
-    def test_require_junction_raises_with_hint(self, real_ld):
-
-        with pytest.raises(ValueError) as exc:
-            real_ld.require("junction", _caller="pl.sashimi")
-        msg = str(exc.value)
-        assert "junction" in msg
-        # hint must name a real way to provide junctions, not a kwarg that
-        # `read_flames` does not accept
-        assert "read_sicelore" in msg
-        assert "load_junctions=True" not in msg
+    def test_junction_absent(self, real_ld):
+        assert "junction" not in real_ld.mod
 
 
 # ---------------------------------------------------------------------------
-# h5mu round-trip on real data
+# h5lr round-trip on real data
 # ---------------------------------------------------------------------------
 
 
 class TestRealRoundTrip:
     def test_write_then_read_preserves_shapes(self, real_ld, tmp_path):
-        out = tmp_path / "roundtrip.h5mu"
+        out = tmp_path / "roundtrip.h5lr"
         sclr.write_h5lr(str(out), real_ld)
         reloaded = sclr.read_h5lr(str(out))
 
@@ -110,10 +103,10 @@ class TestRealRoundTrip:
         assert reloaded.mod["gene"].n_vars == real_ld.mod["gene"].n_vars
         assert reloaded.mod["transcript"].n_vars == real_ld.mod["transcript"].n_vars
         assert "transcript" in reloaded.mod
-        assert not reloaded.has_junctions
+        assert "junction" not in reloaded.mod
 
     def test_write_then_read_preserves_data(self, real_ld, tmp_path):
-        out = tmp_path / "roundtrip.h5mu"
+        out = tmp_path / "roundtrip.h5lr"
         sclr.write_h5lr(str(out), real_ld)
         reloaded = sclr.read_h5lr(str(out))
 
@@ -127,7 +120,7 @@ class TestRealRoundTrip:
         )
 
     def test_write_then_read_preserves_var(self, real_ld, tmp_path):
-        out = tmp_path / "roundtrip.h5mu"
+        out = tmp_path / "roundtrip.h5lr"
         sclr.write_h5lr(str(out), real_ld)
         reloaded = sclr.read_h5lr(str(out))
 
@@ -140,7 +133,7 @@ class TestRealRoundTrip:
         )
 
     def test_write_then_read_preserves_obs_names(self, real_ld, tmp_path):
-        out = tmp_path / "roundtrip.h5mu"
+        out = tmp_path / "roundtrip.h5lr"
         sclr.write_h5lr(str(out), real_ld)
         reloaded = sclr.read_h5lr(str(out))
 
@@ -239,9 +232,9 @@ class TestRealCatalogAndEvents:
         if "catalog" in real_ld.uns:
             ldata_for_coupling.catalog = None
 
-    def test_h5mu_round_trip_with_real_catalog(self, real_ld, tmp_path):
+    def test_h5lr_round_trip_with_real_catalog(self, real_ld, tmp_path):
         """End-to-end: build catalog from the real mini GTF, detect events,
-        write to .h5mu (catalog included), read back, and verify the
+        write to .h5lr (catalog included), read back, and verify the
         catalog survived intact at production scale."""
         from sclr import LongData, TranscriptCatalog
 
@@ -254,13 +247,13 @@ class TestRealCatalogAndEvents:
             {"gene": real_ld.mod["gene"].copy(), "transcript": real_ld.mod["transcript"].copy()},
             catalog=cat,
         )
-        out = tmp_path / "with_real_catalog.h5mu"
+        out = tmp_path / "with_real_catalog.h5lr"
         sclr.write_h5lr(str(out), ld)  # default on_catalog="serialize"
         assert out.exists()
 
         # Round-trip
         reloaded = sclr.read_h5lr(str(out))
-        assert reloaded.has_catalog
+        assert reloaded.catalog is not None
         rc = reloaded.catalog
         # Tables shapes match
         assert len(rc.genes) == len(cat.genes)

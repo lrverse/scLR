@@ -368,7 +368,7 @@ def _check_velocity_layers(ad: AnnData, *, caller: str) -> None:
         if layer not in ad.layers:
             raise ValueError(
                 f"{caller}: required layer {layer!r} not present. Run "
-                "sclr.bam.classify_nascent_mature(ldata, bam_paths, ...) "
+                "sclr.bam.classify_nascent_mature(ldata, ...) "
                 "first — that populates both 'unspliced' and 'spliced'."
             )
     u = ad.layers["unspliced"]

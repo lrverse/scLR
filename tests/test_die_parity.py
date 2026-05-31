@@ -257,10 +257,8 @@ class TestPerGroupMinIsoformsFilter:
 
     def test_can_disable_filter_for_more_permissive_match(self):
         # Same data but min_isoforms_per_group=1 keeps the gene
-        # (scLR's pre-fix permissive behavior).
-        # Wait — the new validator requires min_isoforms_per_group >= 2 so
-        # we cannot reach the legacy permissive behavior. Confirm the
-        # validator triggers.
+        # in a looser interpretation. The validator requires
+        # min_isoforms_per_group >= 2, so confirm it triggers.
         rng = np.random.default_rng(0)
         n_cells = 60
         cells = [f"c_{i}" for i in range(n_cells)]

@@ -1,11 +1,11 @@
-"""BAM-driven derivations into :class:`~sclr.LongData` modalities.
+"""BAM-driven derivations into :class:`~lrdata.LongData` modalities.
 
-DESIGN §7. ``pysam`` is the only hard requirement; the rest of scLR
-does not depend on it. Per Principle 12, importing this subpackage
-does NOT eager-load ``pysam`` — the import succeeds even on systems
-where ``pysam`` is missing — but every public function call here
-goes through :func:`sclr.bam._pysam.require_pysam` and raises
-``ImportError`` with the ``pip install sclr[bam]`` hint if needed.
+Importing this subpackage does not eager-load :mod:`pysam`; public
+functions import it at call time and raise an ``ImportError`` with the
+``pip install sclr[bam]`` hint when needed. BAM-consuming functions
+resolve paths from ``ldata.bams`` and cell-to-sample labels from
+``ldata.obs[sample_col]``. Alignment barcode matching uses
+``ldata.obs["raw_barcode"]``.
 
 Public surface
 --------------
@@ -19,13 +19,12 @@ Public surface
 - :func:`derive_junction_matrix`
 - :func:`intra_read_coupling`
 
-The ``recover_*`` / ``derive_*`` entry points share the same options:
-``bam_paths`` (single, iterable, or dict — summed), ``cb_tag`` /
-``ub_tag``, ``bc_strip_regex``, ``min_mapq``, ``min_reads_per_umi``,
-and ``write=True`` (in-place attach). They return the produced AnnData
-either way. :func:`intra_read_coupling` shares the BAM-walk plumbing
-but returns a DataFrame (per event-pair coupling stats) and writes the
-addon §2.7 payload to ``ldata.uns``.
+The ``recover_*`` / ``derive_*`` entry points share the same BAM-walk
+options: ``sample_col``, ``cb_tag`` / ``ub_tag``, ``min_mapq``,
+``min_reads_per_umi``, and ``write=True`` for in-place attachment. They
+return the produced AnnData either way. :func:`intra_read_coupling`
+shares the BAM-walk plumbing but returns a DataFrame and writes its
+payload to ``ldata.uns``.
 """
 
 from __future__ import annotations

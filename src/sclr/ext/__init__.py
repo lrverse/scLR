@@ -1,8 +1,8 @@
-"""Vendor wrappers + exports (DESIGN §10).
+"""Vendor wrappers and file exporters.
 
 All entries here are opt-in. Functions defer their heavy imports
-(``pyBigWig``, etc.) to call time per Principle 12, so
-``import sclr.ext`` does not require any of them.
+(``pyBigWig``, etc.) to call time, so ``import sclr.ext`` does not
+require any of them.
 """
 
 from sclr.ext.export_ucsc import export_ucsc

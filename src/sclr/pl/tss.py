@@ -129,7 +129,7 @@ def tss_arch(
     if modality not in ldata.mod:
         raise ValueError(
             f"pl.tss_arch: ldata.mod[{modality!r}] not present. Build it "
-            f"via lr.bam.recover_tss_tes_from_bam(ldata, bam_paths, "
+            f"via lr.bam.recover_tss_tes_from_bam(ldata, "
             f"end='{'5p' if modality == 'tss' else '3p'}')."
         )
     if groupby is not None and groupby not in ldata.mod['gene'].obs.columns:

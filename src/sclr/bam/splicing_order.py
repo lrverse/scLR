@@ -143,7 +143,7 @@ def splicing_order(
         ``ldata`` has no catalog.
     ValueError
         ``min_reads_per_pair`` or ``min_informative_per_pair`` not
-        positive; ``genes`` contains unknown IDs; ``bam_paths`` empty.
+        positive; ``genes`` contains unknown IDs; BAM provenance is missing.
     """
     if min_reads_per_pair < 1:
         raise ValueError(

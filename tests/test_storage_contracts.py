@@ -212,13 +212,12 @@ class TestResources:
             sclr.resources.load_rbp_list("not_a_list")
 
 
-class TestH5MURoundTripWithNewPayloads:
-    """h5mu can serialise flat-index payloads but not MultiIndex ones.
+class TestH5LRRoundTripWithPayloads:
+    """h5lr can serialize flat-index payloads but not MultiIndex ones.
 
-    The newer tools (``splicing_variability``,
-    ``differential_variability``) use flat ``feature_id`` indices and
-    round-trip cleanly. The legacy tools (``dtu``, ``die``, ``switch``)
-    use MultiIndex ``(gene_id, group_a, group_b)`` which anndata's HDF5
+    ``splicing_variability`` and ``differential_variability`` use flat
+    ``feature_id`` indices and round-trip cleanly. Tools that store
+    MultiIndex ``(gene_id, group_a, group_b)`` tables hit anndata's HDF5
     layer can't serialize — that's an upstream limitation we document
     here, not enforce a workaround for.
     """
@@ -233,7 +232,7 @@ class TestH5MURoundTripWithNewPayloads:
             n_perms=30, random_state=0,
         )
         with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "roundtrip.h5mu")
+            path = os.path.join(tmp, "roundtrip.h5lr")
             sclr.write_h5lr(path, obj)
             obj2 = sclr.read_h5lr(path)
         for key in ("splicing_variability", "differential_variability", "isoform_state"):

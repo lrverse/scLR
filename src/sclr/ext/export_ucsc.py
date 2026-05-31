@@ -13,12 +13,12 @@ from pathlib import Path
 from typing import Literal, Optional, Sequence
 
 import numpy as np
-import pandas as pd
 
-from sclr.bam._bc import build_bam_bc_to_cell_from_obs
+from lrdata import LongData
+from sclr.bam._bc import build_bam_bc_to_cell
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
-from lrdata import LongData
+from sclr.bam._resolve import BamSlice, resolve_bam_slices
 
 
 CoverageFormat = Literal["bigwig", "bedgraph"]
@@ -27,15 +27,14 @@ BedFormat = Literal["bigbed", "bed"]
 
 def export_ucsc(
     ldata: LongData,
-    bam_paths: dict[str, str | Path] | str | Path,
     out_dir: str | Path,
     *,
     groupby: Optional[str] = None,
+    sample_col: str = "sample_name",
     formats: Sequence[str] = ("bedgraph", "bed"),
     normalize: Literal["cpm", "raw"] = "cpm",
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    bc_strip_regex: str = r"-\d+$",
     min_mapq: int = 0,
     chromsizes: Optional[dict[str, int]] = None,
     bin_size: int = 50,
@@ -46,15 +45,15 @@ def export_ucsc(
     ----------
     ldata
         :class:`LongData` with a catalog (for transcript BED12) and
-        ``mod["gene"]`` for cluster partitioning.
-    bam_paths
-        Single BAM path or ``{cluster -> path}`` dict.
+        BAM provenance in ``ldata.bams``.
     out_dir
         Output directory; created if missing.
     groupby
-        Column on ``ldata.mod["gene"].obs`` for the single-path case (each
-        unique value becomes a cluster). Ignored when ``bam_paths`` is
-        a dict.
+        Optional column on ``ldata.obs`` or ``ldata.mod["gene"].obs``.
+        When provided, one coverage track is written per group.
+    sample_col
+        Column on ``ldata.obs`` used to resolve cells to BAM paths.
+        Default ``"sample_name"``.
     formats
         Tuple selecting which outputs to emit. Allowed:
         ``"bedgraph"`` / ``"bigwig"`` (coverage) and
@@ -62,7 +61,7 @@ def export_ucsc(
     normalize
         ``"cpm"`` (default) — counts per million per cluster;
         ``"raw"`` — raw bin counts.
-    cb_tag, ub_tag, bc_strip_regex, min_mapq
+    cb_tag, ub_tag, min_mapq
         BAM iteration knobs.
     chromsizes
         ``{chrom_name -> length}``. Required for ``"bigwig"`` and
@@ -84,6 +83,10 @@ def export_ucsc(
             f"export_ucsc: unknown formats {bad!r}. Allowed: "
             f"{{'bedgraph','bigwig','bed','bigbed'}}."
         )
+    if normalize not in ("cpm", "raw"):
+        raise ValueError(
+            f"export_ucsc: normalize={normalize!r}; expected 'cpm'/'raw'."
+        )
     binary_requested = any(f in ("bigwig", "bigbed") for f in formats)
     if binary_requested:
         try:
@@ -103,19 +106,22 @@ def export_ucsc(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    clusters = _resolve_clusters(ldata, bam_paths, groupby=groupby)
+    clusters = _resolve_clusters(ldata, sample_col=sample_col, groupby=groupby)
     outputs: dict[str, list[Path]] = {}
 
-    for label, (path, cells) in clusters.items():
-        bam_bc_to_cell = build_bam_bc_to_cell_from_obs(
-            ldata.obs,
-            cells=cells if cells is not None else list(ldata.mod["gene"].obs_names),
-        )
-        coverage_by_chrom = _compute_coverage(
-            path=path, bam_bc_to_cell=bam_bc_to_cell,
-            cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq,
-            bin_size=bin_size,
-        )
+    for label, slices in clusters.items():
+        coverage_by_chrom: dict[str, np.ndarray] = {}
+        for slc in slices:
+            bam_bc_to_cell = build_bam_bc_to_cell(slc.cells, slc.raw_barcodes)
+            coverage = _compute_coverage(
+                path=Path(slc.path),
+                bam_bc_to_cell=bam_bc_to_cell,
+                cb_tag=cb_tag,
+                ub_tag=ub_tag,
+                min_mapq=min_mapq,
+                bin_size=bin_size,
+            )
+            _add_coverage(coverage_by_chrom, coverage)
         if normalize == "cpm":
             total = sum(arr.sum() for arr in coverage_by_chrom.values())
             if total > 0:
@@ -123,10 +129,6 @@ def export_ucsc(
                     coverage_by_chrom[chrom] = (
                         coverage_by_chrom[chrom] / total * 1e6
                     )
-        elif normalize != "raw":
-            raise ValueError(
-                f"export_ucsc: normalize={normalize!r}; expected 'cpm'/'raw'."
-            )
 
         paths: list[Path] = []
         if "bedgraph" in formats:
@@ -162,29 +164,49 @@ def export_ucsc(
 
 def _resolve_clusters(
     ldata: LongData,
-    bam_paths,
     *,
+    sample_col: str,
     groupby: Optional[str],
-) -> dict[str, tuple[Path, Optional[list[str]]]]:
-    """Mirror of pl.coverage._resolve_clusters."""
-    if isinstance(bam_paths, dict):
-        if groupby is not None:
-            raise ValueError(
-                "export_ucsc: pass either {label: path} dict OR "
-                "single path + groupby — not both."
-            )
-        return {str(k): (Path(v), None) for k, v in bam_paths.items()}
+) -> dict[str, list[BamSlice]]:
+    """Resolve BAM slices for each requested UCSC output label."""
     if groupby is None:
-        return {"all": (Path(bam_paths), None)}
-    if groupby not in ldata.mod["gene"].obs.columns:
+        return {"all": resolve_bam_slices(ldata, sample_col=sample_col)}
+
+    cells = list(ldata.mod["gene"].obs_names)
+    if groupby in ldata.obs.columns:
+        groups = ldata.obs.loc[cells, groupby].astype(str)
+    elif groupby in ldata.mod["gene"].obs.columns:
+        groups = ldata.mod["gene"].obs.loc[cells, groupby].astype(str)
+    else:
         raise ValueError(
-            f"export_ucsc: groupby={groupby!r} not in gene.obs.columns."
+            f"export_ucsc: groupby={groupby!r} not in ldata.obs or "
+            f"ldata.mod['gene'].obs."
         )
-    groups = ldata.mod["gene"].obs[groupby].astype(str)
     by_label: dict[str, list[str]] = defaultdict(list)
-    for cell, lab in zip(ldata.mod["gene"].obs_names, groups):
+    for cell, lab in zip(cells, groups):
         by_label[lab].append(cell)
-    return {lab: (Path(bam_paths), cells) for lab, cells in by_label.items()}
+    return {
+        lab: resolve_bam_slices(ldata, sample_col=sample_col, cells=cells)
+        for lab, cells in by_label.items()
+    }
+
+
+def _add_coverage(
+    total: dict[str, np.ndarray],
+    incoming: dict[str, np.ndarray],
+) -> None:
+    """Add per-chromosome coverage arrays, extending bins when needed."""
+    for chrom, arr in incoming.items():
+        if chrom not in total:
+            total[chrom] = arr.copy()
+            continue
+        cur = total[chrom]
+        if cur.shape[0] < arr.shape[0]:
+            expanded = np.zeros(arr.shape[0], dtype=cur.dtype)
+            expanded[: cur.shape[0]] = cur
+            total[chrom] = expanded
+            cur = expanded
+        cur[: arr.shape[0]] += arr
 
 
 def _compute_coverage(

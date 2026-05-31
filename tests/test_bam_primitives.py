@@ -5,7 +5,7 @@ These tests don't open a BAM — they exercise:
   - :func:`sclr.bam.build_chrom_map` — UCSC↔Ensembl normalization
   - :func:`sclr.bam.build_bam_bc_to_cell` — barcode plumbing
   - :func:`sclr.bam.umi_majority_vote` + :func:`collect_umi_evidence`
-    — the DESIGN Principle 4 primitive
+    — UMI-level evidence aggregation
 
 The BAM-backed primitives (open_bam / iter_reads / pileup / recover_*)
 are exercised in ``test_bam_recovery.py``, which synthesizes a tiny

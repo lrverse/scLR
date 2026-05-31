@@ -1,183 +1,71 @@
-# LongData Structure
+# LongData in scLR
 
-`LongData` is scLR's top-level container for long-read single-cell
-transcriptomics. It subclasses `mudata.MuData`, keeps all measurement
-matrices in `.mod`, and adds a fixed modality contract, typed convenience
-aliases, clear modality-missing errors, and a `TranscriptCatalog` stored in
-`.uns["catalog"]`.
+`LongData` is implemented in `lrdata` and re-exported by scLR. scLR
+does not define a second container layer; it provides readers and
+analysis functions that consume `lrdata.LongData`.
 
-## Mental Model
+## Structure
 
 ```text
-LongData  (subclass of mudata.MuData)
+LongData
 |
-+-- .mod                         # modality registry, dict-like
-|   |
-|   +-- "gene"        -- AnnData  # required
-|   |   +-- X                    # cells x genes
-|   |   +-- obs                  # canonical cell metadata
-|   |   +-- var                  # gene metadata
-|   |   +-- layers
-|   |   +-- obsm
-|   |   `-- uns
-|   |
-|   +-- "transcript"  -- AnnData  # required
-|   |   +-- X                    # cells x transcripts / isoforms
-|   |   +-- obs                  # aligned to gene.obs_names
-|   |   +-- var                  # transcript metadata, gene_id, etc.
-|   |   +-- layers               # proportion, clr, full_length_ratio, ...
-|   |   +-- obsm
-|   |   `-- uns
-|   |
-|   +-- "junction"    -- AnnData  # optional
-|   |   +-- X                    # cells x junctions
-|   |   +-- var                  # chrom/start/end/strand/gene_id/...
-|   |   `-- layers               # counts, normalized, log1p, clr
-|   |
-|   +-- "event"       -- AnnData  # optional
-|   |   +-- X                    # cells x splicing events, PSI matrix
-|   |   +-- var                  # event_type, gene_id, alt_region, ...
-|   |   `-- layers               # inclusion, exclusion
-|   |
-|   +-- "gene_sr"     -- AnnData  # optional paired short-read gene matrix
-|   +-- "editing"     -- AnnData  # optional RNA-editing ratio matrix
-|   `-- "apa"         -- AnnData  # optional alternative polyA-site counts
++-- .mod
+|   +-- "gene"        AnnData, cells x genes
+|   +-- "transcript"  AnnData, cells x transcripts
+|   +-- "junction"    AnnData, optional cells x junctions
+|   +-- "event"       AnnData, optional cells x splicing events
+|   +-- "gene_sr"     AnnData, optional short-read gene matrix
+|   +-- "editing"     AnnData, optional editing matrix
+|   `-- "apa"         AnnData, optional polyA-site matrix
 |
-+-- .uns
-|   +-- "catalog"     -- TranscriptCatalog
-|   +-- "provenance"
-|   +-- "bam_paths"
-|   +-- "samples"
-|   +-- "protocol"
-|   `-- tool results: qc, dtu, switch, markers, ...
-|
-+-- alias properties
-|   +-- .gene      -> .mod["gene"]
-|   +-- .tx        -> require("transcript"); .mod["transcript"]
-|   +-- .jc        -> require("junction"); .mod["junction"]
-|   +-- .event     -> require("event"); .mod["event"]
-|   +-- .gene_sr   -> require("gene_sr"); .mod["gene_sr"]
-|   +-- .editing   -> require("editing"); .mod["editing"]
-|   `-- .apa       -> require("apa"); .mod["apa"]
-|
-+-- presence flags
-|   +-- .has_junctions
-|   +-- .has_events
-|   +-- .has_gene_sr
-|   +-- .has_editing
-|   +-- .has_apa
-|   `-- .has_catalog
-|
-`-- helper methods
-    +-- require(...)
-    +-- validate(...)
-    +-- mirror_obsm(...)
-    +-- write_h5mu(...)
-    +-- read_h5mu(...)
-    +-- from_mudata(...)
-    `-- copy(...)
++-- .obs              global cell metadata shared by modalities
++-- .catalog          optional TranscriptCatalog
++-- .uns["bams"]      optional BAM provenance table
+`-- .obs["raw_barcode"] optional BAM barcode emitted by upstream alignments
 ```
 
-In short:
+Every modality must contain the same cells. `LongData` reorders
+modalities when the cell sets match and raises when a modality has
+different cells.
 
-```text
-LongData does not directly store expression matrices.
-LongData organizes multiple AnnData modalities and enforces that they share cells.
-Each modality owns its own X / obs / var / layers.
-The TranscriptCatalog lives in uns["catalog"], not in .mod.
-```
+## Access
 
-## Access Patterns
-
-When a modality is present, the alias and MuData-style access return the same
-`AnnData` object:
+Use MuData-style access:
 
 ```python
-ld.tx is ld["transcript"] is ld.mod["transcript"]
+ld.mod["gene"]
+ld.mod["transcript"]
+"junction" in ld.mod
+ld.catalog is not None
 ```
 
-The difference is error behavior. scLR aliases call `require()` for optional
-or defensively checked modalities, so missing modalities raise
-`ModalityMissingError` with a useful hint. Direct MuData access raises the
-normal mapping error.
-
-| Access | Code path | Returns | Missing modality behavior | Recommended use |
-|---|---|---|---|---|
-| `ld.tx` | `LongData.tx -> require("transcript") -> ld.mod["transcript"]` | transcript `AnnData` | `ModalityMissingError` | scLR code and user-facing workflows |
-| `ld["transcript"]` | inherited `MuData.__getitem__` | transcript `AnnData` | usually `KeyError` | MuData-compatible access |
-| `ld.mod["transcript"]` | direct modality mapping | transcript `AnnData` | usually `KeyError` | low-level/debug access |
-| `ld.catalog` | `ld.uns["catalog"]` | `TranscriptCatalog` | `CatalogError` | catalog-aware tools |
-
-The alias implementation is deliberately simple:
+scLR analysis functions should guard only for the modalities they
+actually need:
 
 ```python
-@property
-def tx(self) -> AnnData:
-    self.require(TRANSCRIPT, _caller="LongData.tx")
-    return self.mod[TRANSCRIPT]
+if "junction" not in ld.mod:
+    raise ValueError("this tool requires ld.mod['junction']")
 ```
 
-`TRANSCRIPT` is the constant string `"transcript"`, so conceptually:
+## BAM Provenance
+
+BAM paths are optional and live on the container:
 
 ```python
-@property
-def tx(self):
-    self.require("transcript", _caller="LongData.tx")
-    return self.mod["transcript"]
+ld = sclr.read_flames("flames_out", bam_path="sample.bam")
+ld.add_bam("other.bam", sample_name="other")
 ```
 
-`ld["transcript"]` is inherited from `mudata.MuData`:
+The BAM table is `ld.bams`, backed by `ld.uns["bams"]`, with one row per
+`(sample_col, sample_name, path)`. Cells point to BAM rows through
+`ld.obs[sample_col]`, usually `ld.obs["sample_name"]`. BAM walkers map
+alignment barcode tags to cells with `ld.obs["raw_barcode"]`.
+
+## IO
+
+Use scLR's re-exported lrdata IO helpers:
 
 ```python
-def __getitem__(self, index):
-    if isinstance(index, str):
-        return self.mod[index]
-    else:
-        return MuData(self, as_view=True, index=index)
+sclr.write_h5lr("sample.h5lr", ld)
+ld = sclr.read_h5lr("sample.h5lr")
 ```
-
-## Modality Contract
-
-| Modality key | Alias | Required | Presence flag | Main payload |
-|---|---|---:|---|---|
-| `"gene"` | `ld.gene` | Yes | not needed | cells x genes |
-| `"transcript"` | `ld.tx` | Yes | no `has_transcripts`; it is required | cells x transcripts / isoforms |
-| `"junction"` | `ld.jc` | No | `ld.has_junctions` | cells x splice junctions |
-| `"event"` | `ld.event` | No | `ld.has_events` | cells x splicing events, PSI in `.X` |
-| `"gene_sr"` | `ld.gene_sr` | No | `ld.has_gene_sr` | paired short-read gene matrix |
-| `"editing"` | `ld.editing` | No | `ld.has_editing` | RNA-editing ratios |
-| `"apa"` | `ld.apa` | No | `ld.has_apa` | polyA-site / APA counts |
-
-`LongData` accepts only these modality keys. Unknown keys raise
-`ValidationError` during construction.
-
-## Construction Invariants
-
-At construction time, `LongData` enforces the structural invariants that make
-cross-modality analysis predictable:
-
-| Invariant | Behavior |
-|---|---|
-| `"gene"` and `"transcript"` are required | Missing either raises `ModalityMissingError`. |
-| Every modality value must be `AnnData` | Non-`AnnData` values raise `ValidationError`. |
-| Unknown modality keys are rejected | Keys outside the scLR modality contract raise `ValidationError`. |
-| Cells must match across modalities | Set mismatches in `obs_names` raise `CellAlignmentError`. |
-| Cell order must match by default | Order mismatch raises when `strict=True`. |
-| `strict=False` can reorder modalities | If cell sets match, non-gene modalities are reordered to match `gene.obs_names`. |
-
-## Where Metadata Lives
-
-Container-level metadata lives in `ld.uns`, not as custom top-level attributes.
-Important keys include:
-
-| Key | Meaning |
-|---|---|
-| `ld.uns["catalog"]` | `TranscriptCatalog`, accessed as `ld.catalog` |
-| `ld.uns["provenance"]` | reader/tool provenance |
-| `ld.uns["bam_paths"]` | BAM path references, opened on demand |
-| `ld.uns["samples"]` | sample metadata |
-| `ld.uns["protocol"]` | assay protocol metadata |
-| `ld.uns["qc"]`, `ld.uns["dtu"]`, etc. | tool outputs |
-
-The design keeps `LongData` close to `MuData` while making scLR's biological
-contract explicit.

@@ -20,7 +20,7 @@ Methods
     Pearson χ² on the (groups × polyA-sites) contingency table.
     Fast and the natural default for medium-to-large read totals.
 
-``"dirichlet_multinomial"`` (alias ``"em"`` per DESIGN nomenclature)
+``"dirichlet_multinomial"`` (alias ``"em"``)
     Dirichlet-Multinomial likelihood-ratio of "shared α across
     groups" vs "separate α per group". Principled for sparse "apa"
     matrices where many sites have few reads; handles fractional

@@ -80,7 +80,7 @@ def open_bam(
     FileNotFoundError
         ``path`` does not exist.
     ImportError
-        ``pysam`` is not installed (call-time, per DESIGN Principle 12).
+        ``pysam`` is not installed.
     """
     p = Path(path)
     if not p.exists():

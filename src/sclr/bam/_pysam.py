@@ -1,10 +1,10 @@
 """Lazy ``pysam`` import gateway.
 
-Per DESIGN Principle 12, scLR's top-level ``import sclr`` must not
-require ``pysam``. Anything in ``sclr.bam`` calls :func:`require_pysam`
-at function entry so the error surfaces at call time, naming the install
-extra explicitly. No try/except fallbacks: if ``pysam`` is absent, the
-caller gets a clean :class:`ImportError`.
+scLR's top-level ``import sclr`` must not require ``pysam``. Anything in
+``sclr.bam`` calls :func:`require_pysam` at function entry so the error
+surfaces at call time, naming the install extra explicitly. No
+try/except fallbacks: if ``pysam`` is absent, the caller gets a clean
+:class:`ImportError`.
 """
 
 from __future__ import annotations

@@ -295,10 +295,8 @@ def resolve_group_pairs(
     - explicit list ``[(a, b), ...]``: user-specified pairs are validated
       to refer to known labels.
 
-    The legacy single-arg signature (``reference=None`` ⇒ all pairs)
-    is preserved as a special case of ``contrasts="pairwise"``; when
-    ``reference`` is provided AND ``contrasts="pairwise"``, the call is
-    interpreted as one-vs-rest for backward compatibility.
+    When ``reference`` is provided with ``contrasts="pairwise"``, the
+    call is interpreted as one-vs-rest.
     """
     labels_sorted = sorted({str(x) for x in labels if x is not None})
     if not labels_sorted:
@@ -307,7 +305,6 @@ def resolve_group_pairs(
         if contrasts == "pairwise" and reference is None:
             return [(a, b) for a, b in combinations(labels_sorted, 2)]
         if contrasts == "pairwise" and reference is not None:
-            # backward-compat: legacy `reference` ⇒ one-vs-rest
             if reference not in labels_sorted:
                 raise ValueError(
                     f"resolve_group_pairs: reference={reference!r} not in "

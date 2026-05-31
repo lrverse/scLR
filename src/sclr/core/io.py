@@ -46,11 +46,9 @@ import scipy.io
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr.core._reader_utils import load_upstream_qc_sidecar
-from lrdata import TranscriptCatalog
-from lrdata import LongData
+from lrdata import LongData, TranscriptCatalog
 from sclr.bam.apa import VAR_APA_COLS
-
+from sclr.core._reader_utils import load_upstream_qc_sidecar
 
 
 VAR_GENE_SR_COLS: tuple[str, ...] = (
@@ -175,7 +173,7 @@ def _resolve_catalog(
     gtf: "Path | None",
     reader_name: str,
 ) -> "TranscriptCatalog | None":
-    """Enforce the reader catalog/build_catalog/gtf strict matrix (plan §scLR Reader Contract).
+    """Resolve reader catalog inputs without silent precedence rules.
 
     ============= ============== ============ ===========================================
     ``catalog``   ``build_catalog`` ``gtf``    Behavior
@@ -226,7 +224,7 @@ def _build_long_data(
     sample_meta: "Mapping[str, Any] | None" = None,
     reader_name: str = "reader",
 ) -> LongData:
-    """Assemble aligned modalities into a LongData per the scLR Reader Contract.
+    """Assemble aligned modalities into a :class:`~lrdata.LongData`.
 
     Parameters
     ----------
@@ -237,12 +235,11 @@ def _build_long_data(
         Optional list of upstream-pipeline barcode strings aligned by
         position with the *aligned* cells (i.e. one entry per
         ``obs_names`` row of the canonical-order LongData). When
-        provided, stored as ``ldata.obs["raw_barcode"]`` per plan D17.
+        provided, stored as ``ldata.obs["raw_barcode"]``.
         When ``None``, ``obs["raw_barcode"]`` is left to whatever the
         modality ``obs`` already contains.
     catalog, build_catalog, gtf
-        Catalog construction follows the strict 7-row matrix in
-        :func:`_resolve_catalog`.
+        Catalog construction follows :func:`_resolve_catalog`.
     bam_path, sample_name, sample_col
         BAM provenance kwargs forwarded to the ``LongData``
         constructor; their semantics are identical to those of
@@ -289,13 +286,17 @@ def _build_long_data(
                 .to_numpy()
             )
 
+    sample_key = sample_name
+    if sample_key is None and bam_path is not None:
+        sample_key = Path(bam_path).stem
+
     if sample_meta is not None:
-        if sample_name is None:
+        if sample_key is None:
             raise ValueError(
-                f"{reader_name}: sample_meta requires sample_name to be set."
+                f"{reader_name}: sample_meta requires sample_name or bam_path."
             )
         meta_store = ld.uns.setdefault("sample_meta", {})
-        meta_store[sample_name] = dict(sample_meta)
+        meta_store[sample_key] = dict(sample_meta)
 
     return ld
 
@@ -1158,7 +1159,7 @@ _SICELORE_LABELS: dict[str, str] = {
 
 
 def _resolve_sicelore_file(path: Path, prefix: str, suffix: str) -> Path:
-    """Find ``<prefix>_<suffix>.txt`` or ``.txt.gz`` (DESIGN §3.2 fix).
+    """Find ``<prefix>_<suffix>.txt`` or ``.txt.gz``.
 
     sicelore v2 emits plain ``.txt``; some pipelines gzip after the fact
     to save space. Either is acceptable.
@@ -1607,13 +1608,14 @@ def read_visium_sr(
     platform
         Value to stamp on ``var["platform"]`` — recorded so multiple SR
         sources can coexist in different LongData instances.
-    catalog, bam_path, sample_name, sample_col, sample_meta
-        Accepted for API uniformity with the LongData-building readers
-        (scLR Reader Contract). ``sample_name`` / ``sample_col`` are
-        stamped onto ``obs`` so downstream concat can group by sample;
-        ``sample_meta`` is stashed under ``uns["sample_meta"]``;
-        ``bam_path`` is recorded in the provenance entry; ``catalog``
-        is unused (this reader returns a bare AnnData, not a LongData).
+    catalog, bam_path
+        Not accepted because this reader returns a bare
+        :class:`anndata.AnnData`; catalog and BAM provenance belong on
+        :class:`~lrdata.LongData`.
+    sample_name, sample_col, sample_meta
+        ``sample_name`` / ``sample_col`` are stamped onto ``obs`` so
+        downstream concat can group by sample. ``sample_meta`` is
+        stored under ``uns["sample_meta"]``.
 
     Returns
     -------
@@ -1622,6 +1624,18 @@ def read_visium_sr(
         no spatial coords attached (use ``adata.obsm["spatial"] = ...``
         separately if you have them).
     """
+    if catalog is not None:
+        raise ValueError(
+            "read_visium_sr returns AnnData and cannot attach a "
+            "TranscriptCatalog. Pass catalog= to a LongData-building reader."
+        )
+    if bam_path is not None:
+        raise ValueError(
+            "read_visium_sr returns AnnData and cannot store BAM provenance. "
+            "Attach BAMs to LongData via the reader's bam_path= or "
+            "LongData.add_bam(...)."
+        )
+
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"read_visium_sr: path not found: {p}")
@@ -1818,12 +1832,14 @@ def read_oarfish(
         When True, attach inferential replicates as
         ``adata.uns["infreps"]`` (a 3-D array). Silent when no
         ``.infreps.npz`` is found.
-    catalog, bam_path, sample_name, sample_col, sample_meta
-        Accepted for API uniformity with the LongData-building readers
-        (scLR Reader Contract). ``sample_name`` / ``sample_col`` are
-        stamped onto ``obs`` so downstream concat can group by sample;
-        ``sample_meta`` is stashed under ``uns["sample_meta"]``;
-        ``bam_path`` / ``catalog`` are recorded in the provenance entry.
+    catalog, bam_path
+        Not accepted because this reader returns a bare
+        :class:`anndata.AnnData`; catalog and BAM provenance belong on
+        :class:`~lrdata.LongData`.
+    sample_name, sample_col, sample_meta
+        ``sample_name`` / ``sample_col`` are stamped onto ``obs`` so
+        downstream concat can group by sample. ``sample_meta`` is
+        stored under ``uns["sample_meta"]``.
 
     Returns
     -------
@@ -1838,6 +1854,19 @@ def read_oarfish(
         Required ``.count.mtx`` / ``.barcodes.txt`` / ``.features.txt``
         missing.
     """
+    if catalog is not None:
+        raise ValueError(
+            "read_oarfish returns AnnData and cannot attach a "
+            "TranscriptCatalog. Pass catalog= to a LongData-building reader "
+            "or to the downstream refit step."
+        )
+    if bam_path is not None:
+        raise ValueError(
+            "read_oarfish returns AnnData and cannot store BAM provenance. "
+            "Attach BAMs to LongData via the reader's bam_path= or "
+            "LongData.add_bam(...)."
+        )
+
     path = Path(path)
     if not path.is_dir():
         raise FileNotFoundError(f"oarfish output dir not found: {path}")
@@ -1896,9 +1925,6 @@ def read_oarfish(
             )
         ad.uns.setdefault("sample_meta", {})[sample_name] = dict(sample_meta)
 
-    inputs = [mtx, bc, feat]
-    if "infreps" in ad.uns:
-        inputs.append(path / f"{prefix}.infreps.npz")
     return ad
 
 
@@ -1929,8 +1955,7 @@ def read_targeted_panel(
       - ``mod["gene"].obs["on_target_frac"]`` — per-cell on-panel reads /
         total reads.
       - ``ldata.uns["panel"]`` — dict with ``genes`` (list[str] of panel
-        gene IDs / names) and ``bed_path`` (str). Reserved key per
-        DESIGN §12.1.
+        gene IDs / names) and ``bed_path`` (str).
 
     Parameters
     ----------

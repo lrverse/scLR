@@ -1,12 +1,11 @@
-"""Schema tests for the "apa" modality (RNA-only scope, post-DESIGN-rewrite).
+"""Schema tests for the "apa" modality.
 
 Mirrors the structure of ``test_modalities_gene_sr_editing.py``:
 
   - constants exposed with correct values
   - LongData accepts "apa" at construction
-  - alias ``.apa`` + probe ``has_apa``
-  - ``require()`` hint mentions "apa"
-  - h5mu round-trip preserves "apa" + layers + var
+  - modality lookup through ``ld.mod["apa"]``
+  - h5lr round-trip preserves "apa" + layers + var
 
 All fixtures are synthetic; no external data dependency.
 """
@@ -81,7 +80,7 @@ class TestConstants:
 
 
 # ---------------------------------------------------------------------------
-# Construction + aliases + probes
+# Construction + modality presence
 # ---------------------------------------------------------------------------
 
 
@@ -140,7 +139,7 @@ class TestConstruction:
 
 
 # ---------------------------------------------------------------------------
-# require()
+# Presence
 # ---------------------------------------------------------------------------
 
 
@@ -151,7 +150,7 @@ class TestPresence:
 
 
 # ---------------------------------------------------------------------------
-# h5mu round-trip
+# h5lr round-trip
 # ---------------------------------------------------------------------------
 
 
@@ -160,7 +159,7 @@ class TestH5muRoundTrip:
         ld = LongData(
             {"gene": gene_adata, "transcript": tx_adata, "apa": apa_adata}
         )
-        out = tmp_path / "with_apa.h5mu"
+        out = tmp_path / "with_apa.h5lr"
         sclr.write_h5lr(str(out), ld)
 
         ld2 = sclr.read_h5lr(str(out))
@@ -198,7 +197,7 @@ class TestH5muRoundTrip:
                 "apa": apa_adata,
             }
         )
-        out = tmp_path / "five.h5mu"
+        out = tmp_path / "five.h5lr"
         sclr.write_h5lr(str(out), ld)
 
         ld2 = sclr.read_h5lr(str(out))
