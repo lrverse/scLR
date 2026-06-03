@@ -18,7 +18,7 @@ import pandas as pd
 
 from sclr.bam._bc import build_bam_bc_to_cell
 from sclr.bam._chrom import build_chrom_map
-from sclr.bam._io import BamHandle
+from sclr.bam._io import BamHandle, iter_reads
 
 
 @dataclass(slots=True)
@@ -140,29 +140,16 @@ def pileup(
         umi_total: dict[tuple[str, str], int] = defaultdict(int)
         m = sp.metrics
 
-        for read in af.fetch(chrom_bam, ref0, ref0 + 1):
-            m["reads_total"] = m.get("reads_total", 0) + 1
-            if read.is_unmapped or read.is_secondary or read.is_supplementary:
-                m["reads_skipped_flag"] = m.get("reads_skipped_flag", 0) + 1
-                continue
-            if read.mapping_quality < min_mapq:
-                m["reads_skipped_mapq"] = m.get("reads_skipped_mapq", 0) + 1
-                continue
-            try:
-                bc_raw = read.get_tag(cb_tag)
-            except KeyError:
-                m["reads_no_bc"] = m.get("reads_no_bc", 0) + 1
-                continue
-            cell = bam_bc_to_cell.get(bc_raw)
-            if cell is None:
-                m["reads_bc_filtered"] = m.get("reads_bc_filtered", 0) + 1
-                continue
-            try:
-                umi = read.get_tag(ub_tag)
-            except KeyError:
-                m["reads_no_umi"] = m.get("reads_no_umi", 0) + 1
-                continue
-
+        for read, cell, umi in iter_reads(
+            bam,
+            alignment_iter=af.fetch(chrom_bam, ref0, ref0 + 1),
+            bam_bc_to_cell=bam_bc_to_cell,
+            min_mapq=min_mapq,
+            drop_no_umi=True,
+            metrics=m,
+        ):
+            if not umi:
+                continue  # already counted by iter_reads as reads_empty_umi
             umi_total[(cell, umi)] += 1
 
             base = _base_at_ref_pos(read, ref0)

@@ -19,9 +19,8 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr.bam._bc import build_bam_bc_to_cell_from_obs
-from sclr.bam._resolve import resolve_bam_slices
-from sclr.bam._io import BamHandle, iter_reads, open_bam
+from sclr.bam._resolve import resolve_bam_context
+from sclr.bam._io import iter_reads, open_bam
 from sclr.bam._umi import collect_umi_evidence, umi_majority_vote
 from lrdata import LongData
 
@@ -84,13 +83,8 @@ def recover_apa_from_bam(
         )
     sites = _normalize_apa_sites(sites)
 
-    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
-
-    paths = [_slc.path for _slc in _slices]
-    cells = list(ldata.mod["gene"].obs_names)
-    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cells)
-    cell_to_idx = {c: i for i, c in enumerate(cells)}
-    n_cells = len(cells)
+    ctx = resolve_bam_context(ldata, sample_col=sample_col)
+    n_cells = ctx.n_cells
     n_sites = len(sites)
 
     # Pre-index sites by (bam_chrom, strand) so each read does one
@@ -114,7 +108,7 @@ def recover_apa_from_bam(
     counts = sp.lil_matrix((n_cells, n_sites), dtype=np.int32)
     metrics: dict[str, int] = defaultdict(int)
 
-    for bam_path in paths:
+    for bam_path in ctx.paths:
         with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
             # We iterate reads per BAM contig, so we invert build_chrom_map's
             # (user → bam) direction to look up the user-side site bucket.
@@ -131,8 +125,8 @@ def recover_apa_from_bam(
                     user_chrom=user_chrom,
                     sites_by_chrom_strand=sites_by_chrom_strand,
                     per_site_window=per_site_window,
-                    bam_bc_to_cell=bam_bc_to_cell,
-                    cell_to_idx=cell_to_idx,
+                    bam_bc_to_cell=ctx.bam_bc_to_cell,
+                    cell_to_idx=ctx.cell_to_idx,
                     min_mapq=min_mapq,
                     min_reads_per_umi=min_reads_per_umi,
                     counts=counts,
@@ -143,7 +137,7 @@ def recover_apa_from_bam(
     proportion = _normalize_proportion_within_gene(counts_csr, sites)
 
     var = _build_apa_var(sites)
-    obs = pd.DataFrame(index=pd.Index(cells, name=None))
+    obs = pd.DataFrame(index=pd.Index(ctx.cells, name=None))
     adata = AnnData(
         X=counts_csr,
         obs=obs,
@@ -267,30 +261,16 @@ def _process_apa_chrom(
 
     triples: list[tuple[str, str, int]] = []
     af = bh.af
-    cb_tag = bh.cb_tag
-    ub_tag = bh.ub_tag
 
-    for read in af.fetch(bam_chrom):
-        metrics["reads_total"] += 1
-        if read.is_unmapped or read.is_secondary or read.is_supplementary:
-            metrics["reads_skipped_flag"] += 1
-            continue
-        if read.mapping_quality < min_mapq:
-            metrics["reads_skipped_mapq"] += 1
-            continue
-        try:
-            bc_raw = read.get_tag(cb_tag)
-        except KeyError:
-            metrics["reads_no_bc"] += 1
-            continue
-        cell = bam_bc_to_cell.get(bc_raw)
-        if cell is None:
-            metrics["reads_bc_filtered"] += 1
-            continue
-        try:
-            umi = read.get_tag(ub_tag)
-        except KeyError:
-            metrics["reads_no_umi"] += 1
+    for read, cell, umi in iter_reads(
+        bh,
+        alignment_iter=af.fetch(bam_chrom),
+        bam_bc_to_cell=bam_bc_to_cell,
+        min_mapq=min_mapq,
+        drop_no_umi=True,
+        metrics=metrics,
+    ):
+        if not umi:
             continue
 
         # The read's 3' end on the forward reference:

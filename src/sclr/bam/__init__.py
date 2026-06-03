@@ -32,6 +32,7 @@ from __future__ import annotations
 from sclr.bam._bc import build_bam_bc_to_cell
 from sclr.bam._chrom import build_chrom_map
 from sclr.bam._io import BamHandle, iter_reads, open_bam
+from sclr.bam._resolve import BamContext, resolve_bam_context
 from sclr.bam._umi import UmiVoteResult, collect_umi_evidence, umi_majority_vote
 from sclr.bam.apa import recover_apa_from_bam
 from sclr.bam.editing import recover_editing_from_bam
@@ -44,6 +45,7 @@ from sclr.bam.splicing_order import splicing_order
 from sclr.bam.tss_tes import recover_tss_tes_from_bam
 
 __all__ = [
+    "BamContext",
     "BamHandle",
     "SitePileup",
     "UmiVoteResult",
@@ -60,6 +62,7 @@ __all__ = [
     "recover_apa_from_bam",
     "recover_editing_from_bam",
     "recover_tss_tes_from_bam",
+    "resolve_bam_context",
     "splicing_order",
     "umi_majority_vote",
 ]

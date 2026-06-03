@@ -100,12 +100,15 @@ def iter_reads(
     bam: BamHandle,
     *,
     region: tuple[str, int, int] | None = None,
+    alignment_iter: Iterator | None = None,
     bam_bc_to_cell: dict[str, str] | None = None,
     drop_unbarcoded: bool = True,
     drop_secondary: bool = True,
     drop_supplementary: bool = True,
     drop_unmapped: bool = True,
+    drop_no_umi: bool = False,
     min_mapq: int = 0,
+    metrics: dict[str, int] | None = None,
 ) -> Iterator[tuple["object", str, str]]:
     """Yield ``(read, cell_name, umi)`` for reads passing the filters.
 
@@ -118,6 +121,11 @@ def iter_reads(
         :meth:`pysam.AlignmentFile.fetch`. When ``None``, iterates the
         whole file. The chrom string must be in BAM coordinates
         (use ``bam.chrom_map`` to translate).
+    alignment_iter
+        Optional pre-fetched iterator over aligned segments. When
+        supplied, ``region`` is ignored and this iterator is used
+        directly.  Useful when the caller has already called
+        ``af.fetch(chrom, start, end)`` with custom logic.
     bam_bc_to_cell
         ``{bam_bc -> cell_name}`` lookup (typically from
         :func:`sclr.bam._bc.build_bam_bc_to_cell`). When supplied,
@@ -130,8 +138,16 @@ def iter_reads(
         useful for raw-read tallying that doesn't care about cells.
     drop_secondary, drop_supplementary, drop_unmapped
         Standard alignment-flag filters.
+    drop_no_umi
+        When True, skip reads missing the UMI tag (default False —
+        UMI-agnostic counters can use them).
     min_mapq
         Skip reads with mapping quality below this threshold.
+    metrics
+        Optional dict to accumulate per-read-filter stats. When
+        supplied, keys like ``reads_total``, ``reads_skipped_flag``,
+        ``reads_skipped_mapq``, ``reads_no_bc``, ``reads_bc_filtered``,
+        ``reads_no_umi``, ``reads_empty_umi`` are incremented in-place.
 
     Yields
     ------
@@ -147,7 +163,9 @@ def iter_reads(
     empty UMIs; UMI-agnostic counters (e.g. raw coverage) can use them.
     """
     af = bam.af
-    if region is None:
+    if alignment_iter is not None:
+        read_iter = alignment_iter
+    elif region is None:
         read_iter = af
     else:
         chrom, start, end = region
@@ -161,20 +179,33 @@ def iter_reads(
 
     cb_tag = bam.cb_tag
     ub_tag = bam.ub_tag
+    _m = metrics  # local alias for speed
 
     for read in read_iter:
+        if _m is not None:
+            _m["reads_total"] = _m.get("reads_total", 0) + 1
         if drop_unmapped and read.is_unmapped:
+            if _m is not None:
+                _m["reads_skipped_flag"] = _m.get("reads_skipped_flag", 0) + 1
             continue
         if drop_secondary and read.is_secondary:
+            if _m is not None:
+                _m["reads_skipped_flag"] = _m.get("reads_skipped_flag", 0) + 1
             continue
         if drop_supplementary and read.is_supplementary:
+            if _m is not None:
+                _m["reads_skipped_flag"] = _m.get("reads_skipped_flag", 0) + 1
             continue
         if read.mapping_quality < min_mapq:
+            if _m is not None:
+                _m["reads_skipped_mapq"] = _m.get("reads_skipped_mapq", 0) + 1
             continue
 
         try:
             bc_raw = read.get_tag(cb_tag)
         except KeyError:
+            if _m is not None:
+                _m["reads_no_bc"] = _m.get("reads_no_bc", 0) + 1
             if drop_unbarcoded:
                 continue
             bc_raw = ""
@@ -182,6 +213,8 @@ def iter_reads(
         if bam_bc_to_cell is not None and bc_raw:
             cell = bam_bc_to_cell.get(bc_raw)
             if cell is None:
+                if _m is not None:
+                    _m["reads_bc_filtered"] = _m.get("reads_bc_filtered", 0) + 1
                 if drop_unbarcoded:
                     continue
                 cell = bc_raw
@@ -191,6 +224,13 @@ def iter_reads(
         try:
             umi = read.get_tag(ub_tag)
         except KeyError:
+            if _m is not None:
+                _m["reads_no_umi"] = _m.get("reads_no_umi", 0) + 1
+            if drop_no_umi:
+                continue
             umi = ""
+
+        if _m is not None and not umi:
+            _m["reads_empty_umi"] = _m.get("reads_empty_umi", 0) + 1
 
         yield read, cell, umi

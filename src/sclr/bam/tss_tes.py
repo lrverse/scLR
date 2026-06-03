@@ -63,9 +63,8 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr.bam._bc import build_bam_bc_to_cell_from_obs
-from sclr.bam._resolve import resolve_bam_slices
-from sclr.bam._io import open_bam
+from sclr.bam._resolve import resolve_bam_context
+from sclr.bam._io import iter_reads, open_bam
 from sclr.bam._pysam import require_pysam
 from lrdata import LongData
 
@@ -245,12 +244,7 @@ def recover_tss_tes_from_bam(
         _validate_sites_table(sites)
 
     # Build BC + chrom lookups (chrom lookup built per-BAM below).
-    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
-    paths = [_slc.path for _slc in _slices]
-    cells = list(ldata.mod["gene"].obs_names)
-    cell_to_idx = {c: i for i, c in enumerate(cells)}
-    n_cells = len(cells)
-    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cells)
+    ctx = resolve_bam_context(ldata, sample_col=sample_col)
 
     # ------------------------------------------------------------------
     # Pass 1 — walk BAM(s), accumulate per-(gene, cell, UMI) → [positions]
@@ -262,7 +256,7 @@ def recover_tss_tes_from_bam(
     }
     metrics: dict[str, int] = defaultdict(int)
 
-    for bam_path in paths:
+    for bam_path in ctx.paths:
         with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
             chrom_user_set = {
                 str(cat.genes.loc[g, "chrom"]) for g in gene_list
@@ -284,27 +278,15 @@ def recover_tss_tes_from_bam(
                 fetch_start = max(0, gene_start - 1)
                 fetch_end = gene_end
                 store = gene_umi_positions[gene_id]
-                for read in af.fetch(bam_chrom, fetch_start, fetch_end):
-                    if read.is_unmapped or read.is_secondary or read.is_supplementary:
-                        continue
-                    if read.mapping_quality < min_mapq:
-                        continue
-                    try:
-                        bc_raw = read.get_tag(cb_tag)
-                    except KeyError:
-                        metrics["reads_no_bc"] += 1
-                        continue
-                    cell = bam_bc_to_cell.get(bc_raw)
-                    if cell is None:
-                        metrics["reads_bc_filtered"] += 1
-                        continue
-                    try:
-                        umi = read.get_tag(ub_tag)
-                    except KeyError:
-                        metrics["reads_no_umi"] += 1
-                        continue
+                for read, cell, umi in iter_reads(
+                    bh,
+                    alignment_iter=af.fetch(bam_chrom, fetch_start, fetch_end),
+                    bam_bc_to_cell=ctx.bam_bc_to_cell,
+                    min_mapq=min_mapq,
+                    drop_no_umi=True,
+                    metrics=metrics,
+                ):
                     if not umi:
-                        metrics["reads_empty_umi"] += 1
                         continue
                     pos = _compute_end_position(read, strand=strand, end=end)
                     store[(cell, umi)].append(pos)
@@ -388,7 +370,7 @@ def recover_tss_tes_from_bam(
                 dist_col: distance,
             })
             for cell, c in per_peak_cell_counts[k].items():
-                coo_rows.append(cell_to_idx[cell])
+                coo_rows.append(ctx.cell_to_idx[cell])
                 coo_cols.append(site_counter)
                 coo_data.append(c)
             site_counter += 1
@@ -399,14 +381,14 @@ def recover_tss_tes_from_bam(
     if site_counter == 0:
         # Empty result. Build a 0-column AnnData so downstream callers
         # can still index ldata.mod[key] without conditionals.
-        X = sp.csr_matrix((n_cells, 0), dtype=np.int32)
+        X = sp.csr_matrix((ctx.n_cells, 0), dtype=np.int32)
         ordered_cols = list(VAR_TSS_COLS if end == "5p" else VAR_TES_COLS)
         var = pd.DataFrame(columns=ordered_cols)
         var.index.name = None
     else:
         X = sp.coo_matrix(
             (coo_data, (coo_rows, coo_cols)),
-            shape=(n_cells, site_counter), dtype=np.int32,
+            shape=(ctx.n_cells, site_counter), dtype=np.int32,
         ).tocsr()
         var = pd.DataFrame(var_records).set_index("site_id")
         var.index.name = None
@@ -422,7 +404,7 @@ def recover_tss_tes_from_bam(
     }
     ad = AnnData(
         X=X,
-        obs=pd.DataFrame(index=cells),
+        obs=pd.DataFrame(index=ctx.cells),
         var=var,
         layers=layers,
     )

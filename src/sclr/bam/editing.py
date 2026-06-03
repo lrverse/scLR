@@ -22,9 +22,8 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr.bam._bc import build_bam_bc_to_cell_from_obs
-from sclr.bam._resolve import resolve_bam_slices
-from sclr.bam._io import BamHandle, open_bam
+from sclr.bam._resolve import resolve_bam_context
+from sclr.bam._io import open_bam
 from sclr.bam._umi import umi_majority_vote
 from sclr.bam.pileup import pileup
 from lrdata import LongData
@@ -126,13 +125,8 @@ def recover_editing_from_bam(
         )
     sites = _normalize_sites(sites)
 
-    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
-
-    paths = [_slc.path for _slc in _slices]
-    cells = list(ldata.mod["gene"].obs_names)
-    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cells)
-    cell_to_idx = {c: i for i, c in enumerate(cells)}
-    n_cells = len(cells)
+    ctx = resolve_bam_context(ldata, sample_col=sample_col)
+    n_cells = ctx.n_cells
     n_sites = len(sites)
 
     # Accumulators across BAM files (per-flowcell summation).
@@ -140,19 +134,19 @@ def recover_editing_from_bam(
     unedited = sp.lil_matrix((n_cells, n_sites), dtype=np.int32)
     metrics: dict[str, int] = {}
 
-    for bam_path in paths:
+    for bam_path in ctx.paths:
         with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
             for sp_pileup in pileup(
                 bh,
                 sites,
-                bam_bc_to_cell=bam_bc_to_cell,
+                bam_bc_to_cell=ctx.bam_bc_to_cell,
                 min_mapq=min_mapq,
             ):
                 _accumulate_site(
                     sp_pileup,
                     edited=edited,
                     unedited=unedited,
-                    cell_to_idx=cell_to_idx,
+                    cell_to_idx=ctx.cell_to_idx,
                     min_reads_per_umi=min_reads_per_umi,
                     metrics=metrics,
                 )
@@ -168,7 +162,7 @@ def recover_editing_from_bam(
     ratio = ratio.astype(np.float32, copy=False)
 
     var = _build_editing_var(sites, edited_csr, unedited_csr)
-    obs = pd.DataFrame(index=pd.Index(cells, name=None))
+    obs = pd.DataFrame(index=pd.Index(ctx.cells, name=None))
 
     adata = AnnData(
         X=ratio,

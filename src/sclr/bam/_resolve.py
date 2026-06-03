@@ -12,6 +12,7 @@ functions routes path resolution through this helper. The contract:
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import NamedTuple
 
 import pandas as pd
@@ -38,6 +39,22 @@ class BamSlice(NamedTuple):
     path: str
     cells: list[str]
     raw_barcodes: list[str]
+
+
+@dataclass(slots=True)
+class BamContext:
+    """Pre-resolved bookkeeping shared by every BAM walker.
+
+    Construct via :func:`resolve_bam_context` — never instantiate directly.
+    """
+
+    paths: list[str]
+    cells: list[str]
+    cell_to_idx: dict[str, int]
+    n_cells: int
+    bam_bc_to_cell: dict[str, str]
+    sample_col: str
+    slices: list[BamSlice]  # raw slices for per-sample iteration
 
 
 def resolve_bam_slices(
@@ -129,3 +146,53 @@ def resolve_bam_slices(
             raw_barcodes=list(grp["raw_barcode"]),
         ))
     return out
+
+
+def resolve_bam_context(
+    ldata: LongData,
+    *,
+    sample_col: str = "sample_name",
+    cells: Iterable[str] | None = None,
+) -> BamContext:
+    """Resolve the shared BAM-walk bookkeeping in one call.
+
+    Every ``bam.*`` entry point needs the same five lines of preamble
+    (resolve slices → paths → cells → bc map → cell index).  This
+    function returns them as a single :class:`BamContext` so callers
+    can destructure::
+
+        ctx = resolve_bam_context(ldata, sample_col="sample_name")
+        for path in ctx.paths:
+            with open_bam(path, ...) as bh:
+                ...
+
+    Parameters
+    ----------
+    ldata
+        Source :class:`LongData` with ``.bams`` and ``obs["raw_barcode"]``.
+    sample_col
+        Column on ``ldata.obs`` carrying the per-cell sample identifier.
+    cells
+        Optional subset of ``obs_names``.  When ``None``, all cells
+        from ``ldata.mod["gene"].obs_names`` are used.
+
+    Raises
+    ------
+    ValueError
+        BAM provenance or ``raw_barcode`` column is missing;
+        ``cells`` contains entries not in ``ldata.obs``.
+    """
+    slices = resolve_bam_slices(ldata, sample_col=sample_col, cells=cells)
+    paths = [s.path for s in slices]
+    cell_list = list(ldata.mod["gene"].obs_names) if cells is None else list(cells)
+    from sclr.bam._bc import build_bam_bc_to_cell_from_obs
+    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cell_list)
+    return BamContext(
+        paths=paths,
+        cells=cell_list,
+        cell_to_idx={c: i for i, c in enumerate(cell_list)},
+        n_cells=len(cell_list),
+        bam_bc_to_cell=bam_bc_to_cell,
+        sample_col=sample_col,
+        slices=slices,
+    )

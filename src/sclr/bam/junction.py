@@ -22,9 +22,8 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr.bam._bc import build_bam_bc_to_cell_from_obs
-from sclr.bam._resolve import resolve_bam_slices
-from sclr.bam._io import BamHandle, open_bam
+from sclr.bam._resolve import resolve_bam_context
+from sclr.bam._io import BamHandle, iter_reads, open_bam
 from sclr.bam._umi import collect_umi_evidence, umi_majority_vote
 from lrdata import LongData
 
@@ -87,12 +86,7 @@ def derive_junction_matrix(
     AnnData
         Cells × junctions, sparse int32 ``.X``.
     """
-    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
-    paths = [_slc.path for _slc in _slices]
-    cells = list(ldata.mod["gene"].obs_names)
-    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cells)
-    cell_to_idx = {c: i for i, c in enumerate(cells)}
-    n_cells = len(cells)
+    ctx = resolve_bam_context(ldata, sample_col=sample_col)
 
     if junctions is not None:
         junctions = _normalize_junctions(junctions)
@@ -103,7 +97,7 @@ def derive_junction_matrix(
         key_to_col = {}
         n_jc = 0
 
-    counts_lil = sp.lil_matrix((n_cells, max(n_jc, 1)), dtype=np.int32)
+    counts_lil = sp.lil_matrix((ctx.n_cells, max(n_jc, 1)), dtype=np.int32)
     discovered: list[tuple[str, int, int, str]] = []  # if junctions=None
     metrics: dict[str, int] = defaultdict(int)
 
@@ -112,14 +106,14 @@ def derive_junction_matrix(
     # we count in one pass.
     if junctions is None:
         observed_keys: dict[str, tuple[str, int, int, str]] = {}
-        for bam_path in paths:
+        for bam_path in ctx.paths:
             with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
                 _discover_junctions(
                     bh,
                     observed_keys=observed_keys,
                     min_mapq=min_mapq,
                     min_intron_size=min_intron_size,
-                    bam_bc_to_cell=bam_bc_to_cell,
+                    bam_bc_to_cell=ctx.bam_bc_to_cell,
                 )
         discovered = sorted(
             observed_keys.values(),
@@ -128,15 +122,15 @@ def derive_junction_matrix(
         jc_keys = [f"{c}:{s}-{e}:{st}" for c, s, e, st in discovered]
         key_to_col = {k: i for i, k in enumerate(jc_keys)}
         n_jc = len(jc_keys)
-        counts_lil = sp.lil_matrix((n_cells, max(n_jc, 1)), dtype=np.int32)
+        counts_lil = sp.lil_matrix((ctx.n_cells, max(n_jc, 1)), dtype=np.int32)
 
-    for bam_path in paths:
+    for bam_path in ctx.paths:
         with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
             _count_junctions(
                 bh,
                 key_to_col=key_to_col,
-                bam_bc_to_cell=bam_bc_to_cell,
-                cell_to_idx=cell_to_idx,
+                bam_bc_to_cell=ctx.bam_bc_to_cell,
+                cell_to_idx=ctx.cell_to_idx,
                 min_mapq=min_mapq,
                 min_intron_size=min_intron_size,
                 min_reads_per_umi=min_reads_per_umi,
@@ -146,7 +140,7 @@ def derive_junction_matrix(
 
     counts_csr = sp.csr_matrix(counts_lil)
     var = _build_junction_var(jc_keys, junctions, discovered)
-    obs = pd.DataFrame(index=pd.Index(cells, name=None))
+    obs = pd.DataFrame(index=pd.Index(ctx.cells, name=None))
     adata = AnnData(
         X=counts_csr,
         obs=obs,
