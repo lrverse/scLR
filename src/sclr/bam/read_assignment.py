@@ -51,8 +51,7 @@ from typing import Iterable, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from sclr.bam._bc import build_bam_bc_to_cell_from_obs
-from sclr.bam._resolve import resolve_bam_slices
+from sclr.bam._resolve import resolve_bam_context
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam.junction import _iter_introns
@@ -176,17 +175,13 @@ def assign_reads_to_transcripts(
             }
         return df
 
-    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
-
-    paths = [_slc.path for _slc in _slices]
-    cells = list(ldata.mod["gene"].obs_names)
-    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cells)
+    ctx = resolve_bam_context(ldata, sample_col=sample_col)
 
     rows: list[dict] = []
     metrics: dict[str, int] = defaultdict(int)
     seen_umi: set[tuple[str, str, str]] = set()
 
-    for bam_path in paths:
+    for bam_path in ctx.paths:
         with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
             chrom_user_set = {
                 str(cat.genes.loc[g, "chrom"]) for g in gene_tx_introns
@@ -218,7 +213,7 @@ def assign_reads_to_transcripts(
                         bc_raw = read.get_tag(cb_tag)
                     except KeyError:
                         continue
-                    cell = bam_bc_to_cell.get(bc_raw)
+                    cell = ctx.bam_bc_to_cell.get(bc_raw)
                     if cell is None:
                         continue
                     try:

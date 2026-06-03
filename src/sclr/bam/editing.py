@@ -14,7 +14,6 @@ counts all BC/MAPQ-passed reads (matching sicelore-2).
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Iterable
 
 import numpy as np

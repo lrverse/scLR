@@ -16,8 +16,6 @@ from typing import Iterable, Iterator
 import numpy as np
 import pandas as pd
 
-from sclr.bam._bc import build_bam_bc_to_cell
-from sclr.bam._chrom import build_chrom_map
 from sclr.bam._io import BamHandle, iter_reads
 
 

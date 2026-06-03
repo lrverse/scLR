@@ -68,8 +68,7 @@ import pandas as pd
 from scipy.stats import chi2_contingency, fisher_exact
 
 from sclr._stats._fdr import bh_fdr
-from sclr.bam._bc import build_bam_bc_to_cell_from_obs
-from sclr.bam._resolve import resolve_bam_slices
+from sclr.bam._resolve import resolve_bam_context
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam.junction import _iter_introns
@@ -246,18 +245,14 @@ def intra_read_coupling(
     }
 
     # 3. Walk BAM(s) ------------------------------------------------------
-    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
-    paths = [_slc.path for _slc in _slices]
-    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(
-        ldata.obs, cells=list(ldata.mod["gene"].obs_names),
-    )
+    ctx = resolve_bam_context(ldata, sample_col=sample_col)
 
     # Per-gene aggregation: list of per-molecule event-status vectors
     # (np.int8 arrays of length len(events_sub)).
     per_gene_status: dict[str, list[np.ndarray]] = defaultdict(list)
     metrics: dict[str, int] = defaultdict(int)
 
-    for bam_path in paths:
+    for bam_path in ctx.paths:
         with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
             chrom_user_set = {
                 str(cat.genes.loc[g, "chrom"]) for g in events_by_gene
@@ -269,7 +264,7 @@ def intra_read_coupling(
                 catalog_genes=cat.genes,
                 coord_to_jid=coord_to_jid,
                 chrom_map=chrom_map,
-                bam_bc_to_cell=bam_bc_to_cell,
+                bam_bc_to_cell=ctx.bam_bc_to_cell,
                 min_mapq=min_mapq,
                 min_intron_size=min_intron_size,
                 per_gene_status=per_gene_status,

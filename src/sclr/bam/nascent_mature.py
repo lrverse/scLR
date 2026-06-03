@@ -100,8 +100,7 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr.bam._bc import build_bam_bc_to_cell_from_obs
-from sclr.bam._resolve import resolve_bam_slices
+from sclr.bam._resolve import resolve_bam_context
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam.junction import _iter_introns
@@ -290,24 +289,18 @@ def classify_nascent_mature(
 
     detained_by_chrom = _parse_detained_introns(exclude_detained_introns)
 
-    cells = list(ldata.mod["gene"].obs_names)
-    cell_to_idx = {c: i for i, c in enumerate(cells)}
-    n_cells = len(cells)
+    ctx = resolve_bam_context(ldata, sample_col=sample_col)
+    n_cells = ctx.n_cells
     tx_names = list(tx_ad.var_names.astype(str))
     tx_to_idx = {t: i for i, t in enumerate(tx_names)}
     n_tx = len(tx_names)
-
-    _slices = resolve_bam_slices(ldata, sample_col=sample_col)
-
-    paths = [_slc.path for _slc in _slices]
-    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cells)
 
     # LIL is fast for incremental writes; convert to CSR at the end.
     unspliced = sp.lil_matrix((n_cells, n_tx), dtype=np.int32)
     spliced = sp.lil_matrix((n_cells, n_tx), dtype=np.int32)
     metrics: dict[str, int] = defaultdict(int)
 
-    for bam_path in paths:
+    for bam_path in ctx.paths:
         with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
             chrom_user_set = {
                 str(cat.genes.loc[g, "chrom"]) for g in gene_tx_introns
@@ -332,8 +325,8 @@ def classify_nascent_mature(
                     fetch_start=fetch_start, fetch_end=fetch_end,
                     tx_intron_sets=tx_intron_sets,
                     cb_tag=cb_tag, ub_tag=ub_tag,
-                    bam_bc_to_cell=bam_bc_to_cell,
-                    cell_to_idx=cell_to_idx,
+                    bam_bc_to_cell=ctx.bam_bc_to_cell,
+                    cell_to_idx=ctx.cell_to_idx,
                     tx_to_idx=tx_to_idx,
                     min_mapq=min_mapq,
                     min_intron_size=min_intron_size,
