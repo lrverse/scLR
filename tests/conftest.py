@@ -180,3 +180,21 @@ def minimal_catalog(gene_adata, tx_adata, jc_adata):
         junctions=junctions,
         tx2junctions=tx2junctions,
     )
+
+@pytest.fixture
+def ldata_with_qc(gene_adata, tx_adata, jc_adata, event_adata, minimal_catalog):
+    from sclr import LongData
+    rng = __import__('numpy').random.default_rng(99)
+    import numpy as np
+    gene_adata.obs['cluster'] = rng.choice(['Astrocytes','Neurons','Oligodendrocytes'], len(gene_adata))
+    for ad in (tx_adata, jc_adata, event_adata):
+        ad.obs['cluster'] = gene_adata.obs['cluster']
+    ld = LongData({'gene': gene_adata, 'transcript': tx_adata, 'junction': jc_adata, 'event': event_adata}, catalog=minimal_catalog)
+    obs = ld.mod['gene'].obs
+    obs['n_genes'] = rng.integers(500, 4000, len(ld)).astype(np.int64)
+    obs['total_counts_gene'] = rng.integers(1000, 20000, len(ld)).astype(np.float64)
+    obs['pct_mito'] = rng.uniform(0, 25, len(ld)).astype(np.float64)
+    obs['n_transcripts'] = rng.integers(200, 2500, len(ld)).astype(np.int64)
+    obs['total_counts_transcript'] = rng.integers(500, 10000, len(ld)).astype(np.float64)
+    return ld
+

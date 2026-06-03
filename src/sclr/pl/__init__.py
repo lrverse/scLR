@@ -54,6 +54,13 @@ from sclr.pl.isoform_summary import (
 from sclr.pl.junction import junction_arc, sashimi
 from sclr.pl.protein_domains import protein_domains
 from sclr.pl.psi import psi_matrix
+from sclr.pl.qc import (
+    qc_metrics_bar,
+    qc_read_length,
+    qc_scatter,
+    qc_summary,
+    qc_violin,
+)
 from sclr.pl.rbp import rbp_association_dotplot
 from sclr.pl.read_stack import read_stack
 from sclr.pl.region_marker import region_marker_grid
@@ -93,6 +100,11 @@ __all__ = [
     "module_activity",
     "protein_domains",
     "psi_matrix",
+    "qc_metrics_bar",
+    "qc_read_length",
+    "qc_scatter",
+    "qc_summary",
+    "qc_violin",
     "rbp_association_dotplot",
     "read_stack",
     "region_marker_grid",
