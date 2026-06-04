@@ -1,12 +1,16 @@
 """RBP-target association (NOT causal driver inference).
 
-Three target modes:
+Four target modes:
 
 - ``target='module'``               correlate RBP expression with the
   activity of each coordination module produced by
   :func:`sclr.tl.coordinated_splicing`.
 - ``target='feature'``              correlate RBP expression with the
   per-cell dominant-tx fraction of an explicit gene list.
+- ``target='event'``                correlate RBP expression with the
+  per-cell PSI (ψ) of each splicing event in ``mod["event"]`` —
+  directly asks "which RBP's expression is associated with this
+  exon's inclusion level?" at exon resolution.
 - ``target='differential_feature'`` per-(target, RBP) condition-
   stratified Spearman comparison (r_a vs r_b + delta).
 
@@ -167,10 +171,31 @@ def _feature_usage_matrix(
     return dfm
 
 
+def _event_psi_matrix(
+    ldata: LongData,
+) -> pd.DataFrame:
+    """Per-cell PSI (ψ) matrix from ``mod["event"]``.
+
+    Returns a ``cells × events`` DataFrame with the ψ values in
+    ``.X``.  NaN entries (under-coverage) are preserved — the
+    downstream correlation helper drops them per-pair.
+    """
+    event_ad = resolve_modality(ldata, "event")
+    if event_ad.n_vars == 0:
+        return pd.DataFrame(index=event_ad.obs_names)
+    X = event_ad.X
+    if sp.issparse(X):
+        arr = np.asarray(X.todense(), dtype=np.float64)
+    else:
+        arr = np.asarray(X, dtype=np.float64)
+    return pd.DataFrame(arr, index=event_ad.obs_names,
+                        columns=event_ad.var_names.astype(str))
+
+
 def rbp_association(
     ldata: LongData,
     *,
-    target: Literal["module", "feature", "differential_feature"] = "module",
+    target: Literal["module", "feature", "differential_feature", "event"] = "module",
     target_key: Optional[str] = None,
     target_features: Optional[Sequence[str]] = None,
     expression_modality: str = "gene",
@@ -198,6 +223,10 @@ def rbp_association(
           ``coordinated_splicing`` result.
         - ``"feature"`` — correlate per-gene dominant-tx fraction
           with every RBP. Requires ``target_features``.
+        - ``"event"`` — correlate per-event PSI (ψ) from
+          ``mod["event"]`` with every RBP.  Works at exon resolution —
+          no additional parameters required beyond a populated event
+          modality.
         - ``"differential_feature"`` — per-(target, RBP) condition
           stratified correlation comparison; requires ``condition``,
           ``group_a``, ``group_b``, and ``target_features``.
@@ -289,6 +318,21 @@ def rbp_association(
             min_cells_per_group=min_cells_per_group,
             target_type="feature",
             target_modality="gene",
+            expression_modality=expression_modality,
+        )
+    elif target == "event":
+        target_matrix = _event_psi_matrix(ldata)
+        if target_matrix.empty:
+            raise ValueError(
+                "rbp_association: target='event' but mod['event'] is empty."
+            )
+        res = rbp_target_correlation(
+            target_matrix=target_matrix,
+            expression_matrix=expr,
+            cluster_labels=cluster_labels,
+            min_cells_per_group=min_cells_per_group,
+            target_type="event",
+            target_modality="event",
             expression_modality=expression_modality,
         )
     elif target == "differential_feature":
