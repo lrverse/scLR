@@ -35,6 +35,11 @@ classifiers = [
 dependencies = [
     "lrdata>=0.1",
     "scanpy>=1.10",
+    # Biobabel grammar-of-graphics stack — the track/reads/coverage/sashimi/
+    # browser figures (sclr.pl) are built on these, not matplotlib.
+    "ggplot2-python",
+    "ggh4x",
+    "ggnewscale",
 ]
 
 [project.optional-dependencies]

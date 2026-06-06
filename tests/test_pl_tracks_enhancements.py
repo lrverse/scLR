@@ -95,154 +95,55 @@ def ld_4cells(cat_2tx):
 
 
 # ===========================================================================
-# Backward compatibility — no enhancements, returns bare Axes
+# Grammar rebuild (D7): pl.tracks returns a ggplot. The abundance side bar
+# moved to pl.browser; show_n_reads is now a geom_text layer.
 # ===========================================================================
+
+from ggplot2_py.plot import GGPlot
+from ggplot2_py.plot import ggplot_build
 
 
 class TestBackwardCompat:
 
-    def test_returns_axes_when_no_extras(self, ld_4cells):
-        ax = tracks(ld_4cells, "G", show=False)
-        assert ax is not None
-        assert not isinstance(ax, dict)
-        plt.close(ax.figure)
-
-
-# ===========================================================================
-# show_n_reads — annotation on the tracks axes
-# ===========================================================================
+    def test_returns_ggplot_when_no_extras(self, ld_4cells):
+        p = tracks(ld_4cells, "G", show=False)
+        assert isinstance(p, GGPlot)
+        assert not isinstance(p, dict)
+        ggplot_build(p)  # builds
 
 
 class TestShowNReads:
 
-    def test_annotation_added(self, ld_4cells):
-        ax = tracks(
-            ld_4cells, "G", show_n_reads=True, show=False,
-        )
-        # n_reads annotation is text() — count Text children with the
-        # expected formatted values.
-        text_strings = [t.get_text() for t in ax.texts]
-        # TX_short total = 12 + 10 + 0 + 1 = 23
-        # TX_long  total = 0 + 1 + 8 + 14 = 23
-        assert any("23" in s for s in text_strings)
-        plt.close(ax.figure)
+    def test_annotation_layer_added(self, ld_4cells):
+        p = tracks(ld_4cells, "G", show_n_reads=True, show=False)
+        built = ggplot_build(p)
+        labels = []
+        for d in built.data:
+            if d is not None and "label" in d.columns:
+                labels += [str(x) for x in d["label"].tolist()]
+        # TX_short total = 12+10+0+1 = 23 ; TX_long = 0+1+8+14 = 23
+        assert any("23" in s for s in labels)
 
     def test_fmt_passed_through(self, ld_4cells):
-        ax = tracks(
-            ld_4cells, "G", show_n_reads=True,
-            n_reads_fmt="N={:d}", show=False,
-        )
-        text_strings = [t.get_text() for t in ax.texts]
-        assert any(s.startswith("N=") for s in text_strings)
-        plt.close(ax.figure)
+        p = tracks(ld_4cells, "G", show_n_reads=True, n_reads_fmt="N={:d}", show=False)
+        built = ggplot_build(p)
+        labels = []
+        for d in built.data:
+            if d is not None and "label" in d.columns:
+                labels += [str(x) for x in d["label"].tolist()]
+        assert any(s.startswith("N=") for s in labels)
 
 
-# ===========================================================================
-# side_bar — mini-heatmap on the right
-# ===========================================================================
+class TestSideBarMovedToBrowser:
 
-
-class TestSideBar:
-
-    def test_proportion_returns_dict(self, ld_4cells):
-        out = tracks(
-            ld_4cells, "G",
-            side_bar="proportion", side_bar_groupby="cluster",
-            show=False,
-        )
-        assert isinstance(out, dict)
-        assert set(out) == {"tracks", "side_bar"}
-        plt.close(out["tracks"].figure)
-
-    def test_proportion_values_in_unit_interval(self, ld_4cells):
-        out = tracks(
-            ld_4cells, "G",
-            side_bar="proportion", side_bar_groupby="cluster",
-            show=False,
-        )
-        # The side_bar axes has one imshow; pull its data.
-        ax_side = out["side_bar"]
-        ims = ax_side.get_images()
-        assert ims, "no image on the side bar"
-        arr = ims[0].get_array()
-        finite = np.asarray(arr)[np.isfinite(np.asarray(arr))]
-        assert ((finite >= 0) & (finite <= 1)).all()
-        plt.close(out["tracks"].figure)
-
-    def test_counts_kind(self, ld_4cells):
-        out = tracks(
-            ld_4cells, "G",
-            side_bar="counts", side_bar_groupby="cluster",
-            show=False,
-        )
-        ax_side = out["side_bar"]
-        arr = ax_side.get_images()[0].get_array()
-        # All counts are nonnegative
-        finite = np.asarray(arr)[np.isfinite(np.asarray(arr))]
-        assert (finite >= 0).all()
-        plt.close(out["tracks"].figure)
-
-    def test_logcounts_kind(self, ld_4cells):
-        out = tracks(
-            ld_4cells, "G",
-            side_bar="logcounts", side_bar_groupby="cluster",
-            show=False,
-        )
-        assert isinstance(out, dict)
-        plt.close(out["tracks"].figure)
-
-    def test_annotate(self, ld_4cells):
-        out = tracks(
-            ld_4cells, "G",
-            side_bar="counts", side_bar_groupby="cluster",
-            side_bar_annotate=True, show=False,
-        )
-        # Annotated cells produce ax.text() children.
-        n_texts = len(out["side_bar"].texts)
-        # 2 transcripts × 2 clusters = 4 cells, all with finite counts.
-        assert n_texts >= 1
-        plt.close(out["tracks"].figure)
-
-
-# ===========================================================================
-# Error / validation paths
-# ===========================================================================
+    def test_side_bar_raises_pointing_to_browser(self, ld_4cells):
+        # The abundance side bar is now composed in pl.browser as a facet
+        # column; pl.tracks rejects it loudly rather than silently ignoring.
+        with pytest.raises(NotImplementedError, match="pl.browser"):
+            tracks(ld_4cells, "G", side_bar="proportion", show=False)
 
 
 class TestValidation:
-
-    def test_side_bar_without_groupby_raises(self, ld_4cells):
-        with pytest.raises(ValueError, match="side_bar_groupby"):
-            tracks(ld_4cells, "G", side_bar="proportion", show=False)
-
-    def test_side_bar_with_ax_raises(self, ld_4cells):
-        fig, ax = plt.subplots()
-        try:
-            with pytest.raises(ValueError, match="ax="):
-                tracks(
-                    ld_4cells, "G",
-                    side_bar="proportion", side_bar_groupby="cluster",
-                    ax=ax, show=False,
-                )
-        finally:
-            plt.close(fig)
-
-    def test_unknown_side_bar_value_raises(self, ld_4cells):
-        with pytest.raises(ValueError, match="side_bar="):
-            tracks(
-                ld_4cells, "G",
-                side_bar="bogus", side_bar_groupby="cluster",
-                show=False,
-            )
-
-    def test_side_bar_unknown_groupby_raises(self, ld_4cells):
-        # celltype_isoform_matrix will raise from inside.
-        with pytest.raises((ValueError, KeyError)):
-            tracks(
-                ld_4cells, "G",
-                side_bar="proportion", side_bar_groupby="not_a_column",
-                show=False,
-            )
 
     def test_show_n_reads_unknown_layer_raises(self, ld_4cells):
         with pytest.raises(ValueError, match="layer"):

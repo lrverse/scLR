@@ -27,9 +27,13 @@ import pandas as pd
 import scipy.sparse as sp
 from matplotlib.axes import Axes
 
+import ggplot2_py as gg
+
 from lrdata._core.coords import GenomicMapper
 from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
+from sclr.pl._grammar import scale_x_genomic, track_palettes
+from sclr.pl._grammar._render import finalize_gg
 from sclr.pl._utils import (
     _finalize_ax,
     ordered_categories,
@@ -47,235 +51,114 @@ def tss_arch(
     modality: Literal["tss", "tes"] = "tss",
     groupby: Optional[str] = None,
     mapper: Optional[GenomicMapper] = None,
+    intron_mode: Literal["scale", "clamp"] = "scale",
     intron_scale: float = 0.15,
+    target_gap_width: int = 100,
     collapse_introns: bool = True,
-    palette: PaletteSpec = "omicverse28",
+    palette: str = "stallion",
     color: Optional[str] = None,
     normalize: Literal["counts", "proportion"] = "counts",
     annotate_n: bool = True,
-    ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
-    """Per-gene alt-"tss" / alt-"tes" bar plot at genomic positions.
+):
+    """Per-gene alt-TSS / alt-TES usage track (Biobabel grammar).
 
-    Parameters
-    ----------
-    ldata
-        :class:`LongData` with a catalog and a ``mod[modality]``
-        (built via :func:`sclr.bam.recover_tss_tes_from_bam`).
-    gene
-        Gene ID; must be in ``ldata.catalog.genes.index``.
-    modality
-        ``"tss"`` (default) or ``"tes"``.
-    groupby
-        Optional ``ldata.mod['gene'].obs`` column. When given, each bar
-        stacks per-group contributions coloured by ``palette``. When
-        ``None``, a single bar per peak coloured by ``color`` (or the
-        first palette colour).
-    mapper
-        Shared :class:`GenomicMapper`. ``None`` (default) builds one
-        from the gene's exon union via
-        ``GenomicMapper.from_gene(catalog, gene)``.
-    intron_scale, collapse_introns
-        Forwarded to ``catalog.coords.from_gene`` when ``mapper`` is
-        not supplied.
-    palette
-        Palette spec for the per-group stack colours.
-    color
-        Fallback single colour when ``groupby`` is ``None``. Defaults
-        to the first palette colour (or ``"seagreen"`` for "tss" /
-        ``"indianred"`` for "tes").
-    normalize
-        ``"counts"`` (default) — bar heights are absolute read counts.
-        ``"proportion"`` — each bar is normalised so per-gene siblings
-        sum to 1 across all peaks for this gene (uses
-        ``layers['proportion']`` when present, else computes on the fly).
-    annotate_n
-        Write the total read count above each bar.
-    ax
-        Existing axes; None creates a new figure.
-    show, save
-        Standard finalize hooks.
-
-    Returns
-    -------
-    matplotlib.axes.Axes
-
-    Raises
-    ------
-    ValueError
-        ``ldata`` has no catalog.
-    ValueError
-        ``modality`` not in ``{"tss", "tes"}``, ``gene`` not in
-        catalog, modality absent from ``ldata.mod``, ``groupby``
-        not in ``ldata.mod['gene'].obs``, ``normalize`` not recognised.
+    Each peak is a stick (``geom_segment`` 0→usage) topped by a dot at its
+    genomic position over ``scale_x_genomic``; height is the read count or
+    (``normalize="proportion"``) the per-peak fraction. With ``groupby``
+    each peak's per-group usage is coloured by group. Returns a ``ggplot``.
     """
     if modality not in ("tss", "tes"):
-        raise ValueError(
-            f"pl.tss_arch: modality={modality!r}; expected 'tss' or 'tes'."
-        )
+        raise ValueError(f"pl.tss_arch: modality={modality!r}; expected 'tss' or 'tes'.")
     if normalize not in ("counts", "proportion"):
-        raise ValueError(
-            f"pl.tss_arch: normalize={normalize!r}; "
-            "expected 'counts' or 'proportion'."
-        )
+        raise ValueError(f"pl.tss_arch: normalize={normalize!r}; expected 'counts' or 'proportion'.")
     require_catalog(ldata, "tss_arch")
     cat = ldata.catalog
     if gene not in cat.genes.index:
-        raise ValueError(
-            f"pl.tss_arch: gene={gene!r} not in catalog.genes."
-        )
+        raise ValueError(f"pl.tss_arch: gene={gene!r} not in catalog.genes.")
     if modality not in ldata.mod:
-        raise ValueError(
-            f"pl.tss_arch: ldata.mod[{modality!r}] not present. Build it "
-            f"via lr.bam.recover_tss_tes_from_bam(ldata, "
-            f"end='{'5p' if modality == 'tss' else '3p'}')."
-        )
-    if groupby is not None and groupby not in ldata.mod['gene'].obs.columns:
-        raise ValueError(
-            f"pl.tss_arch: groupby={groupby!r} not in ldata.mod['gene'].obs.columns."
-        )
-
+        raise ValueError(f"pl.tss_arch: ldata.mod[{modality!r}] not present.")
+    if groupby is not None and groupby not in ldata.mod["gene"].obs.columns:
+        raise ValueError(f"pl.tss_arch: groupby={groupby!r} not in ldata.mod['gene'].obs.columns.")
     mod = ldata.mod[modality]
     pos_col = "tss_position" if modality == "tss" else "tes_position"
     if pos_col not in mod.var.columns:
-        raise ValueError(
-            f"pl.tss_arch: mod[{modality!r}].var has no {pos_col!r} column."
-        )
-
+        raise ValueError(f"pl.tss_arch: mod[{modality!r}].var has no {pos_col!r} column.")
     sub = mod.var[mod.var["gene_id"].astype(str) == str(gene)]
     if sub.empty:
-        if ax is None:
-            _, ax = plt.subplots(figsize=(6, 2.0))
-        ax.text(
-            0.5, 0.5, f"(no {modality.upper()} peaks for {gene})",
-            ha="center", va="center", transform=ax.transAxes,
-            fontsize=9, color="gray",
-        )
-        ax.set_axis_off()
-        return _finalize_ax(ax, show=show, save=save)
-
-    # Build mapper if missing.
+        raise ValueError(f"pl.tss_arch: no {modality.upper()} peaks for gene {gene!r}.")
     if mapper is None:
-        mapper = GenomicMapper.from_gene(cat, 
-            gene, intron_scale=intron_scale, collapse_introns=collapse_introns,
+        mapper = GenomicMapper.from_gene(
+            cat, gene, intron_mode=intron_mode, intron_scale=intron_scale,
+            target_gap_width=target_gap_width, collapse_introns=collapse_introns,
         )
 
-    # Pull counts for these peaks.
     site_names = list(sub.index.astype(str))
     var_idx = {n: i for i, n in enumerate(mod.var_names.astype(str))}
     col_idx = [var_idx[n] for n in site_names if n in var_idx]
     X = mod.X
-    if sp.issparse(X):
-        counts_dense = np.asarray(X[:, col_idx].toarray(), dtype=np.float64)
-    else:
-        counts_dense = np.asarray(X[:, col_idx], dtype=np.float64)
-
-    # Display x-positions per peak.
+    counts = (np.asarray(X[:, col_idx].toarray(), float)
+              if sp.issparse(X) else np.asarray(X[:, col_idx], float))
     positions = sub[pos_col].astype(int).to_numpy()
-    disp_x = np.asarray([mapper.to_display(float(p)) for p in positions])
 
-    if ax is None:
-        _, ax = plt.subplots(figsize=(max(5.0, 0.4 * len(positions) + 3), 3.5))
-
-    # Auto-width: a fraction of the smallest gap between adjacent peaks
-    # (or 0.5% of the display span if there's only one peak).
-    if len(disp_x) > 1:
-        gaps = np.diff(np.sort(disp_x))
-        gaps = gaps[gaps > 0]
-        bar_width = float(min(gaps) * 0.35) if gaps.size else 0.5
-    else:
-        x0, x1 = mapper.display_extent
-        bar_width = (x1 - x0) * 0.005
-
-    # ------------------------------------------------------------------
-    # Grouped (stacked) vs single-color bars
-    # ------------------------------------------------------------------
+    rows = []
     if groupby is None:
-        peak_totals = counts_dense.sum(axis=0)
+        tot = counts.sum(axis=0)
         if normalize == "proportion":
-            tot = peak_totals.sum()
-            peak_totals = peak_totals / tot if tot > 0 else peak_totals
-        default_color = "seagreen" if modality == "tss" else "indianred"
-        bar_color = color or default_color
-        ax.bar(
-            disp_x, peak_totals,
-            width=bar_width, color=bar_color,
-            edgecolor="black", linewidth=0.4,
-        )
-        if annotate_n:
-            ymax = float(peak_totals.max()) if len(peak_totals) else 1.0
-            for x, h in zip(disp_x, peak_totals):
-                if h <= 0:
-                    continue
-                ax.text(
-                    x, h + 0.03 * ymax, _fmt_count(h, normalize),
-                    ha="center", va="bottom", fontsize=6.5, color="black",
-                )
+            s = tot.sum()
+            tot = tot / s if s > 0 else tot
+        for j, pp in enumerate(positions):
+            rows.append({"pos": int(pp), "y0": 0.0, "height": float(tot[j]), "group": modality})
     else:
-        groups = ldata.mod['gene'].obs[groupby].astype(str).to_numpy()
-        group_labels = [str(g) for g in ordered_categories(
-            ldata.mod['gene'].obs[groupby]
-        )]
-        # cells × peaks: split by group, sum
-        per_group = np.zeros(
-            (len(group_labels), counts_dense.shape[1]), dtype=np.float64,
-        )
-        for i, g in enumerate(group_labels):
-            mask = (groups == g)
-            if mask.any():
-                per_group[i] = counts_dense[mask].sum(axis=0)
-
+        groups = ldata.mod["gene"].obs[groupby].astype(str).to_numpy()
+        labels = [str(g) for g in ordered_categories(ldata.mod["gene"].obs[groupby])]
+        per = np.zeros((len(labels), counts.shape[1]))
+        for i, g in enumerate(labels):
+            m = (groups == g)
+            if m.any():
+                per[i] = counts[m].sum(axis=0)
         if normalize == "proportion":
-            col_sums = per_group.sum(axis=0)
+            cs = per.sum(axis=0)
             with np.errstate(divide="ignore", invalid="ignore"):
-                per_group = np.where(
-                    col_sums > 0, per_group / col_sums, 0.0,
-                )
-
-        color_map = resolve_palette(group_labels, palette)
-        bottoms = np.zeros(counts_dense.shape[1])
-        for i, g in enumerate(group_labels):
-            ax.bar(
-                disp_x, per_group[i], bottom=bottoms,
-                width=bar_width, color=color_map[g],
-                edgecolor="white", linewidth=0.3,
-                label=g,
-            )
-            bottoms += per_group[i]
-        if annotate_n and normalize == "counts":
-            ymax = float(bottoms.max()) if len(bottoms) else 1.0
-            for x, h in zip(disp_x, bottoms):
-                if h <= 0:
+                per = np.where(cs > 0, per / cs, 0.0)
+        for i, g in enumerate(labels):
+            for j, pp in enumerate(positions):
+                if per[i, j] <= 0:
                     continue
-                ax.text(
-                    x, h + 0.03 * ymax, _fmt_count(h, normalize),
-                    ha="center", va="bottom", fontsize=6.5, color="black",
-                )
-        ax.legend(
-            loc="center left", bbox_to_anchor=(1.0, 0.5),
-            fontsize=7, frameon=False, title=groupby,
-        )
+                rows.append({"pos": int(pp), "y0": 0.0, "height": float(per[i, j]), "group": g})
+    df = pd.DataFrame(rows)
+    if df.empty:
+        raise ValueError(f"pl.tss_arch: no {modality.upper()} usage to plot for {gene!r}.")
 
-    # Axis cosmetics
-    ax.set_xlim(mapper.display_extent)
-    disp_ticks, gen_ticks = mapper.tick_positions(n=5)
-    ax.set_xticks(disp_ticks)
-    ax.set_xticklabels([f"{int(g):,}" for g in gen_ticks], fontsize=7)
-    ax.set_xlabel(
-        "Genomic position (intron-compressed)"
-        if mapper.intron_scale < 1.0 else "Genomic position"
+    label = "TSS" if modality == "tss" else "TES"
+    ylab = "usage proportion" if normalize == "proportion" else "read count"
+    p = gg.ggplot(df)
+    if groupby is None:
+        col = color or ("seagreen" if modality == "tss" else "indianred")
+        p = (
+            p
+            + gg.geom_segment(gg.aes(x="pos", xend="pos", y="y0", yend="height"),
+                              colour=col, linewidth=1.4)
+            + gg.geom_point(gg.aes(x="pos", y="height"), colour=col, size=2.4)
+        )
+    else:
+        levels = list(dict.fromkeys(df["group"]))
+        p = (
+            p
+            + gg.geom_segment(gg.aes(x="pos", xend="pos", y="y0", yend="height", colour="group"),
+                              linewidth=1.2, alpha=0.85)
+            + gg.geom_point(gg.aes(x="pos", y="height", colour="group"), size=2.0)
+            + gg.scale_colour_manual(
+                values=dict(zip(levels, track_palettes(palette, n=len(levels)))), name=groupby)
+        )
+    p = (
+        p
+        + scale_x_genomic(mapper)
+        + gg.labs(title=f"{gene} — alt-{label} usage", x="Genomic position", y=ylab)
+        + gg.theme_bw()
     )
-    ax.set_ylabel(
-        "Σ reads" if normalize == "counts" else "fraction within gene",
-        fontsize=8,
-    )
-    label = "tss" if modality == "tss" else "tes"
-    ax.set_title(f"{gene} — alt-{label} usage", fontsize=10)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    return _finalize_ax(ax, show=show, save=save)
+    return finalize_gg(p, show=show, save=save, height=2.8)
 
 
 def _fmt_count(v: float, normalize: str) -> str:

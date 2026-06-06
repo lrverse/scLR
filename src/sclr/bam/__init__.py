@@ -30,6 +30,7 @@ payload to ``ldata.uns``.
 from __future__ import annotations
 
 from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._blocks import aligned_blocks
 from sclr.bam._chrom import build_chrom_map
 from sclr.bam._io import BamHandle, iter_reads, open_bam
 from sclr.bam._resolve import BamContext, resolve_bam_context
@@ -49,6 +50,7 @@ __all__ = [
     "BamHandle",
     "SitePileup",
     "UmiVoteResult",
+    "aligned_blocks",
     "assign_reads_to_transcripts",
     "build_bam_bc_to_cell",
     "build_chrom_map",

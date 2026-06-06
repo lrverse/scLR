@@ -21,6 +21,7 @@ matplotlib.use("Agg")  # noqa: E402  — must come before pyplot import
 
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np
+import pandas as pd
 import pytest
 
 import sclr.pp as pp
@@ -61,13 +62,14 @@ def _gene_with_at_least_n_transcripts(ldata, n: int = 2) -> str:
 
 
 class TestTracks:
-    def test_returns_axes(self, ldata_with_catalog):
+    def test_returns_ggplot(self, ldata_with_catalog):
+        from ggplot2_py.plot import GGPlot
+        from ggplot2_py.plot import ggplot_build
         gene = _gene_with_at_least_n_transcripts(ldata_with_catalog)
-        ax = pl.tracks(ldata_with_catalog, gene=gene, show=False)
-        assert ax is not None
-        # At least one patch was drawn (exon rectangle)
-        assert len(ax.patches) > 0
-        plt.close(ax.figure)
+        p = pl.tracks(ldata_with_catalog, gene=gene, show=False)
+        assert isinstance(p, GGPlot)
+        built = ggplot_build(p)  # builds without error, draws ≥1 box layer
+        assert any((d is not None and not d.empty) for d in built.data)
 
     def test_no_catalog_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
@@ -79,15 +81,21 @@ class TestTracks:
             pl.tracks(ldata_with_catalog, gene="ENSG_DOES_NOT_EXIST", show=False)
 
     def test_explicit_transcripts_subset(self, ldata_with_catalog):
+        from ggplot2_py.plot import ggplot_build
         gene = _gene_with_at_least_n_transcripts(ldata_with_catalog, n=2)
         all_tx = ldata_with_catalog.catalog.transcripts.index[
             ldata_with_catalog.catalog.transcripts["gene_id"] == gene
         ].tolist()
-        ax = pl.tracks(
+        p = pl.tracks(
             ldata_with_catalog, gene=gene, transcripts=all_tx[:1], show=False
         )
-        assert len(ax.get_yticklabels()) == 1
-        plt.close(ax.figure)
+        # exactly one transcript row drawn (one distinct y level across layers)
+        built = ggplot_build(p)
+        ys = set()
+        for d in built.data:
+            if d is not None and "y" in d.columns:
+                ys.update(pd.unique(d["y"]).tolist())
+        assert len(ys) == 1
 
     def test_save_writes_file(self, ldata_with_catalog, tmp_path):
         gene = _gene_with_at_least_n_transcripts(ldata_with_catalog)

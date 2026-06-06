@@ -1,32 +1,42 @@
-"""Per-read alignment stack (the ScisorWiz canonical figure).
+"""Per-read CIGAR pileup ("reads 图") — built on the Biobabel grammar.
 
-One row per long read. For each read we draw its aligned blocks
-(CIGAR M/=/X spans) as horizontal rectangles in display coordinates;
-intronic spans (CIGAR N) are NOT drawn — the gap visually encodes
-splicing. Reads are clustered by **intron chain** (default — captures
-the splice-form), **TSS** (5' end), or **polyA** (3' end), and sorted
-within cluster so visually similar reads stack contiguously.
+One row per long read; each read's aligned blocks are boxes, connected by
+thin intron lines, coloured by intron-chain cluster, with one facet panel
+per sample / group. This is the long-read view ggtranscript / BioSeqUtils
+lack.
+
+Aligned blocks are extracted with :func:`sclr.bam.aligned_blocks`, which
+splits **only** on CIGAR ``N`` (ref-skips / introns) — unlike
+``pysam.get_blocks`` it does not fragment a read at ``D`` deletions, so
+no spurious read fragments or introns appear.
+
+This is a Biobabel (ggplot2-python) figure: it returns a composable
+``ggplot``. The BAM collection / clustering pipeline is unchanged; only
+the render moved off matplotlib.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
 from pathlib import Path
-from typing import Iterable, Literal, Optional, Sequence
+from typing import Literal, Optional, Sequence
 
-import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
-from matplotlib.patches import Rectangle
+import pandas as pd
+
+import ggplot2_py as gg
+import ggh4x
 
 from sclr.bam._bc import build_bam_bc_to_cell_from_obs
 from sclr.bam._io import open_bam
+from sclr.bam._blocks import aligned_blocks
 from sclr.bam._pysam import require_pysam
 from sclr.bam._resolve import resolve_bam_slices
 from lrdata._core.coords import GenomicMapper
 from lrdata import LongData
-from sclr.pl._utils import _finalize_fig, require_catalog
+from sclr.pl._utils import require_catalog
+from sclr.pl._grammar import geom_range, geom_intron, scale_x_genomic, track_palettes
+from sclr.pl._grammar._render import finalize_gg
 
 
 ClusterBy = Literal["intron_chain", "tss", "polya", "none"]
@@ -45,116 +55,56 @@ def read_stack(
     max_groups: Optional[int] = None,
     row_height_per_read: float = 0.04,
     mapper: Optional[GenomicMapper] = None,
+    intron_mode: Literal["scale", "clamp"] = "scale",
     intron_scale: float = 0.15,
+    target_gap_width: int = 100,
     collapse_introns: bool = True,
     pad: int = 50,
     cb_tag: str = "CB",
     ub_tag: str = "UB",
     min_mapq: int = 0,
-    color: Optional[dict[str, str]] = None,
-    cluster_palette: str = "tab10",
-    figsize: Optional[tuple[float, float]] = None,
+    min_intron_size: int = 1,
+    palette: str = "stallion",
     show: bool = True,
     save: str | Path | None = None,
-    fig: Optional[Figure] = None,
-) -> Figure:
-    """One row per long read; colors by intron-chain cluster.
+):
+    """One row per long read; coloured by intron-chain cluster.
 
-    Parameters
-    ----------
-    ldata
-        :class:`LongData` with a catalog (for gene bounds + mapper) and
-        BAM provenance registered via :meth:`LongData.add_bam`.
-    gene
-        Gene ID.
-    sample_col
-        ``obs`` column carrying the per-cell sample tag used to look up
-        BAM paths in ``ldata.uns['bams']``. Default ``"sample_name"``.
-    groupby
-        Optional ``ldata.mod["gene"].obs`` column to partition cells
-        into panels. When ``None`` (default), one panel per distinct
-        ``obs[sample_col]`` value is drawn.
-    cluster_by
-        ``"intron_chain"`` (default) — group reads by their intron set
-        (i.e. same splice form). Most informative for isoform structure.
-        ``"tss"`` / ``"polya"`` — group by 5' / 3' end (rounded to
-        ``cluster_window`` bp). ``"none"`` — no clustering; sort by
-        genomic start.
-    max_reads_per_cluster
-        Cap reads per group (or per intron chain when ``groupby`` is
-        None and clustering is by chain). Reads are sampled WITHOUT
-        replacement; we keep the first N in encounter order for
-        reproducibility.
-    max_clusters_per_group
-        Per panel (group), cap the number of distinct intron-chain
-        clusters drawn. Top clusters are kept by size. ``None``
-        (default) draws every cluster. Use this on full-length cDNA
-        data where a single cell type can spawn hundreds of singleton
-        intron chains — pruning to e.g. ``5`` keeps the panel readable.
-        Ignored when ``cluster_by='none'``.
-    min_reads_per_group
-        Drop groups whose total read count (after de-duplication and
-        per-cluster capping) is below this threshold. Default 1
-        — i.e., empty groups are silently dropped but otherwise all
-        groups are kept. Raise to e.g. ``10`` to suppress sparse
-        groups whose panels would be almost blank.
-    max_groups
-        Optional cap on the total number of group panels rendered;
-        the largest ``max_groups`` groups (by surviving read count)
-        are kept. ``None`` (default) keeps every group that passes
-        ``min_reads_per_group``.
-    row_height_per_read
-        Vertical inches contributed per read row to the auto-computed
-        figure height. Default ``0.04``. Lower values (e.g. ``0.025``)
-        produce a more compact figure when many groups are present;
-        higher values produce a more spacious view per read. Ignored
-        when an explicit ``figsize`` (or ``fig=``) is supplied.
-    mapper, intron_scale, collapse_introns, pad
-        Coordinate-mapping options.
-    color
-        ``{cluster_label_or_group_label -> color}``. When omitted,
-        ``cluster_palette`` is sampled.
-    cluster_palette
-        matplotlib palette name for auto-coloring intron-chain clusters.
-    figsize
-        Explicit ``(width, height)`` in inches. ``None`` (default)
-        auto-computes height from the surviving per-group row counts
-        — pass ``figsize`` to override (avoid ``fig.set_size_inches``
-        after the function returns; that resizes the laid-out
-        gridspec and squashes the rows into illegible bands).
+    Parameters largely match the historic matplotlib version; see that
+    git history for the collection knobs (``sample_col``, ``groupby``,
+    ``cluster_by``, the caps). New / changed:
+
+    intron_mode, target_gap_width
+        Compression style forwarded to the mapper (``"scale"`` or
+        ``"clamp"``).
+    min_intron_size
+        Minimum CIGAR ``N`` length to treat as an intron (block split);
+        shorter skips stay within a block. Default ``1`` (split every N).
+    palette
+        Named :func:`sclr.pl._grammar.track_palettes` palette for cluster
+        colours.
 
     Returns
     -------
-    matplotlib.figure.Figure
+    ggplot2_py.ggplot
     """
     if min_reads_per_group < 1:
-        raise ValueError(
-            f"pl.read_stack: min_reads_per_group={min_reads_per_group}; "
-            "must be ≥ 1."
-        )
+        raise ValueError(f"pl.read_stack: min_reads_per_group={min_reads_per_group}; must be ≥ 1.")
     if max_groups is not None and max_groups < 1:
-        raise ValueError(
-            f"pl.read_stack: max_groups={max_groups}; must be ≥ 1 or None."
-        )
+        raise ValueError(f"pl.read_stack: max_groups={max_groups}; must be ≥ 1 or None.")
     if row_height_per_read <= 0:
-        raise ValueError(
-            f"pl.read_stack: row_height_per_read={row_height_per_read}; "
-            "must be > 0."
-        )
+        raise ValueError(f"pl.read_stack: row_height_per_read={row_height_per_read}; must be > 0.")
     if max_clusters_per_group is not None and max_clusters_per_group < 1:
-        raise ValueError(
-            f"pl.read_stack: max_clusters_per_group={max_clusters_per_group}; "
-            "must be ≥ 1 or None."
-        )
+        raise ValueError(f"pl.read_stack: max_clusters_per_group={max_clusters_per_group}; must be ≥ 1 or None.")
     require_pysam()
     require_catalog(ldata, "pl.read_stack")
     cat = ldata.catalog
     if gene not in cat.genes.index:
         raise ValueError(f"pl.read_stack: gene={gene!r} not in catalog.")
     if mapper is None:
-        mapper = GenomicMapper.from_gene(cat, 
-            gene, intron_scale=intron_scale,
-            collapse_introns=collapse_introns, pad=pad,
+        mapper = GenomicMapper.from_gene(
+            cat, gene, intron_mode=intron_mode, intron_scale=intron_scale,
+            target_gap_width=target_gap_width, collapse_introns=collapse_introns, pad=pad,
         )
 
     panels = _resolve_panels(ldata, sample_col=sample_col, groupby=groupby)
@@ -171,185 +121,129 @@ def read_stack(
         label = panel["label"]
         reads: list[dict] = []
         for path, panel_cells in panel["bam_to_cells"].items():
-            bam_bc_to_cell = build_bam_bc_to_cell_from_obs(
-                ldata.obs, cells=panel_cells,
-            )
+            bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=panel_cells)
             reads.extend(_collect_reads(
-                path=Path(path),
-                chrom_user=chrom_user, g_start=g_start, g_end=g_end,
-                bam_bc_to_cell=bam_bc_to_cell,
-                cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq,
+                path=Path(path), chrom_user=chrom_user, g_start=g_start, g_end=g_end,
+                bam_bc_to_cell=bam_bc_to_cell, cb_tag=cb_tag, ub_tag=ub_tag,
+                min_mapq=min_mapq, min_intron_size=min_intron_size,
             ))
         clustered = _cluster_reads(reads, by=cluster_by)
         if max_clusters_per_group is not None and cluster_by != "none":
-            clustered = _keep_top_clusters(
-                clustered, max_clusters_per_group,
-            )
-        capped = _cap_per_cluster(clustered, max_reads_per_cluster)
-        rows_per_label[label] = capped
+            clustered = _keep_top_clusters(clustered, max_clusters_per_group)
+        rows_per_label[label] = _cap_per_cluster(clustered, max_reads_per_cluster)
 
-    # Filter sparse / empty groups (post-dedup, post-cap counts).
-    surviving = [
-        label for label in labels
-        if len(rows_per_label[label]) >= min_reads_per_group
-    ]
-    # When max_groups is set, keep the largest by surviving-read count.
+    surviving = [l for l in labels if len(rows_per_label[l]) >= min_reads_per_group]
     if max_groups is not None and len(surviving) > max_groups:
-        surviving = sorted(
-            surviving, key=lambda l: -len(rows_per_label[l]),
-        )[:max_groups]
-        # Preserve original ordering across the survivors for stable
-        # panel layout.
-        original_order = {l: i for i, l in enumerate(labels)}
-        surviving.sort(key=lambda l: original_order[l])
+        surviving = sorted(surviving, key=lambda l: -len(rows_per_label[l]))[:max_groups]
+        order = {l: i for i, l in enumerate(labels)}
+        surviving.sort(key=lambda l: order[l])
     labels = surviving
     if not labels:
         raise ValueError(
-            f"pl.read_stack: no group reached min_reads_per_group="
-            f"{min_reads_per_group} at gene {gene!r}. Lower the threshold "
-            "or drop groupby."
+            f"pl.read_stack: no group reached min_reads_per_group={min_reads_per_group} "
+            f"at gene {gene!r}. Lower the threshold or drop groupby."
         )
+    if sum(len(rows_per_label[l]) for l in labels) == 0:
+        raise ValueError(f"pl.read_stack: no reads found at {gene!r} across all groups.")
 
-    n = max(len(labels), 1)
-    rows_total = sum(len(rows_per_label[l]) for l in labels)
-    if rows_total == 0:
-        raise ValueError(
-            f"pl.read_stack: no reads found at {gene!r} across all groups."
-        )
-    panel_heights = [
-        max(row_height_per_read * len(rows_per_label[l]) + 0.3, 0.5)
-        for l in labels
-    ]
-    fig_height = sum(panel_heights) + 0.3
-    fig_width = 8.0
-    if figsize is not None:
-        fig_width, fig_height = float(figsize[0]), float(figsize[1])
-    if fig is None:
-        fig, axes = plt.subplots(
-            n, 1, figsize=(fig_width, fig_height),
-            sharex=True,
-            gridspec_kw={"height_ratios": panel_heights},
-        )
-        if n == 1:
-            axes = [axes]
-    else:
-        axes = fig.subplots(
-            n, 1, sharex=True,
-            gridspec_kw={"height_ratios": panel_heights},
-        )
-        if n == 1:
-            axes = [axes]
-    cmap = plt.get_cmap(cluster_palette)
-    for ax, label in zip(axes, labels):
-        rows = rows_per_label[label]
-        if not rows:
-            ax.set_title(f"{label} (no reads)", fontsize=8)
-            ax.set_yticks([])
-            continue
-        cluster_color: dict = {}
-        next_color_id = 0
-        for y_idx, r in enumerate(rows):
-            cid = r["cluster_id"]
-            if cid not in cluster_color:
-                if color is not None and cid in color:
-                    cluster_color[cid] = color[cid]
-                else:
-                    cluster_color[cid] = cmap(next_color_id % cmap.N)
-                    next_color_id += 1
-            c = cluster_color[cid]
-            for b_start, b_end in r["blocks"]:
-                d0 = mapper.to_display(b_start)
-                d1 = mapper.to_display(b_end)
-                ax.add_patch(Rectangle(
-                    (min(d0, d1), y_idx - 0.4),
-                    abs(d1 - d0), 0.8,
-                    facecolor=c, edgecolor="none",
-                ))
-            # Thin connector between blocks (the "intron line").
-            if len(r["blocks"]) >= 2:
-                left = mapper.to_display(min(b[0] for b in r["blocks"]))
-                right = mapper.to_display(max(b[1] for b in r["blocks"]))
-                ax.plot([left, right], [y_idx, y_idx],
-                        color=c, linewidth=0.3, alpha=0.4, zorder=0)
-        ax.set_ylim(-0.6, len(rows) - 0.4)
-        ax.invert_yaxis()
-        ax.set_yticks([])
-        ax.set_ylabel(label, fontsize=8, rotation=0, ha="right", va="center")
-        ax.spines["top"].set_visible(False)
-        ax.spines["right"].set_visible(False)
-        ax.spines["left"].set_visible(False)
-    axes[-1].set_xlim(mapper.display_extent)
-    disp, gen = mapper.tick_positions(n=5)
-    axes[-1].set_xticks(disp)
-    axes[-1].set_xticklabels([f"{int(g):,}" for g in gen], fontsize=7)
-    axes[-1].set_xlabel(
-        "Genomic position (intron-compressed)"
-        if mapper.intron_scale < 1.0 else "Genomic position"
+    return _assemble_read_stack(
+        rows_per_label, labels, mapper, gene, cluster_by,
+        row_height_per_read=row_height_per_read, palette=palette,
+        show=show, save=save,
     )
-    fig.suptitle(f"{gene} — read stack (cluster_by={cluster_by})")
-
-    return _finalize_fig(fig, show=show, save=save)
 
 
-def _resolve_panels(
-    ldata: LongData,
-    *,
-    sample_col: str,
-    groupby: Optional[str],
-) -> list[dict]:
-    """Build per-panel ``{bam_path -> [cells]}`` mappings.
+def _assemble_read_stack(
+    rows_per_label, labels, mapper, gene, cluster_by,
+    *, row_height_per_read, palette, show, save,
+):
+    """Tidy the collected reads into block/intron frames and build the ggplot."""
+    # stable cluster -> colour label across all panels
+    cluster_label: dict = {}
+    def _clab(cid):
+        if cid not in cluster_label:
+            cluster_label[cid] = f"c{len(cluster_label) + 1}"
+        return cluster_label[cid]
 
-    Each returned dict has keys ``label`` (panel title) and
-    ``bam_to_cells`` (one entry per source BAM contributing to that
-    panel). When ``groupby`` is ``None``, panels = distinct sample
-    names. When ``groupby`` is given, panels = distinct values in
-    ``ldata.mod["gene"].obs[groupby]`` and each panel may aggregate
-    reads from multiple sample-level BAMs.
-    """
+    block_rows, intron_rows = [], []
+    panel_heights = []
+    for label in labels:
+        rows = rows_per_label[label]
+        panel_heights.append(max(row_height_per_read * len(rows) + 0.3, 0.5))
+        for y_idx, r in enumerate(rows):
+            clab = _clab(r["cluster_id"])
+            strand = "-" if r.get("is_reverse") else "+"
+            blocks = sorted(r["blocks"])
+            for (bs, be) in blocks:
+                block_rows.append({"panel": label, "y": float(y_idx), "xstart": bs,
+                                   "xend": be, "cluster": clab})
+            for i in range(len(blocks) - 1):
+                intron_rows.append({"panel": label, "y": float(y_idx),
+                                    "xstart": blocks[i][1], "xend": blocks[i + 1][0],
+                                    "strand": strand})
+
+    block_df = pd.DataFrame(block_rows)
+    intron_df = pd.DataFrame(intron_rows)
+    cats = labels
+    block_df["panel"] = pd.Categorical(block_df["panel"], categories=cats, ordered=True)
+    if not intron_df.empty:
+        intron_df["panel"] = pd.Categorical(intron_df["panel"], categories=cats, ordered=True)
+
+    n_clusters = len(cluster_label)
+    fill_values = dict(zip(
+        [f"c{i+1}" for i in range(n_clusters)],
+        track_palettes(palette, n=n_clusters),
+    ))
+
+    p = (
+        gg.ggplot()
+        + geom_range(gg.aes(xstart="xstart", xend="xend", y="y", fill="cluster"),
+                     data=block_df, height=0.8)
+    )
+    if not intron_df.empty:
+        p = p + geom_intron(
+            gg.aes(xstart="xstart", xend="xend", y="y"),
+            data=intron_df, inherit_aes=False, arrow=None, linewidth=0.3,
+        )
+    p = (
+        p
+        + scale_x_genomic(mapper)
+        + gg.scale_fill_manual(values=fill_values, name=f"cluster ({cluster_by})", guide="none")
+        + ggh4x.facet_grid2(rows="panel", scales="free_y")
+        + ggh4x.force_panelsizes(rows=panel_heights)
+        + gg.labs(title=f"{gene} — read stack ({cluster_by})", x="Genomic position", y="")
+        + gg.theme_bw()
+        + gg.theme(axis_text_y=gg.element_blank(), axis_ticks_y=gg.element_blank())
+    )
+    return finalize_gg(p, show=show, save=save, height=sum(panel_heights) + 0.6)
+
+
+# ---------------------------------------------------------------------------
+# Collection pipeline (preserved; only block extraction switched to (E))
+# ---------------------------------------------------------------------------
+
+def _resolve_panels(ldata, *, sample_col, groupby):
     slices = resolve_bam_slices(ldata, sample_col=sample_col)
     if not slices:
         return []
     if groupby is None:
-        return [
-            {
-                "label": slc.sample_name,
-                "bam_to_cells": {slc.path: list(slc.cells)},
-            }
-            for slc in slices
-        ]
+        return [{"label": slc.sample_name, "bam_to_cells": {slc.path: list(slc.cells)}}
+                for slc in slices]
     obs = ldata.mod["gene"].obs
     if groupby not in obs.columns:
-        raise ValueError(
-            f"pl.read_stack: groupby={groupby!r} not in gene.obs.columns."
-        )
-    cell_to_path: dict[str, str] = {}
-    for slc in slices:
-        for c in slc.cells:
-            cell_to_path[c] = slc.path
-    groups = obs[groupby].astype(str)
-    panel_buf: dict[str, dict[str, list[str]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
-    for cell, lab in zip(obs.index, groups):
+        raise ValueError(f"pl.read_stack: groupby={groupby!r} not in gene.obs.columns.")
+    cell_to_path = {c: slc.path for slc in slices for c in slc.cells}
+    panel_buf: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for cell, lab in zip(obs.index, obs[groupby].astype(str)):
         path = cell_to_path.get(cell)
-        if path is None:
-            continue
-        panel_buf[lab][path].append(cell)
-    return [
-        {"label": lab, "bam_to_cells": dict(by_path)}
-        for lab, by_path in panel_buf.items()
-    ]
+        if path is not None:
+            panel_buf[lab][path].append(cell)
+    return [{"label": lab, "bam_to_cells": dict(by_path)} for lab, by_path in panel_buf.items()]
 
 
-def _collect_reads(
-    *,
-    path: Path,
-    chrom_user: str, g_start: int, g_end: int,
-    bam_bc_to_cell: dict[str, str],
-    cb_tag: str, ub_tag: str,
-    min_mapq: int,
-) -> list[dict]:
-    """One full pass: collect per-read alignment blocks + intron chain key."""
+def _collect_reads(*, path, chrom_user, g_start, g_end, bam_bc_to_cell,
+                   cb_tag, ub_tag, min_mapq, min_intron_size=1):
+    """One BAM pass: per-read aligned blocks (CIGAR-N only) + intron-chain key."""
     with open_bam(path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
         chrom_map = bh.chrom_map([chrom_user])
         bam_chrom = chrom_map.get(chrom_user)
@@ -379,29 +273,20 @@ def _collect_reads(
                 if key in seen_umi:
                     continue
                 seen_umi[key] = 1
-            blocks = read.get_blocks()
+            blocks = aligned_blocks(read, min_intron_size=min_intron_size)  # (E): split on N only
             if not blocks:
                 continue
-            introns = tuple(
-                (blocks[i][1], blocks[i + 1][0])
-                for i in range(len(blocks) - 1)
-            )
+            introns = tuple((blocks[i][1], blocks[i + 1][0]) for i in range(len(blocks) - 1))
             out.append({
-                "cell": cell,
-                "umi": umi,
-                "blocks": blocks,
+                "cell": cell, "umi": umi, "blocks": blocks,
                 "tss": blocks[0][0] if not read.is_reverse else blocks[-1][1],
                 "polya": blocks[-1][1] if not read.is_reverse else blocks[0][0],
-                "intron_chain": introns,
-                "is_reverse": read.is_reverse,
+                "intron_chain": introns, "is_reverse": read.is_reverse,
             })
         return out
 
 
-def _cluster_reads(
-    reads: list[dict], *, by: ClusterBy, window: int = 25,
-) -> list[dict]:
-    """Annotate each read with a ``cluster_id`` and stable-sort by it."""
+def _cluster_reads(reads, *, by, window=25):
     if not reads:
         return reads
     if by == "intron_chain":
@@ -418,37 +303,26 @@ def _cluster_reads(
             r["cluster_id"] = 0
     else:
         raise ValueError(
-            f"pl.read_stack: cluster_by={by!r}; "
-            f"expected 'intron_chain', 'tss', 'polya', or 'none'."
+            f"pl.read_stack: cluster_by={by!r}; expected 'intron_chain', 'tss', 'polya', or 'none'."
         )
-    # Sort: larger clusters first, then within each cluster by 5' position.
     cluster_sizes: dict = defaultdict(int)
     for r in reads:
         cluster_sizes[r["cluster_id"]] += 1
-    reads.sort(
-        key=lambda r: (-cluster_sizes[r["cluster_id"]], hash(r["cluster_id"]),
-                       r["blocks"][0][0])
-    )
+    reads.sort(key=lambda r: (-cluster_sizes[r["cluster_id"]], hash(r["cluster_id"]), r["blocks"][0][0]))
     return reads
 
 
-def _keep_top_clusters(reads: list[dict], k: int) -> list[dict]:
-    """Drop reads whose cluster_id is not among the top-``k`` largest."""
+def _keep_top_clusters(reads, k):
     if not reads:
         return reads
     sizes: dict = defaultdict(int)
     for r in reads:
         sizes[r["cluster_id"]] += 1
-    top = set(
-        cid for cid, _ in sorted(
-            sizes.items(), key=lambda kv: -kv[1],
-        )[:k]
-    )
+    top = {cid for cid, _ in sorted(sizes.items(), key=lambda kv: -kv[1])[:k]}
     return [r for r in reads if r["cluster_id"] in top]
 
 
-def _cap_per_cluster(reads: list[dict], n_max: int) -> list[dict]:
-    """Keep the first ``n_max`` reads per cluster_id (preserving sort order)."""
+def _cap_per_cluster(reads, n_max):
     counts: dict = defaultdict(int)
     out: list[dict] = []
     for r in reads:

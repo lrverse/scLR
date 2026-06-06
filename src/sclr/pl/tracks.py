@@ -1,37 +1,21 @@
-"""Transcript structure ("gene model") tracks.
+"""Transcript structure ("gene model") tracks — built on the Biobabel grammar.
 
-One horizontal track per transcript: exons as filled rectangles, the
-gene body as a thin connecting line. Optional CDS / UTR overlays use
-darker / lighter rectangles when those tables are present on the
-catalog.
+One row per transcript: the classic gene model — UTRs as half-height
+boxes, CDS as full-height boxes (or whole exons full-height for
+non-coding transcripts), introns as connecting lines with strand
+arrows. Transcripts are ranked by exonic length (longest on top).
 
-When ``mapper=`` is supplied (a :class:`~lrdata._core.coords.GenomicMapper`),
-all x-coordinates are mapped through it, giving intron-compressed
-display by default — without that, real genes >50 kb are unplottable
-(exons collapse to sub-pixel slivers). Pass ``mapper=None`` to retain
-raw genomic coordinates (older behavior, useful for very small genes).
+Coordinates are authored in **true genomic space**; intron compression
+is supplied by :func:`sclr.pl._grammar.scale_x_genomic` (wrapping
+``lrdata`` ``GenomicMapper``), so the x axis shows genomic tick labels
+while long introns are compressed — without it, real genes >50 kb leave
+exons as sub-pixel slivers.
 
-Productivity styling
---------------------
-When ``productivity_col`` is present on ``catalog.transcripts``, the
-y-axis label of each track is annotated with its label (PRO/PTC/NST/NGO),
-and PTC tracks get a hatched exon fill to make NMD targets visually
-obvious. This is faithful to FLAIR's ``plot_isoform_usage.py``
-convention.
-
-Side bar (per-transcript per-group abundance)
----------------------------------------------
-Pass ``side_bar="proportion" | "counts" | "logcounts"`` together with
-``side_bar_groupby=<obs column>`` to add a mini-heatmap to the right
-of the tracks panel: rows align with transcripts, columns are groups,
-colour encodes the chosen abundance metric. Useful for MARVEL-style
-isoform-usage display side-by-side with the gene model.
-
-N reads annotation
-------------------
-Pass ``show_n_reads=True`` to write the total read count of each
-transcript (sum over all cells) at the right edge of its row — the
-"depth" annotation IGV shows next to each isoform.
+This is a Biobabel (ggplot2-python) figure: it returns a composable
+``ggplot`` rather than a matplotlib ``Axes``. The per-transcript
+abundance **side bar** (former ``side_bar=`` argument) now lives in
+:func:`sclr.pl.browser` as an aligned facet column — pass tracks to the
+browser to compose it.
 """
 
 from __future__ import annotations
@@ -39,39 +23,29 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal, Optional, Sequence, Union
 
-import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.gridspec import GridSpec
-from matplotlib.patches import Rectangle
+import pandas as pd
+
+import ggplot2_py as gg
 
 from lrdata._core.coords import GenomicMapper
 from lrdata import LongData
-from sclr.pl._browser_helpers import (
-    compute_n_reads_per_tx,
-    compute_side_bar_matrix,
-    draw_n_reads_annotation,
-    draw_side_bar,
+from sclr.pl._browser_helpers import compute_n_reads_per_tx
+from sclr.pl._utils import require_catalog, resolve_transcripts_for_gene
+from sclr.pl._grammar import (
+    geom_range,
+    geom_intron,
+    to_intron,
+    scale_x_genomic,
 )
-from sclr.pl._utils import (
-    _finalize_ax,
-    _finalize_fig,
-    require_catalog,
-    resolve_transcripts_for_gene,
-)
+from sclr.pl._grammar._render import finalize_gg
 
 
-# Hatch makes PTC visually distinct from PRO; NGO is unfilled outline
-# (no CDS to emphasize); NST keeps the default fill but with reduced alpha.
-_PRODUCTIVITY_STYLES: dict[str, dict] = {
-    "PRO": {"hatch": None, "fill": True, "alpha": 1.0},
-    "PTC": {"hatch": "////", "fill": True, "alpha": 0.95},
-    "NST": {"hatch": "..", "fill": True, "alpha": 0.7},
-    "NGO": {"hatch": None, "fill": False, "alpha": 0.9},
-}
-
-
-SideBarKind = Literal["proportion", "counts", "logcounts"]
+def _exon_length(cat, tx_id: str) -> int:
+    ex = cat.get_exons(tx_id)
+    if ex.empty:
+        return 0
+    return int((ex["end"].astype(int) - ex["start"].astype(int) + 1).sum())
 
 
 def tracks(
@@ -82,28 +56,24 @@ def tracks(
     show_cds: bool = True,
     show_utr: bool = True,
     mapper: Optional[GenomicMapper] = None,
+    intron_mode: Literal["scale", "clamp"] = "scale",
     intron_scale: float = 0.15,
+    target_gap_width: int = 100,
     collapse_introns: bool = True,
+    rank_by: Literal["exon_length", "name", "none"] = "exon_length",
     productivity_col: Optional[str] = "productivity",
     productivity_label_suffix: bool = True,
-    exon_color: str = "steelblue",
-    cds_color: str = "darkorange",
-    utr_color: str = "lightsteelblue",
-    intron_color: str = "gray",
-    side_bar: Optional[SideBarKind] = None,
-    side_bar_groupby: Optional[str] = None,
-    side_bar_layer: Optional[str] = None,
-    side_bar_cmap: str = "viridis",
-    side_bar_width: float = 0.22,
-    side_bar_annotate: bool = False,
+    exon_color: str = "#4F7DB3",
+    cds_color: str = "#E1812B",
+    utr_color: str = "#B7C9E2",
+    intron_style: Literal["line", "chevron"] = "line",
     show_n_reads: bool = False,
     n_reads_layer: Optional[str] = None,
     n_reads_fmt: str = "{:,d}",
-    n_reads_pad: float = 0.06,
-    ax: Optional[Axes] = None,
+    side_bar: Optional[str] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> "Axes | dict[str, Axes]":
+):
     """Draw transcript exon/CDS/UTR tracks for a single gene.
 
     Parameters
@@ -111,253 +81,182 @@ def tracks(
     gene
         Gene ID (must be in ``ldata.catalog.genes.index``).
     transcripts
-        Subset of transcript IDs to draw. ``None`` (default) draws all
-        transcripts of ``gene``, alphabetically.
+        Subset of transcript IDs. ``None`` draws all transcripts of
+        ``gene``.
     show_cds, show_utr
-        Overlay CDS / UTR if the catalog has those tables. Silently
-        skipped when absent.
+        Overlay CDS / UTR. UTRs are derived as ``exon ∖ cds`` when the
+        catalog has no explicit ``utr`` table (see
+        :meth:`TranscriptCatalog.get_utr`).
     mapper
-        :class:`~lrdata._core.coords.GenomicMapper` for intron-compressed
-        display. When ``None`` (default), a mapper is built from the
-        gene's exons via ``GenomicMapper.from_gene(catalog, gene)`` using
-        ``intron_scale`` / ``collapse_introns``. Pass an explicit
-        mapper to share the x-axis with other plots (e.g. coverage
-        stacks).
-    intron_scale, collapse_introns
-        Forwarded to :meth:`GenomicMapper.from_gene` when ``mapper``
-        is not supplied.
-    productivity_col
-        Column on ``catalog.transcripts`` whose values style each
-        transcript (PRO / PTC / NST / NGO). Pass ``None`` to disable.
-    productivity_label_suffix
-        When True, append the productivity label to the y-axis tick
-        label (e.g. ``"ENST00000XXXXX [PTC]"``).
-    exon_color, cds_color, utr_color, intron_color
-        Matplotlib colors.
-    side_bar
-        Add a per-transcript per-group mini-heatmap to the right of the
-        tracks panel. ``"proportion"`` shows per-cluster mean within-gene
-        proportion of each transcript; ``"counts"`` shows total raw read
-        counts per (group, transcript); ``"logcounts"`` is ``log1p`` of
-        counts. ``None`` (default) skips the side bar (current behavior).
-    side_bar_groupby
-        ``ldata.mod["gene"].obs`` column to group cells by; required when
-        ``side_bar`` is set. Raises if the column is missing.
-    side_bar_layer
-        Transcript modality layer to source from when computing the side
-        bar. ``None`` (default) uses ``.X``.
-    side_bar_cmap
-        Matplotlib colormap for the side bar.
-    side_bar_width
-        Width of the side-bar axes as a fraction of the total figure
-        width. Default ``0.22``.
-    side_bar_annotate
-        When True, write the numeric value in each cell of the side bar.
+        :class:`GenomicMapper` for intron-compressed display. When
+        ``None`` (default) one is built from the gene's exon union via
+        ``GenomicMapper.from_gene`` using *intron_mode* / *intron_scale*
+        / *target_gap_width* / *collapse_introns*. Pass an explicit
+        mapper to share the x-axis with other tracks.
+    intron_mode
+        ``"scale"`` (multiplicative ``intron_scale``) or ``"clamp"``
+        (absolute ``target_gap_width``, ggtranscript ``shorten_gaps``-style).
+    rank_by
+        Row order: ``"exon_length"`` (longest isoform on top, default),
+        ``"name"`` (alphabetical), or ``"none"`` (input order).
+    productivity_col, productivity_label_suffix
+        Annotate each row label with a productivity tag (PRO/PTC/NST/NGO)
+        from this ``catalog.transcripts`` column.
+    exon_color, cds_color, utr_color
+        Fill colours for the three feature classes.
+    intron_style
+        ``"line"`` (strand-arrow) or ``"chevron"`` (IGV peak).
     show_n_reads
-        When True, write the total read count of each transcript (across
-        all cells) at the right edge of its row, IGV "depth" style.
-    n_reads_layer
-        Layer to sum for ``show_n_reads`` (``None`` uses ``.X``).
-    n_reads_fmt
-        Python format string for the n_reads label. Default ``"{:,d}"``.
-    n_reads_pad
-        Extra horizontal axes-fraction reserved on the right of the tracks
-        panel for the n_reads label. Only applied when ``ax`` is not
-        provided (we control the figure layout).
-    ax
-        Existing axes to draw on. If ``None``, a new figure/axes is
-        created. **Cannot be combined with ``side_bar``** — when both are
-        set, the function raises ``ValueError``, because adding a
-        side-bar axes to a caller-managed layout would require nested
-        gridspec and silently surprise the caller.
+        Write each transcript's total read count at the right edge.
+    side_bar
+        Deprecated here — raises, pointing to :func:`sclr.pl.browser`.
     show, save
-        Standard finalize hooks. ``show=False`` returns the axes /
-        figure without calling :func:`matplotlib.pyplot.show`.
+        scanpy-style finalize. Returns the ``ggplot`` either way.
 
     Returns
     -------
-    matplotlib.axes.Axes or dict[str, matplotlib.axes.Axes]
-        - When ``side_bar is None``: a single :class:`Axes` (the tracks
-          panel) — the historic return signature.
-        - When ``side_bar`` is set: a dict ``{"tracks": Axes,
-          "side_bar": Axes}`` — caller can manipulate either independently.
-
-    Raises
-    ------
-    ValueError
-        ``ldata`` has no catalog.
-    ValueError
-        ``gene`` not in catalog; ``transcripts`` is an empty list;
-        ``side_bar`` set without ``side_bar_groupby``; ``ax`` and
-        ``side_bar`` both set; unknown ``side_bar`` value.
+    ggplot2_py.ggplot
+        The composable gene-model figure.
     """
-    if side_bar is not None and ax is not None:
-        raise ValueError(
-            "pl.tracks: cannot combine `ax=` with `side_bar=` — the side "
-            "bar needs its own axes column. Drop `ax=` and let pl.tracks "
-            "manage the layout, or compose the side bar yourself outside."
-        )
-    if side_bar is not None and side_bar not in {"proportion", "counts", "logcounts"}:
-        raise ValueError(
-            f"pl.tracks: side_bar={side_bar!r}; expected one of "
-            "'proportion', 'counts', 'logcounts'."
-        )
-    if side_bar is not None and side_bar_groupby is None:
-        raise ValueError(
-            "pl.tracks: side_bar=... requires side_bar_groupby=<obs column>."
+    if side_bar is not None:
+        raise NotImplementedError(
+            "pl.tracks: the abundance side bar moved to pl.browser, which "
+            "aligns it as a facet column next to the gene model. Call "
+            "pl.browser(..., side_bar=...) instead."
         )
 
     require_catalog(ldata, "tracks")
     cat = ldata.catalog
-    tx_ids = resolve_transcripts_for_gene(ldata, gene, transcripts)
+    tx_ids = list(resolve_transcripts_for_gene(ldata, gene, transcripts))
 
     if mapper is None:
-        mapper = GenomicMapper.from_gene(cat, 
-            gene, intron_scale=intron_scale, collapse_introns=collapse_introns,
+        mapper = GenomicMapper.from_gene(
+            cat, gene,
+            intron_mode=intron_mode,
+            intron_scale=intron_scale,
+            target_gap_width=target_gap_width,
+            collapse_introns=collapse_introns,
         )
 
-    productivity_lookup: dict[str, str] = {}
+    # ---- row order ----------------------------------------------------
+    if rank_by == "exon_length":
+        tx_ids = sorted(tx_ids, key=lambda t: _exon_length(cat, t), reverse=True)
+    elif rank_by == "name":
+        tx_ids = sorted(tx_ids)
+
+    prod_lookup: dict[str, str] = {}
     if productivity_col and productivity_col in cat.transcripts.columns:
-        productivity_lookup = {
-            tid: str(val)
-            for tid, val in cat.transcripts[productivity_col].items()
+        prod_lookup = {
+            t: str(cat.transcripts.loc[t, productivity_col])
+            for t in tx_ids if t in cat.transcripts.index
         }
 
-    # ------------------------------------------------------------------
-    # Layout
-    # ------------------------------------------------------------------
-    fig = None
-    ax_side: Optional[Axes] = None
-    n_tx = len(tx_ids)
-    tracks_height = 0.4 * n_tx + 0.6
-    if ax is None:
-        if side_bar is not None:
-            fig_width = 8 / max(1 - side_bar_width, 0.1)
-            fig = plt.figure(figsize=(fig_width, tracks_height))
-            gs = GridSpec(
-                1, 2, figure=fig,
-                width_ratios=[1.0, side_bar_width / max(1 - side_bar_width, 0.1)],
-                wspace=0.05,
-            )
-            ax = fig.add_subplot(gs[0, 0])
-            ax_side = fig.add_subplot(gs[0, 1], sharey=ax)
-        else:
-            extra_right = n_reads_pad if show_n_reads else 0.0
-            fig, ax = plt.subplots(
-                figsize=(8 + 8 * extra_right, tracks_height),
-            )
+    def _ylabel(tx: str) -> str:
+        prod = prod_lookup.get(tx, "")
+        if productivity_label_suffix and prod and prod != "nan":
+            return f"{tx} [{prod}]"
+        return tx
 
-    # ------------------------------------------------------------------
-    # Tracks rendering (unchanged)
-    # ------------------------------------------------------------------
-    for i, tx_id in enumerate(tx_ids):
-        exons = cat.get_exons(tx_id)
-        if len(exons) == 0:
+    # y is a factor; first category renders at the bottom, so reverse the
+    # ranked order to put the top-ranked (longest) transcript on top.
+    ylabels = [_ylabel(t) for t in tx_ids]
+    y_levels = list(reversed(ylabels))
+
+    # ---- tidy feature / intron tables (genomic coords) ----------------
+    full_rows: list[dict] = []   # CDS (coding) or whole exons (non-coding)
+    utr_rows: list[dict] = []
+    intron_frames: list[pd.DataFrame] = []
+
+    for tx in tx_ids:
+        ex = cat.get_exons(tx)
+        if ex.empty:
             continue
+        ylab = _ylabel(tx)
+        strand = str(ex["strand"].iloc[0]) if "strand" in ex.columns else "+"
 
-        ex_starts = exons["start"].astype(int).to_numpy()
-        ex_ends = exons["end"].astype(int).to_numpy()
-        d_starts = mapper.to_display_array(ex_starts.astype(np.float64))
-        d_ends = mapper.to_display_array(ex_ends.astype(np.float64) + 1)
-        ax.plot([d_starts.min(), d_ends.max()], [i, i],
-                color=intron_color, linewidth=0.6, zorder=1)
+        cds = cat.get_cds(tx) if show_cds else pd.DataFrame()
+        coding = cds is not None and not cds.empty
 
-        prod = productivity_lookup.get(tx_id, "")
-        style = _PRODUCTIVITY_STYLES.get(prod, _PRODUCTIVITY_STYLES["PRO"])
-
-        for ds, de in zip(d_starts, d_ends):
-            ax.add_patch(Rectangle(
-                (ds, i - 0.30),
-                de - ds, 0.60,
-                facecolor=exon_color if style["fill"] else "none",
-                edgecolor="black",
-                hatch=style["hatch"],
-                alpha=style["alpha"],
-                linewidth=0.4,
-                zorder=2,
-            ))
-
-        if show_utr and cat.utr is not None:
-            for _, u in cat.get_utr(tx_id).iterrows():
-                us = mapper.to_display(int(u["start"]))
-                ue = mapper.to_display(int(u["end"]) + 1)
-                ax.add_patch(Rectangle(
-                    (us, i - 0.30), ue - us, 0.60,
-                    facecolor=utr_color, edgecolor="none", zorder=3,
-                ))
-
-        if show_cds and cat.cds is not None:
-            for _, c in cat.get_cds(tx_id).iterrows():
-                cs = mapper.to_display(int(c["start"]))
-                ce = mapper.to_display(int(c["end"]) + 1)
-                ax.add_patch(Rectangle(
-                    (cs, i - 0.40), ce - cs, 0.80,
-                    facecolor=cds_color, edgecolor="black",
-                    linewidth=0.3, alpha=0.85, zorder=4,
-                ))
-
-    yticklabels = []
-    for tid in tx_ids:
-        prod = productivity_lookup.get(tid, "")
-        if productivity_label_suffix and prod:
-            yticklabels.append(f"{tid} [{prod}]")
+        if coding:
+            for _, c in cds.iterrows():
+                full_rows.append({"xstart": int(c["start"]), "xend": int(c["end"]) + 1,
+                                  "y": ylab, "feature": "CDS"})
+            if show_utr:
+                for _, u in cat.get_utr(tx).iterrows():
+                    utr_rows.append({"xstart": int(u["start"]), "xend": int(u["end"]) + 1,
+                                     "y": ylab, "feature": "UTR"})
         else:
-            yticklabels.append(tid)
-    ax.set_yticks(range(len(tx_ids)))
-    ax.set_yticklabels(yticklabels, fontsize=8)
-    ax.set_xlabel(
-        "Genomic position (intron-compressed)"
-        if mapper.intron_scale < 1.0 else "Genomic position"
+            for _, e in ex.iterrows():
+                full_rows.append({"xstart": int(e["start"]), "xend": int(e["end"]) + 1,
+                                  "y": ylab, "feature": "exon"})
+
+        # introns from the exon boxes (connect adjacent exons)
+        ex_boxes = pd.DataFrame({
+            "xstart": ex["start"].astype(int).to_numpy(),
+            "xend": ex["end"].astype(int).to_numpy() + 1,
+        })
+        intr = to_intron(ex_boxes)
+        if not intr.empty:
+            intr = intr.assign(y=ylab, strand=strand)
+            intron_frames.append(intr)
+
+    full_df = pd.DataFrame(full_rows)
+    utr_df = pd.DataFrame(utr_rows)
+    intron_df = (
+        pd.concat(intron_frames, ignore_index=True) if intron_frames else pd.DataFrame()
     )
-    ax.set_title(gene)
-    ax.invert_yaxis()
-    disp, gen = mapper.tick_positions(n=5)
-    ax.set_xticks(disp)
-    ax.set_xticklabels([f"{int(g):,}" for g in gen], fontsize=7)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.set_xlim(mapper.display_extent)
 
-    # ------------------------------------------------------------------
-    # Side bar
-    # ------------------------------------------------------------------
-    if side_bar is not None:
-        matrix = compute_side_bar_matrix(
-            ldata, tx_ids=tx_ids, kind=side_bar,
-            groupby=side_bar_groupby, layer=side_bar_layer,
-        )
-        draw_side_bar(
-            ax_side, matrix=matrix, tx_ids=tx_ids,
-            kind=side_bar, cmap=side_bar_cmap,
-            annotate=side_bar_annotate,
-        )
-        # Ensure y-tick alignment with tracks (sharey already done; just
-        # invert).
-        ax_side.invert_yaxis()
-        ax_side.set_title(f"by {side_bar_groupby}", fontsize=8)
+    # categorical y with explicit order
+    for d in (full_df, utr_df, intron_df):
+        if not d.empty:
+            d["y"] = pd.Categorical(d["y"], categories=y_levels, ordered=True)
 
-    # ------------------------------------------------------------------
-    # N reads annotation
-    # ------------------------------------------------------------------
+    # ---- assemble plot ------------------------------------------------
+    fill_values = {"CDS": cds_color, "UTR": utr_color, "exon": exon_color}
+    present_features = []
+    if not full_df.empty:
+        present_features += list(pd.unique(full_df["feature"]))
+    if not utr_df.empty:
+        present_features += list(pd.unique(utr_df["feature"]))
+    fill_values = {k: v for k, v in fill_values.items() if k in set(present_features)}
+
+    p = gg.ggplot()
+    if not utr_df.empty:
+        p = p + geom_range(
+            gg.aes(xstart="xstart", xend="xend", y="y", fill="feature"),
+            data=utr_df, height=0.25,
+        )
+    if not full_df.empty:
+        p = p + geom_range(
+            gg.aes(xstart="xstart", xend="xend", y="y", fill="feature"),
+            data=full_df, height=0.5,
+        )
+    if not intron_df.empty:
+        p = p + geom_intron(
+            gg.aes(xstart="xstart", xend="xend", y="y", strand="strand"),
+            data=intron_df, inherit_aes=False, style=intron_style,
+        )
+
+    p = (
+        p
+        + scale_x_genomic(mapper)
+        + gg.scale_fill_manual(values=fill_values, name="feature")
+        + gg.labs(title=gene, x="Genomic position", y="")
+        + gg.theme_bw()
+    )
+
     if show_n_reads:
-        n_reads = compute_n_reads_per_tx(
-            ldata, tx_ids=tx_ids, layer=n_reads_layer,
-        )
-        draw_n_reads_annotation(
-            ax, n_reads=n_reads, tx_ids=tx_ids, fmt=n_reads_fmt,
+        n_reads = compute_n_reads_per_tx(ldata, tx_ids=tx_ids, layer=n_reads_layer)
+        right = float(mapper.genomic_extent[1])
+        lab_rows = [
+            {"x": right, "y": _ylabel(t), "label": n_reads_fmt.format(int(n_reads.get(t, 0)))}
+            for t in tx_ids
+        ]
+        lab_df = pd.DataFrame(lab_rows)
+        lab_df["y"] = pd.Categorical(lab_df["y"], categories=y_levels, ordered=True)
+        p = p + gg.geom_text(
+            gg.aes(x="x", y="y", label="label"),
+            data=lab_df, inherit_aes=False, hjust=0.0, size=2.6,
         )
 
-    # ------------------------------------------------------------------
-    # Finalize
-    # ------------------------------------------------------------------
-    if side_bar is not None:
-        # When we made our own gridspec, return a dict so callers can
-        # access both axes independently.
-        result = {"tracks": ax, "side_bar": ax_side}
-        if save is not None:
-            fig.savefig(str(save), bbox_inches="tight", dpi=300)
-        if show:
-            plt.show()
-        return result
-
-    return _finalize_ax(ax, show=show, save=save)
+    return finalize_gg(p, show=show, save=save, height=0.4 * len(tx_ids) + 1.2)

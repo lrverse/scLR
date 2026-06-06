@@ -22,9 +22,13 @@ import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.patches import Rectangle
 
+import ggplot2_py as gg
+
 from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import _finalize_ax, require_catalog
+from sclr.pl._grammar import geom_range, track_palettes
+from sclr.pl._grammar._render import finalize_gg
 
 
 def protein_domains(
@@ -38,61 +42,26 @@ def protein_domains(
     tx_id_col: str = "tx_id",
     max_domains: int = 12,
     show_aa_ticks: bool = True,
-    palette: PaletteSpec = "omicverse28",
-    ax: Optional[Axes] = None,
+    palette: str = "stallion",
     show: bool = True,
     save: str | Path | None = None,
-) -> Axes:
-    """Render per-transcript protein-domain bars in AA coordinates.
+):
+    """Protein-domain track in amino-acid coordinates (Biobabel grammar).
 
-    Parameters
-    ----------
-    ldata
-        :class:`LongData` with a catalog (CDS table required — without
-        a CDS we don't know each transcript's AA span).
-    transcripts
-        Transcripts to draw, top to bottom. Each must be in
-        ``catalog.transcripts.index`` and have CDS rows in
-        ``catalog.cds``.
-    domains
-        DataFrame with one row per (transcript, domain). Must carry
-        the columns named by ``tx_id_col`` / ``domain_col`` /
-        ``start_aa_col`` / ``end_aa_col``. AA coordinates are 1-based.
-    domain_col, start_aa_col, end_aa_col, tx_id_col
-        Column names; defaults match the convention used by
-        ext.protein_domains (when it lands) and InterPro CSVs.
-    max_domains
-        Cap on distinct domain NAMES — the rest are pooled into an
-        "other" bucket to keep the legend readable. Default 12.
-    show_aa_ticks
-        Add x-axis ticks at every 100 AA. False = no ticks (e.g. when
-        stacked under another panel).
-    palette
-        Palette / matplotlib colormap name for per-domain colors.
-    ax
-        Existing axes. When None, creates ``(8, 0.5 * n + 0.4)``.
-    show, save
-        Standard finalize hooks.
-
-    Returns
-    -------
-    matplotlib.axes.Axes
-
-    Raises
-    ------
-    ValueError
-        Missing column on ``domains``; transcript without CDS rows;
-        empty ``transcripts`` list.
+    One row per transcript: a thin backbone (``geom_segment`` from AA 1 to
+    the CDS length) overlaid with domain boxes (:func:`geom_range`) spanning
+    ``start_aa``→``end_aa``, filled by domain. Demonstrates that
+    ``GeomRange`` is coordinate-generic — here the x axis is amino-acid
+    position, not genomic. Returns a composable ``ggplot``.
     """
-    require_catalog(ldata, "pl.protein_domains")
+    require_catalog(ldata, "protein_domains")
     cat = ldata.catalog
     if not transcripts:
         raise ValueError("pl.protein_domains: `transcripts` is empty.")
     if cat.cds is None or cat.cds.empty:
         raise ValueError(
-            "pl.protein_domains: catalog has no CDS table — cannot "
-            "determine AA spans. Pass a GTF with CDS features to "
-            "TranscriptCatalog.from_gtf."
+            "pl.protein_domains: catalog has no CDS table — cannot determine "
+            "AA spans. Pass a GTF with CDS features to TranscriptCatalog.from_gtf."
         )
     for col in (tx_id_col, domain_col, start_aa_col, end_aa_col):
         if col not in domains.columns:
@@ -102,65 +71,62 @@ def protein_domains(
             )
 
     aa_lengths = _cds_aa_lengths(cat, transcripts)
-
-    global_aa = int(max(aa_lengths.values())) if aa_lengths else 1
-
-    if ax is None:
-        _, ax = plt.subplots(figsize=(8, 0.5 * len(transcripts) + 0.4))
-
     domain_names = list(domains[domain_col].astype(str).unique())
     if len(domain_names) > max_domains:
         kept = set(domain_names[:max_domains])
-        domain_names_palette = list(kept) + ["_other"]
+        levels = list(domain_names[:max_domains]) + ["_other"]
     else:
         kept = set(domain_names)
-        domain_names_palette = domain_names
+        levels = domain_names
 
-    color_lookup = resolve_palette(domain_names_palette, palette)
-
-    for y, tx_id in enumerate(transcripts):
-        aa_len = aa_lengths.get(tx_id)
+    y_levels = list(reversed([str(t) for t in transcripts]))  # first tx on top
+    backbone, dom = [], []
+    for tx in transcripts:
+        aa_len = aa_lengths.get(tx)
         if aa_len is None:
             raise ValueError(
-                f"pl.protein_domains: transcript {tx_id!r} has no CDS "
-                f"rows in catalog.cds."
+                f"pl.protein_domains: transcript {tx!r} has no CDS rows in catalog.cds."
             )
-        ax.plot([1, aa_len], [y, y], color="lightgray", linewidth=0.6, zorder=1)
-        rows = domains[domains[tx_id_col].astype(str) == tx_id]
+        backbone.append({"x": 1, "xend": int(aa_len), "y": str(tx)})
+        rows = domains[domains[tx_id_col].astype(str) == str(tx)]
         for _, r in rows.iterrows():
-            s = int(r[start_aa_col])
-            e = int(r[end_aa_col])
+            s, e = int(r[start_aa_col]), int(r[end_aa_col])
             if s <= 0 or e <= 0 or e < s:
                 continue
             s = max(1, min(s, aa_len))
             e = max(1, min(e, aa_len))
             name = str(r[domain_col])
-            color_key = name if name in kept else "_other"
-            ax.add_patch(Rectangle(
-                (s, y - 0.30), e - s, 0.60,
-                facecolor=color_lookup[color_key],
-                edgecolor="black", linewidth=0.4, zorder=2,
-            ))
+            dom.append({"xstart": s, "xend": e + 1, "y": str(tx),
+                        "domain": name if name in kept else "_other"})
+    bb, dd = pd.DataFrame(backbone), pd.DataFrame(dom)
+    for d in (bb, dd):
+        if not d.empty:
+            d["y"] = pd.Categorical(d["y"], categories=y_levels, ordered=True)
 
-    ax.set_yticks(range(len(transcripts)))
-    ax.set_yticklabels(list(transcripts), fontsize=8)
-    ax.invert_yaxis()
-    ax.set_xlim(1, global_aa)
-    ax.set_xlabel("Amino acid position")
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
+    # GeomRange uses xstart/xend; extend the (plain, AA) x scale instance to
+    # recognise xstart so the range trains/positions correctly.
+    sx = gg.scale_x_continuous(name="Amino acid position")
+    if "xstart" not in sx.aesthetics:
+        sx.aesthetics = list(sx.aesthetics) + ["xstart"]
+    fill_vals = dict(zip(levels, track_palettes(palette, n=len(levels))))
+
+    p = gg.ggplot()
+    if not bb.empty:
+        p = p + gg.geom_segment(gg.aes(x="x", xend="xend", y="y", yend="y"),
+                                data=bb, colour="lightgray", linewidth=0.6)
+    if not dd.empty:
+        p = p + geom_range(gg.aes(xstart="xstart", xend="xend", y="y", fill="domain"),
+                           data=dd, height=0.6)
+    p = (
+        p
+        + sx
+        + gg.scale_fill_manual(values=fill_vals, name=domain_col)
+        + gg.labs(title="Protein domains", x="Amino acid position", y="")
+        + gg.theme_bw()
+    )
     if not show_aa_ticks:
-        ax.set_xticks([])
-    if color_lookup:
-        handles = [
-            plt.Line2D([], [], marker="s", linestyle="",
-                       markerfacecolor=color_lookup[n], markeredgecolor="black",
-                       markersize=8, label=n)
-            for n in domain_names_palette
-        ]
-        ax.legend(handles=handles, fontsize=7, loc="upper right",
-                  bbox_to_anchor=(1.18, 1.0), frameon=False)
-    return _finalize_ax(ax, show=show, save=save)
+        p = p + gg.theme(axis_text_x=gg.element_blank(), axis_ticks_x=gg.element_blank())
+    return finalize_gg(p, show=show, save=save, height=0.4 * len(transcripts) + 0.9)
 
 
 def _cds_aa_lengths(catalog, transcripts: Sequence[str]) -> dict[str, int]:

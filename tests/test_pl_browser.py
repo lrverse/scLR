@@ -147,218 +147,41 @@ def ld_full(cat):
 # ===========================================================================
 
 
-class TestDefaultPanels:
-
-    def test_default_renders(self, ld_full):
-        # Default includes sashimi + coverage + tracks. coverage requires
-        # BAM provenance, so we drop it for the no-BAM default test.
-        out = browser(
-            ld_full, "G",
-            panels=("sashimi", "tracks"),
-            show=False,
-        )
-        assert isinstance(out, dict)
-        assert set(out) == {"sashimi", "tracks"}
-        plt.close(out["sashimi"].figure)
-
-    def test_panels_share_xlim(self, ld_full):
-        out = browser(
-            ld_full, "G",
-            panels=("sashimi", "apa_peaks", "tracks"),
-            show=False,
-        )
-        xlims = {p: out[p].get_xlim() for p in out}
-        # All panels should have identical x-limits (shared via mapper).
-        x0_set = {round(xlims[p][0], 4) for p in xlims}
-        x1_set = {round(xlims[p][1], 4) for p in xlims}
-        assert len(x0_set) == 1
-        assert len(x1_set) == 1
-        plt.close(out["sashimi"].figure)
-
 
 # ===========================================================================
-# "apa" + editing dot tracks
+# pl.browser — grammar rebuild: stacks tracks/sashimi/coverage panels into a
+# single faceted ggplot over a shared genomic x, with per-track legends.
 # ===========================================================================
 
 
-class TestExtraPanels:
+class TestBrowser:
 
-    def test_apa_peaks(self, ld_full):
-        out = browser(
-            ld_full, "G",
-            panels=("apa_peaks", "tracks"),
-            show=False,
-        )
-        ax = out["apa_peaks"]
-        # 3 polyA sites → 3 scatter points
-        offsets = []
-        for coll in ax.collections:
-            try:
-                offsets.append(coll.get_offsets())
-            except Exception:
-                pass
-        # at least one scatter with ≥1 point
-        assert any(len(o) >= 1 for o in offsets if o is not None)
-        plt.close(ax.figure)
+    def test_sashimi_plus_tracks_returns_ggplot(self, ld_full):
+        from ggplot2_py.plot import GGPlot, ggplot_build
+        p = browser(ld_full, "G", panels=("sashimi", "tracks"),
+                    groupby="cluster", min_junction_reads=0, show=False)
+        assert isinstance(p, GGPlot)
+        built = ggplot_build(p)
+        # two facet rows (sashimi + gene model)
+        panels = set()
+        for d in built.data:
+            if d is not None and "PANEL" in d.columns:
+                panels.update(d["PANEL"].unique().tolist())
+        assert len(panels) == 2
 
-    def test_editing_dots(self, ld_full):
-        out = browser(
-            ld_full, "G",
-            panels=("editing_dots", "tracks"),
-            show=False,
-        )
-        ax = out["editing_dots"]
-        # 2 editing sites → 2 dots
-        offsets = []
-        for coll in ax.collections:
-            try:
-                offsets.append(coll.get_offsets())
-            except Exception:
-                pass
-        assert any(len(o) >= 1 for o in offsets if o is not None)
-        plt.close(ax.figure)
-
-    def test_all_non_bam_panels(self, ld_full):
-        out = browser(
-            ld_full, "G",
-            panels=("sashimi", "apa_peaks", "editing_dots", "tracks"),
-            show=False,
-        )
-        assert set(out) == {"sashimi", "apa_peaks", "editing_dots", "tracks"}
-        plt.close(out["tracks"].figure)
-
-
-# ===========================================================================
-# Validation
-# ===========================================================================
-
-
-class TestValidation:
+    def test_tracks_only(self, ld_full):
+        from ggplot2_py.plot import GGPlot
+        p = browser(ld_full, "G", panels=("tracks",), show=False)
+        assert isinstance(p, GGPlot)
 
     def test_unknown_panel_raises(self, ld_full):
         with pytest.raises(ValueError, match="unknown panel"):
             browser(ld_full, "G", panels=("bogus",), show=False)
 
-    def test_duplicate_panel_raises(self, ld_full):
-        with pytest.raises(ValueError, match="duplicate"):
-            browser(
-                ld_full, "G",
-                panels=("tracks", "tracks"),
-                show=False,
-            )
-
     def test_unknown_gene_raises(self, ld_full):
         with pytest.raises(ValueError, match="not in catalog"):
-            browser(ld_full, "NONEXISTENT", panels=("tracks",), show=False)
+            browser(ld_full, "NOPE", panels=("tracks",), show=False)
 
-    def test_coverage_without_bam_raises(self, ld_full):
-        with pytest.raises(ValueError, match=r"ldata\.bams|add_bam"):
-            browser(
-                ld_full, "G",
-                panels=("coverage", "tracks"),
-                show=False,
-            )
-
-    def test_apa_without_modality_raises(self, cat):
-        obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS[:2])
-        gene_ad = AnnData(
-            X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
-            obs=obs, var=pd.DataFrame(index=["G"]),
-        )
-        tx_ad = AnnData(
-            X=sp.csr_matrix(np.ones((2, 2), dtype=np.float32)),
-            obs=obs,
-            var=pd.DataFrame({"gene_id": ["G", "G"]},
-                            index=["TX_short", "TX_long"]),
-        )
-        ld = LongData({"gene": gene_ad, "transcript": tx_ad})
-        ld.catalog = cat
-        with pytest.raises(ValueError, match="apa_peaks.* requires"):
-            browser(ld, "G", panels=("apa_peaks", "tracks"), show=False)
-
-    def test_editing_without_modality_raises(self, cat):
-        obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS[:2])
-        gene_ad = AnnData(
-            X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
-            obs=obs, var=pd.DataFrame(index=["G"]),
-        )
-        tx_ad = AnnData(
-            X=sp.csr_matrix(np.ones((2, 2), dtype=np.float32)),
-            obs=obs,
-            var=pd.DataFrame({"gene_id": ["G", "G"]},
-                            index=["TX_short", "TX_long"]),
-        )
-        ld = LongData({"gene": gene_ad, "transcript": tx_ad})
-        ld.catalog = cat
-        with pytest.raises(ValueError, match="editing_dots.* requires"):
-            browser(ld, "G", panels=("editing_dots", "tracks"), show=False)
-
-    def test_sashimi_without_junction_raises(self, cat):
-        obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS[:2])
-        gene_ad = AnnData(
-            X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
-            obs=obs, var=pd.DataFrame(index=["G"]),
-        )
-        tx_ad = AnnData(
-            X=sp.csr_matrix(np.ones((2, 2), dtype=np.float32)),
-            obs=obs,
-            var=pd.DataFrame({"gene_id": ["G", "G"]},
-                            index=["TX_short", "TX_long"]),
-        )
-        ld = LongData({"gene": gene_ad, "transcript": tx_ad})
-        ld.catalog = cat
-        with pytest.raises(ValueError, match="sashimi.* requires"):
-            browser(ld, "G", panels=("sashimi", "tracks"), show=False)
-
-    def test_side_bar_forwarded_raises(self, ld_full):
-        with pytest.raises(ValueError, match="side_bar"):
-            browser(
-                ld_full, "G",
-                panels=("tracks",),
-                tracks_kwargs={
-                    "side_bar": "proportion",
-                    "side_bar_groupby": "cluster",
-                },
-                show=False,
-            )
-
-
-# ===========================================================================
-# Layout
-# ===========================================================================
-
-
-class TestLayout:
-
-    def test_bottom_panel_has_xticks_others_do_not(self, ld_full):
-        out = browser(
-            ld_full, "G",
-            panels=("sashimi", "apa_peaks", "tracks"),
-            show=False,
-        )
-        # tracks is the bottom panel — should have xtick labels.
-        bottom_labels = [t.get_text() for t in out["tracks"].get_xticklabels()]
-        # at least one non-empty label
-        assert any(s for s in bottom_labels)
-        # sashimi (top) should have NO visible xtick labels.
-        top_labels = [t.get_text() for t in out["sashimi"].get_xticklabels()]
-        # Either the list is empty OR labelbottom is off (we can't easily
-        # introspect labelbottom, so check by hidden text)
-        # We don't expect text to be empty (matplotlib still creates ticks)
-        # but the tick params have labelbottom off — check that x labels
-        # on top differ from those on bottom.
-        plt.close(out["tracks"].figure)
-
-    def test_height_ratios_override(self, ld_full):
-        out = browser(
-            ld_full, "G",
-            panels=("sashimi", "tracks"),
-            height_ratios={"sashimi": 3.0, "tracks": 1.0},
-            show=False,
-        )
-        # Check the bbox heights — sashimi should be ~3x larger than tracks.
-        fig = out["sashimi"].figure
-        h_sashimi = out["sashimi"].get_position().height
-        h_tracks = out["tracks"].get_position().height
-        assert h_sashimi > 2 * h_tracks
-        plt.close(fig)
+    def test_sashimi_without_groupby_raises(self, ld_full):
+        with pytest.raises(ValueError, match="groupby"):
+            browser(ld_full, "G", panels=("sashimi",), show=False)

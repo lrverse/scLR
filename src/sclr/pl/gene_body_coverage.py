@@ -26,8 +26,12 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
+import ggplot2_py as gg
+
 from lrdata import LongData
 from sclr.pl._utils import _finalize_ax
+from sclr.pl._grammar import track_palettes
+from sclr.pl._grammar._render import finalize_gg
 
 
 def gene_body_coverage(
@@ -38,56 +42,27 @@ def gene_body_coverage(
     detailed: bool = False,
     normalize: str = "per_tx",
     line_color: str = "steelblue",
-    quartile_palette: str = "viridis",
-    ax: Optional[Axes] = None,
+    quartile_palette: str = "stallion",
     show: bool = True,
     save: str | Path | None = None,
-) -> Axes:
-    """Draw the 5'→3' gene-body coverage curve.
+):
+    """5'→3' gene-body coverage meta-profile (Biobabel grammar).
 
-    Parameters
-    ----------
-    ldata
-        :class:`LongData` whose ``uns[key]`` carries the table written
-        by :func:`pp.coverage_profile`. Required unless ``coverage_df``
-        is supplied directly.
-    coverage_df
-        Pre-computed DataFrame; overrides ``ldata.uns[key]``.
-    key
-        ``uns`` key under which ``pp.coverage_profile`` wrote the table.
-    detailed
-        When True, plot one curve per ``length_quartile`` (1..4).
-        When False (default), aggregate into a single curve.
-    normalize
-        ``"per_tx"`` (default) — first divide each transcript's bin
-        counts by its row sum (each transcript contributes a unit
-        distribution), then average across transcripts. Cleanly
-        removes transcript-abundance effects.
-        ``"raw"`` — sum counts per bin without per-tx normalization.
-    line_color
-        Color for the single-curve mode.
-    quartile_palette
-        Matplotlib palette for ``detailed=True`` lines.
-    ax
-        Existing axes. When None, ``(6, 3.5)`` figure is created.
-    show, save
-        Standard finalize hooks.
-
-    Returns
-    -------
-    matplotlib.axes.Axes
+    Aggregates :func:`pp.coverage_profile`'s per-transcript binned table
+    into a mean curve (``geom_line``) over the relative gene-body position
+    (bin 0 = 5' → bin n-1 = 3'); with ``detailed=True`` one curve per
+    transcript-length quartile. Returns a composable ``ggplot``. This is a
+    meta-gene profile (relative position x), not a genomic-coordinate track.
     """
     if coverage_df is None:
         if ldata is None:
             raise ValueError(
-                "pl.gene_body_coverage: pass either ldata (with uns[key]) "
-                "or coverage_df."
+                "pl.gene_body_coverage: pass either ldata (with uns[key]) or coverage_df."
             )
         if key not in ldata.uns:
             raise ValueError(
                 f"pl.gene_body_coverage: ldata.uns[{key!r}] not found. "
-                f"Run `pp.coverage_profile(ldata)` first (with BAMs "
-                f"registered via `ldata.add_bam(...)`)."
+                f"Run `pp.coverage_profile(ldata)` first."
             )
         coverage_df = ldata.uns[key]
     if not isinstance(coverage_df, pd.DataFrame) or coverage_df.empty:
@@ -95,35 +70,26 @@ def gene_body_coverage(
             "pl.gene_body_coverage: coverage_df is empty — did "
             "pp.coverage_profile yield any transcripts above `min_counts`?"
         )
-
     required = ("tx_id", "bin", "depth")
     missing = [c for c in required if c not in coverage_df.columns]
     if missing:
-        raise ValueError(
-            f"pl.gene_body_coverage: coverage_df missing columns {missing}."
-        )
+        raise ValueError(f"pl.gene_body_coverage: coverage_df missing columns {missing}.")
     if normalize not in ("per_tx", "raw"):
         raise ValueError(
-            f"pl.gene_body_coverage: normalize={normalize!r}; "
-            f"expected 'per_tx' or 'raw'."
+            f"pl.gene_body_coverage: normalize={normalize!r}; expected 'per_tx' or 'raw'."
         )
-
-    if ax is None:
-        _, ax = plt.subplots(figsize=(6, 3.5))
 
     n_bins = int(coverage_df["bin"].max()) + 1
     x = np.arange(n_bins)
-
+    per_tx = coverage_df.pivot_table(index="tx_id", columns="bin", values="depth", fill_value=0)
     if normalize == "per_tx":
-        per_tx = coverage_df.pivot_table(
-            index="tx_id", columns="bin", values="depth", fill_value=0,
-        )
         row_sums = per_tx.sum(axis=1).replace(0, np.nan)
         per_tx_n = per_tx.div(row_sums, axis=0).fillna(0.0)
     else:
-        per_tx_n = coverage_df.pivot_table(
-            index="tx_id", columns="bin", values="depth", fill_value=0,
-        )
+        per_tx_n = per_tx
+
+    ylab = ("Mean per-tx normalized coverage" if normalize == "per_tx"
+            else "Mean per-molecule depth")
 
     if detailed:
         if "length_quartile" not in coverage_df.columns:
@@ -131,28 +97,32 @@ def gene_body_coverage(
                 "pl.gene_body_coverage: detailed=True needs the "
                 "'length_quartile' column on coverage_df."
             )
-        tx_q = (
-            coverage_df.drop_duplicates("tx_id").set_index("tx_id")["length_quartile"]
-        )
-        cmap = plt.get_cmap(quartile_palette)
+        tx_q = coverage_df.drop_duplicates("tx_id").set_index("tx_id")["length_quartile"]
         quartiles = sorted([q for q in tx_q.unique() if q > 0])
-        for i, q in enumerate(quartiles):
-            tx_ids = tx_q[tx_q == q].index
-            mean_curve = per_tx_n.loc[tx_ids].mean(axis=0)
-            color = cmap(i / max(len(quartiles) - 1, 1))
-            ax.plot(x, mean_curve.values, label=f"Q{q}", color=color)
-        ax.legend(title="length quartile", fontsize=7)
+        rows = []
+        for q in quartiles:
+            curve = per_tx_n.loc[tx_q[tx_q == q].index].mean(axis=0)
+            for b in x:
+                rows.append({"bin": int(b), "coverage": float(curve.get(b, 0.0)),
+                             "quartile": f"Q{int(q)}"})
+        df = pd.DataFrame(rows)
+        levels = [f"Q{int(q)}" for q in quartiles]
+        p = (
+            gg.ggplot(df, gg.aes(x="bin", y="coverage", colour="quartile"))
+            + gg.geom_line()
+            + gg.scale_colour_manual(
+                values=dict(zip(levels, track_palettes(quartile_palette, n=len(levels)))),
+                name="length quartile")
+        )
     else:
-        mean_curve = per_tx_n.mean(axis=0)
-        ax.plot(x, mean_curve.values, color=line_color)
+        curve = per_tx_n.mean(axis=0)
+        df = pd.DataFrame({"bin": x, "coverage": [float(curve.get(b, 0.0)) for b in x]})
+        p = gg.ggplot(df, gg.aes(x="bin", y="coverage")) + gg.geom_line(colour=line_color)
 
-    ax.set_xlabel("Position along transcript (5' → 3')")
-    ax.set_ylabel(
-        "Mean per-tx normalized coverage" if normalize == "per_tx"
-        else "Mean per-molecule depth"
+    p = (
+        p
+        + gg.labs(title="Gene-body coverage",
+                  x="Position along transcript (5' → 3')", y=ylab)
+        + gg.theme_bw()
     )
-    ax.set_xlim(0, n_bins - 1)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.set_title("Gene-body coverage")
-    return _finalize_ax(ax, show=show, save=save)
+    return finalize_gg(p, show=show, save=save, height=3.4)

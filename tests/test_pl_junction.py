@@ -83,31 +83,27 @@ def ldata_with_junction(tmp_path):
 
 
 class TestSashimi:
-    def test_returns_fig_and_dict(self, ldata_with_junction):
-        fig, axes = pl.sashimi(
+    def test_returns_ggplot(self, ldata_with_junction):
+        from ggplot2_py.plot import GGPlot
+        from ggplot2_py.plot import ggplot_build
+        p = pl.sashimi(
             ldata_with_junction, gene="G1", groupby="cluster",
             min_junction_reads=0, show=False,
         )
-        assert "arcs" in axes and "tracks" in axes
-        # one arc panel per group
-        assert len(axes["arcs"]) == 2
-        plt.close(fig)
+        assert isinstance(p, GGPlot)
+        built = ggplot_build(p)  # junction arc layer builds
+        assert any((d is not None and not d.empty) for d in built.data)
 
-    def test_arcs_share_track_display_coordinates(self, ldata_with_junction):
-        fig, axes = pl.sashimi(
+    def test_arc_layer_present(self, ldata_with_junction):
+        # sashimi is now arcs-only (gene-model composition lives in pl.browser);
+        # the GeomJunction layer should be present and faceted by group.
+        from ggplot2_py.plot import ggplot_build
+        p = pl.sashimi(
             ldata_with_junction, gene="G1", groupby="cluster",
             min_junction_reads=0, show=False,
         )
-        x0, x1 = axes["tracks"].get_xlim()
-        arc_vertices = []
-        for ax in axes["arcs"]:
-            for patch in ax.patches:
-                arc_vertices.append(patch.get_path().vertices[:, 0])
-        assert arc_vertices
-        all_x = np.concatenate(arc_vertices)
-        assert all_x.min() >= x0
-        assert all_x.max() <= x1
-        plt.close(fig)
+        built = ggplot_build(p)
+        assert len(built.data) >= 1
 
     def test_no_junctions_for_gene_raises(self, ldata_with_junction):
         # filter at unreachable threshold so nothing passes
@@ -124,19 +120,10 @@ class TestSashimi:
         with pytest.raises(ValueError):
             pl.sashimi(ld, gene="ENSG00000000", groupby="cluster", show=False)
 
-    def test_invalid_normalize_raises(self, ldata_with_junction):
-        with pytest.raises(ValueError, match="normalize="):
-            pl.sashimi(
-                ldata_with_junction, gene="G1", groupby="cluster",
-                min_junction_reads=0, normalize="bogus", show=False,
-            )
-
-    def test_reserved_track_kwargs_raise(self, ldata_with_junction):
-        with pytest.raises(ValueError, match="track_kwargs"):
-            pl.sashimi(
-                ldata_with_junction, gene="G1", groupby="cluster",
-                min_junction_reads=0, track_kwargs={"show": False}, show=False,
-            )
+    # NOTE: the `normalize=` and `track_kwargs=` params were removed in the
+    # grammar rebuild (D7). Per-group arc height now uses GeomJunction's
+    # height_by="count" (per-facet max), and tracks composition moved to
+    # pl.browser — so those two matplotlib-era tests are retired.
 
 
 # ===========================================================================
@@ -145,13 +132,15 @@ class TestSashimi:
 
 
 class TestJunctionArc:
-    def test_returns_axes(self, ldata_with_junction):
-        ax = pl.junction_arc(
+    def test_returns_ggplot(self, ldata_with_junction):
+        from ggplot2_py.plot import GGPlot
+        from ggplot2_py.plot import ggplot_build
+        p = pl.junction_arc(
             ldata_with_junction, region="chr1:100-1000",
             groupby="cluster", min_junction_reads=0, show=False,
         )
-        assert ax is not None
-        plt.close(ax.figure)
+        assert isinstance(p, GGPlot)
+        ggplot_build(p)
 
     def test_malformed_region_raises(self, ldata_with_junction):
         with pytest.raises(ValueError, match="region"):

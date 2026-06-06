@@ -35,6 +35,8 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
 
+import ggplot2_py as gg
+
 from lrdata._core.coords import GenomicMapper
 from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_cmap, resolve_palette
@@ -45,6 +47,8 @@ from sclr.pl._utils import (
     ordered_categories,
     require_catalog,
 )
+from sclr.pl._grammar import scale_x_genomic, track_palettes
+from sclr.pl._grammar._render import finalize_gg
 
 __all__ = ["editing_pie", "editing_track"]
 
@@ -63,172 +67,68 @@ def editing_track(
     *,
     groupby: Optional[str] = None,
     mapper: Optional[GenomicMapper] = None,
+    intron_mode: Literal["scale", "clamp"] = "scale",
     intron_scale: float = 0.15,
+    target_gap_width: int = 100,
     collapse_introns: bool = True,
     min_coverage: int = 1,
-    color_by: StemColorBy = "mean_ratio",
-    cmap: str = "magma_r",
-    palette: PaletteSpec = "omicverse28",
+    color_by: "StemColorBy" = "mean_ratio",
+    cmap: str = "magma",
+    palette: str = "stallion",
     vmin: Optional[float] = 0.0,
     vmax: Optional[float] = 1.0,
-    stem_color: Optional[str] = None,
     stem_linewidth: float = 0.8,
-    marker_size: float = 28.0,
+    marker_size: float = 2.2,
     show_zero_line: bool = True,
-    show_region_strip: bool = True,
-    region_strip_height: float = 0.08,
-    annotate_top: int = 0,
-    annotate_format: str = "{name} ({ratio:.2f})",
-    legend: bool = True,
-    legend_kwargs: Optional[dict] = None,
-    colorbar: bool = True,
     title: Optional[str] = None,
-    figsize: Optional[tuple[float, float]] = None,
-    ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
-    """Per-gene-body lollipop track of RNA-editing sites.
+):
+    """Per-gene-body lollipop track of RNA-editing sites (Biobabel grammar).
 
-    Each editing site of ``gene`` (resolved via
-    ``mod['editing'].var['gene_id']``) is rendered as a vertical stem at
-    its genomic position. The stem **height** is the (per-group) mean
-    editing ratio across cells with ≥ ``min_coverage`` molecules at the
-    site (cells below the coverage threshold are excluded from the
-    mean, mirroring how ``mod['editing'].X`` itself is NaN-masked by
-    :func:`sclr.bam.recover_editing_from_bam`'s ``min_coverage``).
+    Each editing site of ``gene`` is a vertical stem (``geom_segment`` from
+    0 to its per-(group) mean editing ratio) topped by a dot
+    (``geom_point``), placed at its **genomic** position over the
+    intron-compressed ``scale_x_genomic`` axis. Colour encodes
+    ``color_by`` (continuous ``"mean_ratio"`` via ``cmap``, or categorical
+    ``"region"``/``"edit_type"``) — or the group when ``groupby`` is set.
 
-    Parameters
-    ----------
-    ldata
-        Container with a catalog and ``mod['editing']``.
-    gene
-        Gene ID; must be in ``ldata.catalog.genes.index``.
-    groupby
-        Optional ``ldata.mod["gene"].obs`` column. When given, each site is
-        drawn as a tight cluster of stems (one per group, side-by-side),
-        with stems coloured by ``palette``. ``color_by`` is ignored in
-        this mode (group colour wins).
-    mapper
-        Shared :class:`~lrdata._core.coords.GenomicMapper`. ``None``
-        (default) builds one from the gene's exon union via
-        :meth:`GenomicMapper.from_gene`.
-    intron_scale, collapse_introns
-        Forwarded to :meth:`GenomicMapper.from_gene` when ``mapper`` is
-        not supplied.
-    min_coverage
-        Cells with strictly fewer than this many molecules
-        (``edited + unedited``) at a site are excluded from that site's
-        mean ratio. Default ``1`` — include every cell with any
-        coverage. Raise to e.g. ``5`` to require a more confident
-        per-cell ratio before averaging.
-    color_by
-        Continuous: ``"mean_ratio"`` (default) — stem dot colour comes
-        from ``cmap`` applied to the mean ratio. Categorical:
-        ``"region"`` — colour by ``var['region']`` (CDS/UTR3/UTR5/…) via
-        ``palette``. Categorical: ``"edit_type"`` — colour by
-        ``"{ref_base}>{alt_base}"`` (A>G vs C>T, etc.). Ignored when
-        ``groupby`` is given (the group palette wins).
-    cmap
-        Continuous colormap for ``color_by="mean_ratio"``. Default
-        ``"magma_r"`` so darker = higher editing.
-    palette
-        Categorical palette for ``color_by="region"`` /
-        ``color_by="edit_type"`` and for the per-group lollipops.
-    vmin, vmax
-        Colorbar bounds for ``color_by="mean_ratio"``. Default
-        ``(0, 1)`` — editing ratios are bounded in that range.
-    stem_color
-        Override the stem (line) colour. Default ``None`` — stems
-        inherit from the dot colour with a slight alpha reduction.
-    stem_linewidth, marker_size
-        Visual sizing.
-    show_zero_line
-        Draw a horizontal line at y=0 to anchor the lollipops.
-    show_region_strip
-        Draw a thin coloured strip along the bottom edge encoding each
-        site's ``var['region']`` (CDS/UTR/intron/intergenic). When
-        ``region`` is missing or all empty, the strip is silently
-        skipped. Default True.
-    region_strip_height
-        Strip height in axis-coordinate fraction. Default 0.08.
-    annotate_top
-        Annotate the ``annotate_top`` sites with the highest mean
-        editing ratio. ``0`` (default) disables labels.
-    annotate_format
-        Format string for annotations. Substitutions: ``{name}`` (site
-        ID), ``{ratio}`` (mean ratio), ``{pos}`` (genomic position),
-        ``{region}`` (var['region'] or empty).
-    legend, legend_kwargs
-        Show/customise the categorical legend (used when ``groupby`` is
-        set or ``color_by`` is categorical).
-    colorbar
-        When ``color_by="mean_ratio"`` and ``groupby`` is ``None``,
-        draw a vertical colorbar.
-    title
-        Defaults to ``"<gene> — RNA editing"``.
-    figsize, ax, show, save
-        Standard finalize hooks. ``figsize`` auto-grows with site count
-        when ``ax`` is ``None``.
-
-    Returns
-    -------
-    matplotlib.axes.Axes
-
-    Raises
-    ------
-    ValueError
-        ``ldata`` has no catalog.
-    ValueError
-        Editing modality missing, gene not in catalog, ``groupby`` not
-        in ``gene.obs``, ``color_by`` unknown.
+    Returns a composable ``ggplot`` (was a matplotlib ``Axes``). The
+    per-site mean-ratio computation is unchanged.
     """
     require_catalog(ldata, "editing_track")
     if "editing" not in ldata.mod:
-
-        raise ValueError("pl.editing_track" + f" requires modality {'editing'!r}.")
+        raise ValueError("pl.editing_track requires modality 'editing'.")
     cat = ldata.catalog
     if gene not in cat.genes.index:
-        raise ValueError(
-            f"pl.editing_track: gene={gene!r} not in catalog.genes."
-        )
+        raise ValueError(f"pl.editing_track: gene={gene!r} not in catalog.genes.")
     if color_by not in ("mean_ratio", "region", "edit_type"):
         raise ValueError(
             f"pl.editing_track: color_by={color_by!r}; expected "
             "'mean_ratio', 'region', or 'edit_type'."
         )
-
     ed = ldata.mod["editing"]
     if "gene_id" not in ed.var.columns:
-        raise ValueError(
-            "pl.editing_track: mod['editing'].var has no 'gene_id' column."
-        )
-
+        raise ValueError("pl.editing_track: mod['editing'].var has no 'gene_id' column.")
     sub_var = ed.var[ed.var["gene_id"].astype(str) == str(gene)].copy()
     if sub_var.empty:
-        return _draw_empty_track(
-            ax=ax, gene=gene, figsize=figsize, title=title,
-            show=show, save=save,
-        )
-
+        raise ValueError(f"pl.editing_track: no editing sites for gene {gene!r}.")
     if mapper is None:
-        mapper = GenomicMapper.from_gene(cat, 
-            gene, intron_scale=intron_scale, collapse_introns=collapse_introns,
+        mapper = GenomicMapper.from_gene(
+            cat, gene, intron_mode=intron_mode, intron_scale=intron_scale,
+            target_gap_width=target_gap_width, collapse_introns=collapse_introns,
         )
 
-    # Cell × site coverage / mean ratio per group
+    # --- per-site mean editing ratio (per group), unchanged data logic ---
     site_ids = list(sub_var.index)
     edited, unedited = _site_layers_dense(ed, site_ids)
     total = edited + unedited
     coverage_mask = total >= min_coverage
     with np.errstate(invalid="ignore", divide="ignore"):
         ratio = np.where(coverage_mask, edited / total, np.nan)
-
     if groupby is None:
-        per_group = _mean_ratio_per_panel(
-            ratio=ratio, coverage_mask=coverage_mask,
-        )[None, :]
-        panel_labels: list[str] = ["all"]
+        per_group = _mean_ratio_per_panel(ratio=ratio, coverage_mask=coverage_mask)[None, :]
+        panel_labels = ["all"]
     else:
         groups = get_obs_column(ldata, groupby, kwarg_name="groupby")
         panel_labels = [str(g) for g in ordered_categories(groups)]
@@ -236,145 +136,67 @@ def editing_track(
             _mean_ratio_per_panel(
                 ratio=ratio[(groups == g).to_numpy()],
                 coverage_mask=coverage_mask[(groups == g).to_numpy()],
-            )
-            for g in panel_labels
+            ) for g in panel_labels
         ], axis=0)
 
-    # Positions
     positions = sub_var["pos"].astype(int).to_numpy()
-    disp_x = np.asarray([mapper.to_display(float(p)) for p in positions])
-    site_names = list(sub_var.index.astype(str))
-    regions = (
-        sub_var["region"].astype(str).to_numpy()
-        if "region" in sub_var.columns
-        else np.array([""] * len(sub_var))
-    )
-    edit_types = (
-        (
-            sub_var["ref_base"].astype(str)
-            + ">"
-            + sub_var["alt_base"].astype(str)
-        ).to_numpy()
-        if {"ref_base", "alt_base"}.issubset(sub_var.columns)
-        else np.array([""] * len(sub_var))
-    )
+    regions = (sub_var["region"].astype(str).to_numpy()
+               if "region" in sub_var.columns else np.array([""] * len(sub_var)))
+    edit_types = ((sub_var["ref_base"].astype(str) + ">" + sub_var["alt_base"].astype(str)).to_numpy()
+                  if {"ref_base", "alt_base"}.issubset(sub_var.columns)
+                  else np.array([""] * len(sub_var)))
 
-    # Figure / axes
-    if ax is None:
-        if figsize is None:
-            figsize = (max(5.0, 0.18 * len(site_ids) + 3), 3.2)
-        _, ax = plt.subplots(figsize=figsize)
-
-    if show_zero_line:
-        ax.axhline(0.0, color="lightgrey", linewidth=0.6, zorder=0)
-
-    # Per-group lollipop offsets (small horizontal jitter so the panels
-    # are visually grouped without overlapping).
-    n_panels = per_group.shape[0]
-    span = float(np.ptp(disp_x)) if len(disp_x) > 1 else 1.0
-    cluster_width = 0.004 * span if n_panels > 1 else 0.0
-    offsets = (
-        np.linspace(-cluster_width, cluster_width, n_panels)
-        if n_panels > 1 else np.array([0.0])
-    )
-
-    color_objs = _resolve_stem_colors(
-        per_group=per_group[0] if groupby is None else None,
-        regions=regions, edit_types=edit_types,
-        color_by=color_by, cmap=cmap, palette=palette,
-        vmin=vmin if vmin is not None else 0.0,
-        vmax=vmax if vmax is not None else 1.0,
-        panel_labels=panel_labels if groupby is not None else None,
-    )
-
-    # Draw stems & dots
-    for p, panel in enumerate(panel_labels):
-        xs = disp_x + offsets[p]
-        ys = per_group[p]
-        for j, (x, y) in enumerate(zip(xs, ys)):
+    rows = []
+    for p_i, panel in enumerate(panel_labels):
+        for j in range(len(positions)):
+            y = per_group[p_i, j]
             if not np.isfinite(y):
                 continue
-            dot_color = color_objs.dot_color_for(panel_idx=p, site_idx=j)
-            stem_c = stem_color if stem_color is not None else dot_color
-            ax.vlines(x, 0.0, y, color=stem_c, linewidth=stem_linewidth, alpha=0.75)
-            ax.scatter(
-                [x], [y], s=marker_size, color=dot_color,
-                edgecolor="black", linewidths=0.3, zorder=3,
-            )
-
-    if show_region_strip and any(r for r in regions):
-        _draw_region_strip(
-            ax=ax,
-            disp_x=disp_x, regions=regions,
-            height=region_strip_height,
-            palette=palette,
+            rows.append({"pos": int(positions[j]), "y0": 0.0, "ratio": float(y),
+                         "group": panel, "region": str(regions[j]),
+                         "edit_type": str(edit_types[j])})
+    df = pd.DataFrame(rows)
+    if df.empty:
+        raise ValueError(
+            f"pl.editing_track: no editing site of {gene!r} reached "
+            f"min_coverage={min_coverage} in any group."
         )
 
-    # Annotate top sites by max-across-panels ratio
-    if annotate_top > 0:
-        max_per_site = np.nanmax(per_group, axis=0)
-        order_idx = np.argsort(-max_per_site)
-        order_idx = order_idx[~np.isnan(max_per_site[order_idx])][:annotate_top]
-        for j in order_idx:
-            y = max_per_site[j]
-            text = annotate_format.format(
-                name=site_names[j],
-                ratio=float(y),
-                pos=int(positions[j]),
-                region=str(regions[j]),
-            )
-            ax.annotate(
-                text,
-                xy=(disp_x[j], y), xytext=(0, 8),
-                textcoords="offset points",
-                ha="center", va="bottom",
-                fontsize=6.5, color="black",
-                rotation=30,
-            )
+    if groupby is not None:
+        color_col, discrete = "group", True
+    elif color_by == "region":
+        color_col, discrete = "region", True
+    elif color_by == "edit_type":
+        color_col, discrete = "edit_type", True
+    else:
+        color_col, discrete = "ratio", False
 
-    # Axis cosmetics
-    ax.set_xlim(mapper.display_extent)
-    disp_ticks, gen_ticks = mapper.tick_positions(n=5)
-    ax.set_xticks(disp_ticks)
-    ax.set_xticklabels([f"{int(g):,}" for g in gen_ticks], fontsize=7)
-    ax.set_xlabel(
-        "Genomic position (intron-compressed)"
-        if mapper.intron_scale < 1.0 else "Genomic position",
-        fontsize=8,
+    p = gg.ggplot(df)
+    if show_zero_line:
+        p = p + gg.geom_hline(yintercept=0.0, colour="lightgrey", linewidth=0.4)
+    p = (
+        p
+        + gg.geom_segment(gg.aes(x="pos", xend="pos", y="y0", yend="ratio", colour=color_col),
+                          linewidth=stem_linewidth, alpha=0.75)
+        + gg.geom_point(gg.aes(x="pos", y="ratio", colour=color_col), size=marker_size)
+        + scale_x_genomic(mapper)
     )
-    ax.set_ylabel("mean editing ratio", fontsize=8)
-    if vmin is not None and vmax is not None:
-        # Pad slightly so dots aren't clipped by the spine.
-        ax.set_ylim(vmin - 0.02 * (vmax - vmin), vmax + 0.05 * (vmax - vmin))
-    ax.set_title(title or f"{gene} — RNA editing", fontsize=10)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-
-    # Legend / colorbar
-    lkw: dict = {"loc": "center left", "bbox_to_anchor": (1.0, 0.5),
-                 "fontsize": 7, "frameon": False}
-    if legend_kwargs:
-        lkw.update(legend_kwargs)
-    if color_objs.legend_handles and legend:
-        ax.legend(handles=color_objs.legend_handles, **lkw)
-    elif colorbar and color_objs.colorbar_norm is not None:
-        sm = ScalarMappable(
-            cmap=resolve_cmap(cmap), norm=color_objs.colorbar_norm,
-        )
-        sm.set_array([])
-        cbar = ax.figure.colorbar(sm, ax=ax, fraction=0.04, pad=0.04)
-        cbar.set_label("mean ratio", fontsize=8)
-        cbar.ax.tick_params(labelsize=7)
-
-    return _finalize_ax(ax, show=show, save=save)
-
-
-# ---------------------------------------------------------------------------
-# editing_pie
-# ---------------------------------------------------------------------------
-
-
-PieMode = Literal["molecule", "cell"]
+    if discrete:
+        levels = list(dict.fromkeys(df[color_col]))
+        p = p + gg.scale_colour_manual(
+            values=dict(zip(levels, track_palettes(palette, n=len(levels)))), name=color_col)
+    else:
+        p = p + gg.scale_color_viridis_c(
+            option=cmap, direction=-1,
+            limits=(vmin if vmin is not None else 0.0, vmax if vmax is not None else 1.0),
+            name="mean ratio")
+    p = (
+        p
+        + gg.labs(title=title or f"{gene} — RNA editing", x="Genomic position",
+                  y="mean editing ratio")
+        + gg.theme_bw()
+    )
+    return finalize_gg(p, show=show, save=save, height=2.8)
 
 
 def editing_pie(

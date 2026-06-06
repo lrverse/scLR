@@ -129,68 +129,49 @@ def ldata_editing(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+from ggplot2_py.plot import GGPlot, ggplot_build
+
+
 class TestEditingTrackSmoke:
-    def test_returns_axes(self, ldata_editing):
-        ax = pl.editing_track(ldata_editing, "G1", show=False)
-        assert ax is not None
-        plt.close(ax.figure)
+    def test_returns_ggplot(self, ldata_editing):
+        p = pl.editing_track(ldata_editing, "G1", show=False)
+        assert isinstance(p, GGPlot)
+        ggplot_build(p)
 
     def test_with_groupby(self, ldata_editing):
-        ax = pl.editing_track(
-            ldata_editing, "G1", groupby="cluster", show=False,
-        )
-        assert ax is not None
-        plt.close(ax.figure)
-
-    def test_passes_ax(self, ldata_editing):
-        fig, ax = plt.subplots()
-        out = pl.editing_track(ldata_editing, "G1", ax=ax, show=False)
-        assert out is ax
-        plt.close(fig)
+        p = pl.editing_track(ldata_editing, "G1", groupby="cluster", show=False)
+        assert isinstance(p, GGPlot)
+        ggplot_build(p)
 
     def test_saves_file(self, ldata_editing, tmp_path):
         out = tmp_path / "t.png"
-        ax = pl.editing_track(
-            ldata_editing, "G1", show=False, save=out,
-        )
+        pl.editing_track(ldata_editing, "G1", show=False, save=out)
         assert out.exists() and out.stat().st_size > 0
-        plt.close(ax.figure)
 
 
 class TestEditingTrackHeights:
     def test_mean_ratio_per_group_directionally_correct(self, ldata_editing):
-        # With groupby, we should see lollipops at different heights for
-        # site_A_hi (A high, B low) and site_B_hi (mirror).
-        ax = pl.editing_track(
-            ldata_editing, "G1", groupby="cluster", show=False,
-            annotate_top=0,
-        )
-        # Collect scatter points (lollipop dots). Their y values encode
-        # per-group mean ratio per site.
+        # site_A_hi (A high, B low) and site_B_hi (mirror) → per-group mean
+        # ratios should span a high (>0.7) and a low (<0.3) value.
+        p = pl.editing_track(ldata_editing, "G1", groupby="cluster", show=False)
+        built = ggplot_build(p)
         ys = []
-        for coll in ax.collections:
-            offsets = coll.get_offsets()
-            ys.extend(offsets[:, 1].tolist())
-        ys = [y for y in ys if np.isfinite(y)]
-        assert max(ys) > 0.7
-        assert min(ys) < 0.3
-        plt.close(ax.figure)
+        for d in built.data:
+            if d is not None and "yend" in d.columns:
+                ys += [float(v) for v in d["yend"] if np.isfinite(v)]
+        assert max(ys) > 0.7 and min(ys) < 0.3
 
 
 class TestEditingTrackOptions:
     def test_color_by_region(self, ldata_editing):
-        ax = pl.editing_track(
-            ldata_editing, "G1", color_by="region", show=False,
-        )
-        # The colorbar should be replaced by a legend.
-        assert ax.get_legend() is not None
-        plt.close(ax.figure)
+        p = pl.editing_track(ldata_editing, "G1", color_by="region", show=False)
+        assert isinstance(p, GGPlot)
+        ggplot_build(p)
 
     def test_color_by_edit_type(self, ldata_editing):
-        ax = pl.editing_track(
-            ldata_editing, "G1", color_by="edit_type", show=False,
-        )
-        plt.close(ax.figure)
+        p = pl.editing_track(ldata_editing, "G1", color_by="edit_type", show=False)
+        assert isinstance(p, GGPlot)
+        ggplot_build(p)
 
     def test_invalid_color_by_raises(self, ldata_editing):
         with pytest.raises(ValueError, match="color_by"):
@@ -220,13 +201,12 @@ class TestEditingTrackOptions:
 
 
 class TestEditingTrackEmptyGene:
-    def test_no_sites_produces_placeholder(self, ldata_editing):
-        # Remove all sites with gene_id == G1
+    def test_no_sites_raises(self, ldata_editing):
+        # No editing sites for the gene → fail loud (grammar rebuild dropped
+        # the silent placeholder Axes).
         ldata_editing.mod["editing"].var["gene_id"] = "G_other"
-        ax = pl.editing_track(ldata_editing, "G1", show=False)
-        # Placeholder axis is no-axis style; we just check it returned.
-        assert ax is not None
-        plt.close(ax.figure)
+        with pytest.raises(ValueError, match="no editing sites"):
+            pl.editing_track(ldata_editing, "G1", show=False)
 
 
 # ---------------------------------------------------------------------------

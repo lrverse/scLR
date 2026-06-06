@@ -214,43 +214,37 @@ class TestAltTesTest:
 
 class TestTssArch:
     def test_renders_no_groupby(self, ld_with_tss):
-        ax = pl.tss_arch(ld_with_tss, "GENE_PLUS", show=False)
-        # Bars are matplotlib BarContainers → check there's ≥ 1 patch.
-        assert any(getattr(c, "patches", []) for c in ax.containers)
-        plt.close(ax.figure)
+        from ggplot2_py.plot import GGPlot, ggplot_build
+        p = pl.tss_arch(ld_with_tss, "GENE_PLUS", show=False)
+        assert isinstance(p, GGPlot)
+        assert any(d is not None and not d.empty for d in ggplot_build(p).data)
 
     def test_renders_per_group(self, ld_with_tss):
-        ax = pl.tss_arch(
-            ld_with_tss, "GENE_PLUS", groupby="cluster", show=False,
-        )
-        # Stacked: 2 group labels → 2 BarContainers
-        assert len(ax.containers) == 2
-        plt.close(ax.figure)
+        from ggplot2_py.plot import ggplot_build
+        p = pl.tss_arch(ld_with_tss, "GENE_PLUS", groupby="cluster", show=False)
+        built = ggplot_build(p)
+        groups = set()
+        for d in built.data:
+            if d is not None and "group" in d.columns:
+                groups.update(d["group"].unique())
+        assert len(groups) == 2  # two clusters coloured
 
-    def test_proportion_normalize_bars_sum_to_one(self, ld_with_tss):
-        ax = pl.tss_arch(
-            ld_with_tss, "GENE_PLUS",
-            groupby="cluster", normalize="proportion",
-            show=False,
-        )
-        # Each peak (bar position) total height across groups must be ≈ 1.
-        # Pull heights from containers (sorted by x-position).
-        per_peak_totals: dict[float, float] = {}
-        for cont in ax.containers:
-            for rect in cont.patches:
-                x = rect.get_x() + rect.get_width() / 2
-                per_peak_totals[round(x, 4)] = (
-                    per_peak_totals.get(round(x, 4), 0.0) + rect.get_height()
-                )
-        for x, total in per_peak_totals.items():
-            assert abs(total - 1.0) < 1e-5, (x, total)
-        plt.close(ax.figure)
+    def test_proportion_normalize_sums_to_one(self, ld_with_tss):
+        from ggplot2_py.plot import ggplot_build
+        p = pl.tss_arch(ld_with_tss, "GENE_PLUS", groupby="cluster",
+                        normalize="proportion", show=False)
+        built = ggplot_build(p)
+        # geom_segment layer: per-peak (x) sum of usage (yend) across groups ≈ 1
+        seg = next((d for d in built.data
+                    if d is not None and "yend" in d.columns and "x" in d.columns), None)
+        assert seg is not None
+        for _, sub in seg.groupby("x"):
+            assert abs(float(sub["yend"].sum()) - 1.0) < 1e-5
 
-    def test_empty_gene_returns_axes(self, ld_with_tss):
-        # GENE_MINUS has only 1 "tss" peak; tss_arch still renders.
-        ax = pl.tss_arch(ld_with_tss, "GENE_MINUS", show=False)
-        assert ax is not None
-        plt.close(ax.figure)
+    def test_single_peak_gene_renders(self, ld_with_tss):
+        from ggplot2_py.plot import GGPlot
+        p = pl.tss_arch(ld_with_tss, "GENE_MINUS", show=False)
+        assert isinstance(p, GGPlot)
 
     def test_unknown_gene_raises(self, ld_with_tss):
         with pytest.raises(ValueError, match="not in catalog"):
@@ -267,18 +261,11 @@ class TestTssArch:
 
 
 class TestBrowserTssPeaks:
-    def test_panel_renders(self, ld_with_tss):
-        panels = pl.browser(
-            ld_with_tss, "GENE_PLUS",
-            panels=("tss_peaks", "tracks"),
-            show=False,
-        )
-        assert "tss_peaks" in panels
-        plt.close(panels["tracks"].figure)
-
-    def test_tss_peaks_without_modality_raises(self, ld_with_tss):
-        del ld_with_tss.mod["tss"]
-        with pytest.raises(ValueError, match="tss_peaks"):
+    # The grammar pl.browser ships the P1 panels (tracks / sashimi / coverage);
+    # the P2 'tss_peaks' panel is not yet ported, so the browser rejects it as
+    # an unknown panel (the standalone pl.tss_arch remains available).
+    def test_tss_peaks_panel_not_yet_supported(self, ld_with_tss):
+        with pytest.raises(ValueError, match="unknown panel"):
             pl.browser(
                 ld_with_tss, "GENE_PLUS",
                 panels=("tss_peaks", "tracks"),

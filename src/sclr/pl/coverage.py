@@ -13,20 +13,24 @@ from __future__ import annotations
 
 from collections import defaultdict
 from pathlib import Path
-from typing import Iterable, Literal, Optional, Sequence
+from typing import Any, Iterable, Literal, Optional, Sequence
 
-import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
+import pandas as pd
+
+import ggplot2_py as gg
+import ggh4x
 
 from sclr.bam._bc import build_bam_bc_to_cell_from_obs
 from sclr.bam._io import open_bam
+from sclr.bam._blocks import aligned_blocks
 from sclr.bam._pysam import require_pysam
 from sclr.bam._resolve import resolve_bam_slices
 from lrdata._core.coords import GenomicMapper
 from lrdata import LongData
-from sclr.pl._utils import _finalize_fig, require_catalog
+from sclr.pl._utils import require_catalog
+from sclr.pl._grammar import scale_x_genomic
+from sclr.pl._grammar._render import finalize_gg
 
 
 Normalize = Optional[Literal["cpm", "max"]]
@@ -49,10 +53,11 @@ def coverage(
     min_mapq: int = 0,
     color: Optional[dict[str, str]] = None,
     same_y: bool = False,
+    intron_mode: Literal["scale", "clamp"] = "scale",
+    target_gap_width: int = 100,
     show: bool = True,
     save: str | Path | None = None,
-    fig: Optional[Figure] = None,
-) -> Figure:
+):
     """Per-cluster BAM coverage panels above the gene model.
 
     BAM paths are resolved from ``ldata.bams`` and the per-cell sample
@@ -101,16 +106,15 @@ def coverage(
         cycles through ``tab10``.
     same_y
         When True, all panels share the same y-axis range. When False
-        (default) each panel is auto-scaled.
-    fig
-        Existing figure to attach to (useful for composite plots).
-        When None, one is created with size ``(8, 0.8*n + 0.4)``.
+        (default) each panel is auto-scaled (``free_y`` facets).
+    intron_mode, target_gap_width
+        Intron-compression style forwarded to the mapper.
     show, save
-        Standard finalize hooks.
+        scanpy-style finalize hooks; returns the ``ggplot``.
 
     Returns
     -------
-    matplotlib.figure.Figure
+    ggplot2_py.ggplot
     """
     require_pysam()
     require_catalog(ldata, "pl.coverage")
@@ -118,8 +122,9 @@ def coverage(
     if gene not in cat.genes.index:
         raise ValueError(f"pl.coverage: gene={gene!r} not in catalog.")
     if mapper is None:
-        mapper = GenomicMapper.from_gene(cat, 
-            gene, intron_scale=intron_scale,
+        mapper = GenomicMapper.from_gene(cat,
+            gene, intron_mode=intron_mode, intron_scale=intron_scale,
+            target_gap_width=target_gap_width,
             collapse_introns=collapse_introns, pad=pad,
         )
 
@@ -172,36 +177,39 @@ def coverage(
             f"pl.coverage: normalize={normalize!r}; expected 'cpm', 'max', or None."
         )
 
-    n = max(len(labels), 1)
-    if fig is None:
-        fig, axes = plt.subplots(n, 1, figsize=(8, 0.8 * n + 0.4),
-                                 sharex=True, sharey=same_y)
-        if n == 1:
-            axes = [axes]
-    else:
-        axes = fig.subplots(n, 1, sharex=True, sharey=same_y)
-        if n == 1:
-            axes = [axes]
-    color_cycler = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-    for i, (label, ax) in enumerate(zip(labels, axes)):
-        c = (color or {}).get(label, color_cycler[i % len(color_cycler)])
-        ax.fill_between(bin_centers_disp, 0, densities[label], color=c, alpha=0.8)
-        ax.set_ylabel(label, fontsize=8, rotation=0, ha="right", va="center")
-        ax.spines["top"].set_visible(False)
-        ax.spines["right"].set_visible(False)
-        ax.tick_params(axis="y", labelsize=7)
-    axes[-1].set_xlim(mapper.display_extent)
-    disp, gen = mapper.tick_positions(n=5)
-    axes[-1].set_xticks(disp)
-    axes[-1].set_xticklabels([f"{int(g):,}" for g in gen], fontsize=7)
-    axes[-1].set_xlabel(
-        "Genomic position (intron-compressed)"
-        if mapper.intron_scale < 1.0 else "Genomic position"
-    )
-    fig.suptitle(gene)
-    fig._sclr_coverage_metrics = metrics  # type: ignore[attr-defined]
+    # ---- assemble grammar plot (data authored in genomic coords) ----
+    n_panels = max(len(labels), 1)
+    bin_centers_gen = mapper.to_genomic_array(bin_centers_disp)
+    cov_rows, badge_rows = [], []
+    for label in labels:
+        depth = np.asarray(densities[label], dtype=float)
+        cov_rows.append(pd.DataFrame({"panel": label, "x": bin_centers_gen, "depth": depth}))
+        lo = float(np.floor(np.nanmin(depth))) if depth.size else 0.0
+        hi = float(np.ceil(np.nanmax(depth))) if depth.size else 0.0
+        badge_rows.append({"panel": label, "xpos": 0.01, "ypos": 0.9,
+                           "label": f"[{lo:g}-{hi:g}]"})
+    cov_df = pd.concat(cov_rows, ignore_index=True)
+    badge_df = pd.DataFrame(badge_rows)
+    cov_df["panel"] = pd.Categorical(cov_df["panel"], categories=labels, ordered=True)
+    badge_df["panel"] = pd.Categorical(badge_df["panel"], categories=labels, ordered=True)
 
-    return _finalize_fig(fig, show=show, save=save)
+    fill_values = color if color is not None else None
+    yscale = "fixed" if same_y else "free_y"
+    ylab = "coverage" if normalize is None else str(normalize)
+    p = (
+        gg.ggplot()
+        + gg.geom_area(gg.aes(x="x", y="depth", fill="panel"), data=cov_df, alpha=0.85)
+        + gg.geom_abs_text(gg.aes(xpos="xpos", ypos="ypos", label="label"),
+                           data=badge_df, inherit_aes=False, hjust=0.0, size=2.6)
+        + scale_x_genomic(mapper)
+        + ggh4x.facet_grid2(rows="panel", scales=yscale)
+        + gg.guides(fill="none")
+        + gg.labs(title=gene, x="Genomic position", y=ylab)
+        + gg.theme_bw()
+    )
+    if fill_values:
+        p = p + gg.scale_fill_manual(values=fill_values)
+    return finalize_gg(p, show=show, save=save, height=0.8 * n_panels + 0.6)
 
 
 def _resolve_clusters(
@@ -337,12 +345,13 @@ def _accumulate_read_blocks(
 ) -> None:
     """Distribute one read's aligned blocks across display bins.
 
-    Each aligned block (CIGAR ops M/=/X — get_blocks() returns these)
-    contributes 1 unit to every bin it covers. This is the trackplot
-    convention; intronic gaps are NOT counted toward coverage.
+    Blocks are extracted with :func:`sclr.bam.aligned_blocks` — split on
+    CIGAR ``N`` only, so a ``D`` deletion stays within a block (unlike
+    ``get_blocks``, which would fragment the read and leave a spurious
+    coverage dip). Intronic (``N``) gaps are NOT counted toward coverage.
     """
     n_bins = len(counts)
-    blocks = read.get_blocks()
+    blocks = aligned_blocks(read, min_intron_size=1)
     for b_start, b_end in blocks:
         d0 = mapper.to_display(b_start)
         d1 = mapper.to_display(b_end)

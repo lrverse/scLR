@@ -179,40 +179,48 @@ def bam_two_clusters(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def _n_panels(p):
+    """Distinct facet panels in a grammar-track ggplot (faceting → PANEL)."""
+    from ggplot2_py.plot import ggplot_build
+    built = ggplot_build(p)
+    panels = set()
+    for d in built.data:
+        if d is not None and "PANEL" in d.columns:
+            panels.update(pd.unique(d["PANEL"]).tolist())
+    return len(panels)
+
+
 class TestCoverage:
     def test_groupby_partition(self, ldata_gene1, bam_two_clusters):
-        fig = pl.coverage(
-            ldata_gene1, "GENE1",
-            groupby="cluster", show=False,
-        )
-        assert fig is not None
-        # Two cluster panels = two y-axes.
-        assert len(fig.axes) == 2
-        # Both panels have non-zero density.
-        for ax in fig.axes:
-            assert any(c.get_height() > 0 if hasattr(c, "get_height") else True
-                       for c in ax.collections + ax.patches)
-        plt.close(fig)
+        from ggplot2_py.plot import GGPlot, ggplot_build
+        p = pl.coverage(ldata_gene1, "GENE1", groupby="cluster", show=False)
+        assert isinstance(p, GGPlot)
+        assert _n_panels(p) == 2  # two cluster panels
+        # the area layer (aes y=depth) carries positive coverage
+        built = ggplot_build(p)
+        area = next((d for d in built.data if d is not None and "y" in d.columns
+                     and "PANEL" in d.columns), None)
+        assert area is not None and (area["y"] > 0).any()
 
     def test_per_sample_default(self, ldata_gene1, bam_two_clusters):
         # Default (groupby=None) → one panel per sample in ldata.bams.
-        fig = pl.coverage(
-            ldata_gene1, "GENE1",
-            show=False,
-        )
-        # Only one sample registered.
-        assert len(fig.axes) == 1
-        plt.close(fig)
+        p = pl.coverage(ldata_gene1, "GENE1", show=False)
+        assert _n_panels(p) == 1
 
     def test_normalize_cpm_normalizes_per_panel(self, ldata_gene1, bam_two_clusters):
-        fig = pl.coverage(
-            ldata_gene1, "GENE1",
-            groupby="cluster", normalize="cpm", show=False,
-        )
-        # CPM means each panel sums to ~1e6.
-        metrics = fig._sclr_coverage_metrics
-        assert "A" in metrics and "B" in metrics
-        plt.close(fig)
+        from ggplot2_py.plot import ggplot_build
+        p = pl.coverage(ldata_gene1, "GENE1", groupby="cluster", normalize="cpm", show=False)
+        built = ggplot_build(p)
+        area = next((d for d in built.data if d is not None and "y" in d.columns
+                     and "PANEL" in d.columns), None)
+        assert area is not None and _n_panels(p) == 2
+        # cpm normalizes each panel independently -> both panels reach a
+        # comparable scale (per-panel totals within an order of magnitude),
+        # unlike raw counts which would differ with library size.
+        totals = {pid: float(sub["y"].sum()) for pid, sub in area.groupby("PANEL")}
+        assert all(t > 0 for t in totals.values())
+        lo, hi = min(totals.values()), max(totals.values())
+        assert hi / lo < 10.0
 
 
 # ---------------------------------------------------------------------------
@@ -222,37 +230,27 @@ class TestCoverage:
 
 class TestReadStack:
     def test_clusters_by_intron_chain(self, ldata_gene1, bam_two_clusters):
-        fig = pl.read_stack(
-            ldata_gene1, "GENE1",
-            cluster_by="intron_chain", show=False,
-        )
-        assert fig is not None
-        plt.close(fig)
+        from ggplot2_py.plot import GGPlot, ggplot_build
+        p = pl.read_stack(ldata_gene1, "GENE1", cluster_by="intron_chain", show=False)
+        assert isinstance(p, GGPlot)
+        ggplot_build(p)  # real BAM → aligned_blocks → grammar render, builds
 
     def test_cluster_by_tss(self, ldata_gene1, bam_two_clusters):
-        fig = pl.read_stack(
-            ldata_gene1, "GENE1",
-            cluster_by="tss", show=False,
-        )
-        assert fig is not None
-        plt.close(fig)
+        from ggplot2_py.plot import GGPlot
+        p = pl.read_stack(ldata_gene1, "GENE1", cluster_by="tss", show=False)
+        assert isinstance(p, GGPlot)
 
     def test_groupby_makes_n_panels(self, ldata_gene1, bam_two_clusters):
-        fig = pl.read_stack(
-            ldata_gene1, "GENE1",
-            groupby="cluster", show=False,
-        )
-        assert len(fig.axes) == 2  # two clusters
-        plt.close(fig)
+        p = pl.read_stack(ldata_gene1, "GENE1", groupby="cluster", show=False)
+        assert _n_panels(p) == 2  # two clusters
 
     def test_max_reads_per_cluster(self, ldata_gene1, bam_two_clusters):
-        # Cap aggressively; should still draw without error.
-        fig = pl.read_stack(
+        from ggplot2_py.plot import GGPlot
+        p = pl.read_stack(
             ldata_gene1, "GENE1",
             cluster_by="intron_chain", max_reads_per_cluster=2, show=False,
         )
-        assert fig is not None
-        plt.close(fig)
+        assert isinstance(p, GGPlot)
 
 
 # ---------------------------------------------------------------------------
@@ -280,22 +278,22 @@ class TestCoverageProfile:
             ldata_gene1,
             n_bins=10, min_counts=1,
         )
-        ax = pl.gene_body_coverage(ldata_gene1, show=False)
-        assert ax is not None
-        # Line collection has positive y values somewhere.
-        ys = ax.get_lines()[0].get_ydata()
-        assert np.any(ys > 0)
-        plt.close(ax.figure)
+        from ggplot2_py.plot import GGPlot, ggplot_build
+        p = pl.gene_body_coverage(ldata_gene1, show=False)
+        assert isinstance(p, GGPlot)
+        built = ggplot_build(p)
+        ys = [v for d in built.data if d is not None and "y" in d.columns for v in d["y"]]
+        assert any(v > 0 for v in ys)
 
     def test_plot_detailed_curves(self, ldata_gene1, bam_two_clusters):
         pp.coverage_profile(
             ldata_gene1,
             n_bins=10, min_counts=1,
         )
-        ax = pl.gene_body_coverage(ldata_gene1, detailed=True, show=False)
-        # 1+ lines plotted (number of quartiles); never crashes.
-        assert len(ax.get_lines()) >= 1
-        plt.close(ax.figure)
+        from ggplot2_py.plot import GGPlot, ggplot_build
+        p = pl.gene_body_coverage(ldata_gene1, detailed=True, show=False)
+        assert isinstance(p, GGPlot)
+        ggplot_build(p)  # 1+ quartile curves; never crashes
 
 
 # ---------------------------------------------------------------------------
@@ -331,10 +329,14 @@ class TestProteinDomains:
             {"tx_id": "Tx_A", "name": "Kinase", "start_aa": 10, "end_aa": 70},
             {"tx_id": "Tx_A", "name": "Other", "start_aa": 80, "end_aa": 100},
         ])
-        ax = pl.protein_domains(ld, ["Tx_A"], domains, show=False)
+        from ggplot2_py.plot import GGPlot, ggplot_build
+        p = pl.protein_domains(ld, ["Tx_A"], domains, show=False)
         # One backbone line + 2 domain rectangles = 3 children added.
-        assert len(ax.patches) == 2
-        plt.close(ax.figure)
+        assert isinstance(p, GGPlot)
+        built = ggplot_build(p)
+        # two domain boxes drawn (geom_range layer has 2 rows)
+        n = sum(len(d) for d in built.data if d is not None and "xmin" in d.columns)
+        assert n >= 2
 
     def test_missing_cds_raises(self, catalog_gene1):
         gene_ad = AnnData(

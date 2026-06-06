@@ -293,10 +293,11 @@ class TestArrowsPlot:
         return ld
 
     def test_plot_renders(self, ld_2cells, order_bam):
+        from ggplot2_py.plot import GGPlot, ggplot_build
         self._run(ld_2cells)
-        ax = pl.splicing_order_arrows(ld_2cells, "G", show=False)
-        assert ax is not None
-        plt.close(ax.figure)
+        p = pl.splicing_order_arrows(ld_2cells, "G", show=False)
+        assert isinstance(p, GGPlot)
+        ggplot_build(p)
 
     def test_no_payload_raises(self, ld_2cells):
         with pytest.raises(ValueError, match="not found"):
@@ -309,10 +310,11 @@ class TestArrowsPlot:
 
     def test_show_insignificant_doesnt_crash(self, ld_2cells, order_bam):
         self._run(ld_2cells)
-        ax = pl.splicing_order_arrows(
+        from ggplot2_py.plot import GGPlot
+        p = pl.splicing_order_arrows(
             ld_2cells, "G",
             show_insignificant=True,
             annotate_pvals=True,
             show=False,
         )
-        plt.close(ax.figure)
+        assert isinstance(p, GGPlot)
