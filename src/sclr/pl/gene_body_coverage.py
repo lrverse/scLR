@@ -21,16 +21,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.axes import Axes
 
 import ggplot2_py as gg
 
 from lrdata import LongData
-from sclr.pl._utils import _finalize_ax
-from sclr.pl._grammar import track_palettes
+from sclr.pl._grammar import track_palettes, theme_tracks, PUB_BASE_SIZE
 from sclr.pl._grammar._render import finalize_gg
 
 
@@ -43,6 +40,7 @@ def gene_body_coverage(
     normalize: str = "per_tx",
     line_color: str = "steelblue",
     quartile_palette: str = "stallion",
+    base_size: float = PUB_BASE_SIZE,
     show: bool = True,
     save: str | Path | None = None,
 ):
@@ -88,8 +86,7 @@ def gene_body_coverage(
     else:
         per_tx_n = per_tx
 
-    ylab = ("Mean per-tx normalized coverage" if normalize == "per_tx"
-            else "Mean per-molecule depth")
+    ylab = "Norm. coverage" if normalize == "per_tx" else "Mean depth"
 
     if detailed:
         if "length_quartile" not in coverage_df.columns:
@@ -123,6 +120,6 @@ def gene_body_coverage(
         p
         + gg.labs(title="Gene-body coverage",
                   x="Position along transcript (5' → 3')", y=ylab)
-        + gg.theme_bw()
+        + theme_tracks(base_size)
     )
-    return finalize_gg(p, show=show, save=save, height=3.4)
+    return finalize_gg(p, show=show, save=save, height=2.0)

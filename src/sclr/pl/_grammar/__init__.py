@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from .coords import coord_genomic, genomic_transform, scale_x_genomic
 from .palettes import TRACK_PALETTES, track_palettes
+from .theme import PUB_BASE_SIZE, theme_tracks
 from .geom_range import GeomRange, geom_range
 from .geom_intron import GeomIntron, StatIntron, geom_intron, to_intron
 from .geom_junction import GeomJunction, geom_junction
@@ -33,6 +34,9 @@ __all__ = [
     # palettes
     "track_palettes",
     "TRACK_PALETTES",
+    # publication theme
+    "theme_tracks",
+    "PUB_BASE_SIZE",
     # range / intron geoms
     "GeomRange",
     "geom_range",

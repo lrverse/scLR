@@ -47,7 +47,7 @@ from sclr.pl._utils import (
     ordered_categories,
     require_catalog,
 )
-from sclr.pl._grammar import scale_x_genomic, track_palettes
+from sclr.pl._grammar import scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
 from sclr.pl._grammar._render import finalize_gg
 
 __all__ = ["editing_pie", "editing_track"]
@@ -81,6 +81,7 @@ def editing_track(
     marker_size: float = 2.2,
     show_zero_line: bool = True,
     title: Optional[str] = None,
+    base_size: float = PUB_BASE_SIZE,
     show: bool = True,
     save: Union[str, Path, None] = None,
 ):
@@ -179,7 +180,7 @@ def editing_track(
         + gg.geom_segment(gg.aes(x="pos", xend="pos", y="y0", yend="ratio", colour=color_col),
                           linewidth=stem_linewidth, alpha=0.75)
         + gg.geom_point(gg.aes(x="pos", y="ratio", colour=color_col), size=marker_size)
-        + scale_x_genomic(mapper)
+        + scale_x_genomic(mapper, n_breaks=4)
     )
     if discrete:
         levels = list(dict.fromkeys(df[color_col]))
@@ -194,9 +195,9 @@ def editing_track(
         p
         + gg.labs(title=title or f"{gene} — RNA editing", x="Genomic position",
                   y="mean editing ratio")
-        + gg.theme_bw()
+        + theme_tracks(base_size)
     )
-    return finalize_gg(p, show=show, save=save, height=2.8)
+    return finalize_gg(p, show=show, save=save, height=1.7)
 
 
 def editing_pie(

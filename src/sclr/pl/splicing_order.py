@@ -17,21 +17,45 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional, Union
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.axes import Axes
-from matplotlib.patches import FancyArrowPatch
 
 import ggplot2_py as gg
 from grid_py import arrow as _arrow, Unit as _Unit
 
 from lrdata import LongData
-from sclr.pl._utils import _finalize_ax
 from sclr.pl._grammar._render import finalize_gg
+from sclr.pl._grammar import theme_tracks, PUB_BASE_SIZE
 
 
 __all__ = ["splicing_order_arrows"]
+
+
+def _pack_lanes(sig, insig):
+    """Greedy interval partitioning of arrows onto the fewest lanes.
+
+    Each arrow is placed in the lowest lane whose previous arrow's x-span ends
+    before this one's begins, so only arrows that genuinely overlap in x get
+    stacked. Significant and non-significant arrows share one lane pool, so
+    they never overprint each other. Mutates each record's ``y``/``yend`` in
+    place; returns ``(sig_df, insig_df, n_lanes)``.
+    """
+    items = list(sig) + list(insig)
+    items.sort(key=lambda r: min(r["x"], r["xend"]))
+    lanes_right: list = []
+    for r in items:
+        a, b = min(r["x"], r["xend"]), max(r["x"], r["xend"])
+        lane = None
+        for li in range(len(lanes_right)):
+            if lanes_right[li] < a - 1e-9:
+                lanes_right[li] = b
+                lane = li
+                break
+        if lane is None:
+            lanes_right.append(b)
+            lane = len(lanes_right) - 1
+        r["y"] = r["yend"] = 0.12 * (lane + 1)
+    return pd.DataFrame(sig), pd.DataFrame(insig), max(len(lanes_right), 1)
 
 
 def splicing_order_arrows(
@@ -43,8 +67,11 @@ def splicing_order_arrows(
     min_asymmetry: float = 0.1,
     arrow_color: str = "steelblue",
     insignificant_color: str = "lightgray",
+    arrow_linewidth: float = 1.0,
+    arrow_alpha: float = 1.0,
     show_insignificant: bool = False,
     annotate_pvals: bool = False,
+    base_size: float = PUB_BASE_SIZE,
     show: bool = True,
     save: Union[str, Path, None] = None,
 ):
@@ -121,19 +148,13 @@ def splicing_order_arrows(
         (sig if is_sig else insig).append(rec)
     sig_df, insig_df = pd.DataFrame(sig), pd.DataFrame(insig)
 
-    arrow_obj = _arrow(ends="last", length=_Unit(0.09, "inches"))
-    # Stagger overlapping arrows onto separate lanes above the baseline so a
-    # directed arrowhead is legible per pair (geom_curve draws a straight
-    # directed segment between the two intron nodes; the arrowhead at the
-    # destination encodes which intron splices first).
-    def _lane(records):
-        for k, r in enumerate(records):
-            r["y"] = r["yend"] = 0.12 * (k + 1)
-        return pd.DataFrame(records)
-    sig_df = _lane(sig)
-    insig_df = _lane(insig)
-    top = 0.12 * (max(len(sig), len(insig), 1) + 1)
-    head = pd.DataFrame({"x": [0.0, 0.0], "y": [-0.35, top]})
+    arrow_obj = _arrow(ends="last", length=_Unit(0.10, "inches"), angle=25)
+    # Pack arrows onto the fewest lanes above the baseline (only genuinely
+    # overlapping arrows stack); the arrowhead at the destination node encodes
+    # which intron splices first.
+    sig_df, insig_df, n_lanes = _pack_lanes(sig, insig)
+    top = 0.12 * (n_lanes + 1)
+    head = pd.DataFrame({"x": [0.0, 0.0], "y": [-0.4, top + 0.15]})
 
     p = (
         gg.ggplot()
@@ -143,21 +164,23 @@ def splicing_order_arrows(
     if not insig_df.empty:
         p = p + gg.geom_segment(
             gg.aes(x="x", y="y", xend="xend", yend="yend"), data=insig_df,
-            colour=insignificant_color, linewidth=0.5, alpha=0.5, arrow=arrow_obj)
+            colour=insignificant_color, linewidth=arrow_linewidth * 0.6,
+            alpha=arrow_alpha, arrow=arrow_obj)
     if not sig_df.empty:
         p = p + gg.geom_segment(
             gg.aes(x="x", y="y", xend="xend", yend="yend"), data=sig_df,
-            colour=arrow_color, linewidth=1.4, alpha=0.85, arrow=arrow_obj)
+            colour=arrow_color, linewidth=arrow_linewidth,
+            alpha=arrow_alpha, arrow=arrow_obj)
     p = (
         p
-        + gg.geom_point(gg.aes(x="x", y="y"), data=nodes, size=3.0, colour="black")
-        + gg.geom_text(gg.aes(x="x", y="ylab", label="label"), data=nodes, size=3.0)
+        + gg.geom_point(gg.aes(x="x", y="y"), data=nodes, size=2.4, colour="black")
+        + gg.geom_text(gg.aes(x="x", y="ylab", label="label"), data=nodes, size=2.4)
         + gg.labs(title=f"{gene_id} — splicing order (5'→3')", x="", y="")
-        + gg.theme_bw()
+        + theme_tracks(base_size)
         + gg.theme(axis_text_y=gg.element_blank(), axis_ticks_y=gg.element_blank(),
                    axis_text_x=gg.element_blank(), axis_ticks_x=gg.element_blank())
     )
-    return finalize_gg(p, show=show, save=save, height=2.6)
+    return finalize_gg(p, show=show, save=save, height=max(1.6, 0.2 * n_lanes + 0.8))
 
 
 def _extract_results(payload) -> pd.DataFrame:

@@ -33,6 +33,7 @@ from lrdata import LongData
 from sclr.pl._utils import require_catalog
 from sclr.pl._grammar import (
     Track, plot_tracks, geom_range, geom_intron, geom_junction, to_intron,
+    PUB_BASE_SIZE,
 )
 from sclr.pl.tracks import _exon_length
 from sclr.pl.junction import _junctions_for_gene, _group_counts, _junction_df
@@ -77,15 +78,15 @@ def _gene_model_track(cat, gene, *, height_per_tx=0.35):
     layers = []
     if not utr_df.empty:
         layers.append(geom_range(gg.aes(xstart="xstart", xend="xend", y="y", fill="feature"),
-                                 data=utr_df, height=0.25))
+                                 data=utr_df, height=0.25, colour="grey30", linewidth=0.1))
     if not full_df.empty:
         layers.append(geom_range(gg.aes(xstart="xstart", xend="xend", y="y", fill="feature"),
-                                 data=full_df, height=0.5))
+                                 data=full_df, height=0.5, colour="grey30", linewidth=0.1))
     if not intr_df.empty:
         layers.append(geom_intron(gg.aes(xstart="xstart", xend="xend", y="y", strand="strand"),
-                                  data=intr_df, inherit_aes=False))
+                                  data=intr_df, inherit_aes=False, colour="grey30"))
     n_tx = max(len(tx_ids), 1)
-    return layers, max(0.25 * n_tx + 0.3, 0.6)
+    return layers, max(0.16 * n_tx + 0.2, 0.4)
 
 
 def _sashimi_track(ldata, gene, groupby, *, min_junction_reads, arc_height_max=0.9):
@@ -105,7 +106,7 @@ def _sashimi_track(ldata, gene, groupby, *, min_junction_reads, arc_height_max=0
                       data=df, height_by="count", arc_height_max=arc_height_max, orientation="top"),
         gg.geom_blank(gg.aes(x="x", y="y"), data=blank),
     ]
-    return layers, 1.0
+    return layers, 0.6
 
 
 def _coverage_track(ldata, gene, groupby, mapper, *, n_bins, normalize, cb_tag, ub_tag, min_mapq):
@@ -132,15 +133,15 @@ def _coverage_track(ldata, gene, groupby, mapper, *, n_bins, normalize, cb_tag, 
         if normalize == "cpm" and dens.sum() > 0:
             dens = dens / dens.sum() * 1e6
         rows.append(pd.DataFrame({"x": centers_gen, "depth": dens, "grp": str(label),
-                                  "track": f"coverage:{label}"}))
+                                  "track": str(label)}))
     cov = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
     tracks = []
     for label in labels:
-        sub = cov[cov["track"] == f"coverage:{label}"]
+        sub = cov[cov["track"] == str(label)]
         tracks.append(Track(
-            f"coverage:{label}",
+            str(label),
             [gg.geom_area(gg.aes(x="x", y="depth", fill="grp"), data=sub, alpha=0.85)],
-            height=0.8, new_scale="fill",
+            height=0.5, new_scale="fill",
         ))
     return tracks
 
@@ -163,6 +164,7 @@ def browser(
     cb_tag: str = "CB",
     ub_tag: str = "UB",
     min_mapq: int = 0,
+    base_size: float = PUB_BASE_SIZE,
     show: bool = True,
     save: Union[str, Path, None] = None,
 ):
@@ -218,4 +220,5 @@ def browser(
     if not tracks:
         raise ValueError("pl.browser: no tracks to draw.")
     order = [t.name for t in tracks]
-    return plot_tracks(tracks, mapper, track_order=order, title=gene_id, show=show, save=save)
+    return plot_tracks(tracks, mapper, track_order=order, title=gene_id,
+                       base_size=base_size, show=show, save=save)

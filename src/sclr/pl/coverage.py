@@ -29,7 +29,7 @@ from sclr.bam._resolve import resolve_bam_slices
 from lrdata._core.coords import GenomicMapper
 from lrdata import LongData
 from sclr.pl._utils import require_catalog
-from sclr.pl._grammar import scale_x_genomic
+from sclr.pl._grammar import scale_x_genomic, theme_tracks, PUB_BASE_SIZE
 from sclr.pl._grammar._render import finalize_gg
 
 
@@ -55,6 +55,7 @@ def coverage(
     same_y: bool = False,
     intron_mode: Literal["scale", "clamp"] = "scale",
     target_gap_width: int = 100,
+    base_size: float = PUB_BASE_SIZE,
     show: bool = True,
     save: str | Path | None = None,
 ):
@@ -202,14 +203,15 @@ def coverage(
         + gg.geom_abs_text(gg.aes(xpos="xpos", ypos="ypos", label="label"),
                            data=badge_df, inherit_aes=False, hjust=0.0, size=2.6)
         + scale_x_genomic(mapper)
-        + ggh4x.facet_grid2(rows="panel", scales=yscale)
+        + ggh4x.facet_grid2(rows="panel", scales=yscale,
+                            labeller=gg.label_wrap_gen(width=13))
         + gg.guides(fill="none")
         + gg.labs(title=gene, x="Genomic position", y=ylab)
-        + gg.theme_bw()
+        + theme_tracks(base_size)
     )
     if fill_values:
         p = p + gg.scale_fill_manual(values=fill_values)
-    return finalize_gg(p, show=show, save=save, height=0.8 * n_panels + 0.6)
+    return finalize_gg(p, show=show, save=save, height=0.5 * n_panels + 0.4)
 
 
 def _resolve_clusters(

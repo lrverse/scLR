@@ -29,7 +29,7 @@ import ggh4x
 from lrdata._core.coords import GenomicMapper
 from lrdata import LongData
 from sclr.pl._utils import get_groupby_values, ordered_categories, require_catalog
-from sclr.pl._grammar import geom_junction, scale_x_genomic, track_palettes
+from sclr.pl._grammar import geom_junction, scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
 from sclr.pl._grammar._render import finalize_gg
 
 _REGION_RE = re.compile(r"^(?P<chrom>[^:]+):(?P<start>[\d,]+)-(?P<end>[\d,]+)$")
@@ -90,8 +90,33 @@ def _junction_df(cat, eligible, group_labels, matrix, *, min_junction_reads):
     return pd.DataFrame(rows)
 
 
+def _dodge_count_labels(lab, mapper, *, base=0.96, step=0.18, min_frac=0.075):
+    """Stack arc count labels onto lanes (per facet group) so neighbours that
+    crowd in display space don't overprint. Returns ``lab`` with a ``ymid``
+    column: within any lane the kept labels are >= ``min_frac`` of the display
+    width apart, and crowded ones are bumped to a higher lane."""
+    g0, g1 = mapper.genomic_extent
+    span = abs(float(mapper.to_display(g1)) - float(mapper.to_display(g0))) or 1.0
+    min_gap = min_frac * span
+    out = []
+    for _, sub in lab.groupby("group", sort=False, observed=True):
+        sub = sub.sort_values("xmid").copy()
+        xs = mapper.to_display_array(sub["xmid"].to_numpy(dtype=float))
+        lane_last: dict = {}
+        ymid = []
+        for x in xs:
+            k = 0
+            while k in lane_last and (x - lane_last[k]) < min_gap:
+                k += 1
+            lane_last[k] = x
+            ymid.append(base + k * step)
+        sub["ymid"] = ymid
+        out.append(sub)
+    return pd.concat(out, ignore_index=True)
+
+
 def _sashimi_plot(df, group_labels, mapper, *, title, palette, annotate_counts,
-                  show, save):
+                  show, save, base_size=PUB_BASE_SIZE):
     """Assemble the faceted GeomJunction figure."""
     cats = [str(g) for g in group_labels if str(g) in set(df["group"])]
     df = df.copy()
@@ -107,17 +132,17 @@ def _sashimi_plot(df, group_labels, mapper, *, title, palette, annotate_counts,
         + gg.scale_colour_manual(values=fill_values, name="group", guide="none")
         + ggh4x.facet_grid2(rows="group", scales="fixed")
         + gg.labs(title=title, x="Genomic position", y="")
-        + gg.theme_bw()
+        + theme_tracks(base_size)
         + gg.theme(axis_text_y=gg.element_blank(), axis_ticks_y=gg.element_blank())
     )
     if annotate_counts:
         lab = df.copy()
         lab["xmid"] = (lab["xstart"] + lab["xend"]) / 2.0
-        lab["ymid"] = 0.95
         lab["label"] = lab["count"].astype(int).astype(str)
+        lab = _dodge_count_labels(lab, mapper)
         p = p + gg.geom_text(gg.aes(x="xmid", y="ymid", label="label"),
-                             data=lab, inherit_aes=False, size=2.2)
-    return finalize_gg(p, show=show, save=save, height=1.0 * len(cats) + 1.0)
+                             data=lab, inherit_aes=False, size=1.85)
+    return finalize_gg(p, show=show, save=save, height=0.72 * len(cats) + 0.5)
 
 
 def sashimi(
@@ -134,6 +159,7 @@ def sashimi(
     collapse_introns: bool = True,
     annotate_counts: Union[bool, Literal["auto"]] = "auto",
     max_count_labels: int = 18,
+    base_size: float = PUB_BASE_SIZE,
     show: bool = True,
     save: Union[str, Path, None] = None,
 ):
@@ -162,7 +188,8 @@ def sashimi(
         annotate_counts == "auto" and df["junction"].nunique() <= max_count_labels
     )
     return _sashimi_plot(df, group_labels, mapper, title=f"{gene} — sashimi",
-                         palette=palette, annotate_counts=do_labels, show=show, save=save)
+                         palette=palette, annotate_counts=do_labels, base_size=base_size,
+                         show=show, save=save)
 
 
 def junction_arc(
@@ -177,6 +204,7 @@ def junction_arc(
     target_gap_width: int = 100,
     annotate_counts: Union[bool, Literal["auto"]] = "auto",
     max_count_labels: int = 18,
+    base_size: float = PUB_BASE_SIZE,
     show: bool = True,
     save: Union[str, Path, None] = None,
 ):
@@ -215,4 +243,5 @@ def junction_arc(
         annotate_counts == "auto" and df["junction"].nunique() <= max_count_labels
     )
     return _sashimi_plot(df, group_labels, mapper, title=f"{region} — junctions",
-                         palette=palette, annotate_counts=do_labels, show=show, save=save)
+                         palette=palette, annotate_counts=do_labels, base_size=base_size,
+                         show=show, save=save)

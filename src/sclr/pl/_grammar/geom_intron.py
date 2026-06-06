@@ -30,7 +30,9 @@ __all__ = ["to_intron", "StatIntron", "GeomIntron", "geom_intron"]
 
 
 def _default_intron_arrow():
-    return _arrow(ends="last", length=Unit(0.1, "inches"))
+    # Small, sleek strand arrowhead — ggtranscript's 0.1in default reads
+    # oversized on compact/compressed tracks (esp. clamp mode).
+    return _arrow(ends="last", length=Unit(0.055, "inches"), angle=25)
 
 
 def _introns_from_exons(d: pd.DataFrame) -> pd.DataFrame:

@@ -39,6 +39,7 @@ from sclr.pl._grammar import (
     scale_x_genomic,
 )
 from sclr.pl._grammar._render import finalize_gg
+from sclr.pl._grammar import theme_tracks, PUB_BASE_SIZE
 
 
 def _exon_length(cat, tx_id: str) -> int:
@@ -67,10 +68,14 @@ def tracks(
     cds_color: str = "#E1812B",
     utr_color: str = "#B7C9E2",
     intron_style: Literal["line", "chevron"] = "line",
+    box_linewidth: float = 0.1,
+    box_color: str = "grey30",
+    intron_color: str = "grey30",
     show_n_reads: bool = False,
     n_reads_layer: Optional[str] = None,
     n_reads_fmt: str = "{:,d}",
     side_bar: Optional[str] = None,
+    base_size: float = PUB_BASE_SIZE,
     show: bool = True,
     save: Union[str, Path, None] = None,
 ):
@@ -224,17 +229,17 @@ def tracks(
     if not utr_df.empty:
         p = p + geom_range(
             gg.aes(xstart="xstart", xend="xend", y="y", fill="feature"),
-            data=utr_df, height=0.25,
+            data=utr_df, height=0.25, colour=box_color, linewidth=box_linewidth,
         )
     if not full_df.empty:
         p = p + geom_range(
             gg.aes(xstart="xstart", xend="xend", y="y", fill="feature"),
-            data=full_df, height=0.5,
+            data=full_df, height=0.5, colour=box_color, linewidth=box_linewidth,
         )
     if not intron_df.empty:
         p = p + geom_intron(
             gg.aes(xstart="xstart", xend="xend", y="y", strand="strand"),
-            data=intron_df, inherit_aes=False, style=intron_style,
+            data=intron_df, inherit_aes=False, style=intron_style, colour=intron_color,
         )
 
     p = (
@@ -242,7 +247,7 @@ def tracks(
         + scale_x_genomic(mapper)
         + gg.scale_fill_manual(values=fill_values, name="feature")
         + gg.labs(title=gene, x="Genomic position", y="")
-        + gg.theme_bw()
+        + theme_tracks(base_size)
     )
 
     if show_n_reads:
@@ -259,4 +264,4 @@ def tracks(
             data=lab_df, inherit_aes=False, hjust=0.0, size=2.6,
         )
 
-    return finalize_gg(p, show=show, save=save, height=0.4 * len(tx_ids) + 1.2)
+    return finalize_gg(p, show=show, save=save, height=0.24 * len(tx_ids) + 0.6)

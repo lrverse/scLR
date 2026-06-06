@@ -21,21 +21,19 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Literal, Optional, Sequence, Union
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-from matplotlib.axes import Axes
 
 import ggplot2_py as gg
+from grid_py import Unit
 
 from lrdata._core.coords import GenomicMapper
 from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
-from sclr.pl._grammar import scale_x_genomic, track_palettes
+from sclr.pl._grammar import scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
 from sclr.pl._grammar._render import finalize_gg
 from sclr.pl._utils import (
-    _finalize_ax,
     ordered_categories,
     require_catalog,
 )
@@ -59,6 +57,7 @@ def tss_arch(
     color: Optional[str] = None,
     normalize: Literal["counts", "proportion"] = "counts",
     annotate_n: bool = True,
+    base_size: float = PUB_BASE_SIZE,
     show: bool = True,
     save: Union[str, Path, None] = None,
 ):
@@ -139,16 +138,16 @@ def tss_arch(
         p = (
             p
             + gg.geom_segment(gg.aes(x="pos", xend="pos", y="y0", yend="height"),
-                              colour=col, linewidth=1.4)
-            + gg.geom_point(gg.aes(x="pos", y="height"), colour=col, size=2.4)
+                              colour=col, linewidth=0.9)
+            + gg.geom_point(gg.aes(x="pos", y="height"), colour=col, size=1.6)
         )
     else:
         levels = list(dict.fromkeys(df["group"]))
         p = (
             p
             + gg.geom_segment(gg.aes(x="pos", xend="pos", y="y0", yend="height", colour="group"),
-                              linewidth=1.2, alpha=0.85)
-            + gg.geom_point(gg.aes(x="pos", y="height", colour="group"), size=2.0)
+                              linewidth=0.7, alpha=0.85)
+            + gg.geom_point(gg.aes(x="pos", y="height", colour="group"), size=1.3)
             + gg.scale_colour_manual(
                 values=dict(zip(levels, track_palettes(palette, n=len(levels)))), name=groupby)
         )
@@ -156,9 +155,30 @@ def tss_arch(
         p
         + scale_x_genomic(mapper)
         + gg.labs(title=f"{gene} — alt-{label} usage", x="Genomic position", y=ylab)
-        + gg.theme_bw()
+        + theme_tracks(base_size)
     )
-    return finalize_gg(p, show=show, save=save, height=2.8)
+    # A group colour legend can have one entry per cell type; on a short
+    # wide track a right-side legend overflows the panel, so move it below
+    # in columns and grow the canvas to hold the legend rows.
+    extra_h = 0.0
+    if groupby is not None:
+        n_grp = int(df["group"].nunique())
+        ncol = min(4, max(1, n_grp))
+        nrow = int(np.ceil(n_grp / ncol))
+        # Compact bottom legend (small keys + text) so the panel keeps most of
+        # the figure; a group colour legend can have one entry per cell type.
+        p = (
+            p
+            + gg.theme(
+                legend_position="bottom",
+                legend_key_size=Unit(0.5, "lines"),
+                legend_text=gg.element_text(size=gg.rel(0.8)),
+                legend_title=gg.element_text(size=gg.rel(0.85)),
+            )
+            + gg.guides(colour=gg.guide_legend(ncol=ncol, override_aes={"size": 1.5}))
+        )
+        extra_h = 0.16 * nrow + 0.2
+    return finalize_gg(p, show=show, save=save, height=2.0 + extra_h)
 
 
 def _fmt_count(v: float, normalize: str) -> str:

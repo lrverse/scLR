@@ -23,6 +23,7 @@ import ggh4x
 from lrdata._core.coords import GenomicMapper
 from .coords import scale_x_genomic
 from ._render import finalize_gg
+from .theme import theme_tracks, PUB_BASE_SIZE
 
 __all__ = ["Track", "plot_tracks"]
 
@@ -54,6 +55,7 @@ def plot_tracks(
     track_order: Optional[Sequence[str]] = None,
     genomic_xlim: Optional[Tuple[float, float]] = None,
     title: str = "",
+    base_size: float = PUB_BASE_SIZE,
     show: bool = True,
     save: Any = None,
 ):
@@ -100,7 +102,8 @@ def plot_tracks(
             p = p + lyr
 
     # facet rows by track, in the requested order, with per-track heights
-    p = p + ggh4x.facet_grid2(rows="track", scales="free_y")
+    p = p + ggh4x.facet_grid2(rows="track", scales="free_y",
+                              labeller=gg.label_wrap_gen(width=13))
     heights = [next(t.height for t in tracks if t.name == name) for name in order]
     p = p + ggh4x.force_panelsizes(rows=heights)
 
@@ -115,6 +118,6 @@ def plot_tracks(
     p = (
         p
         + gg.labs(title=title, x="Genomic position", y="")
-        + gg.theme_bw()
+        + theme_tracks(base_size)
     )
-    return finalize_gg(p, show=show, save=save, height=sum(heights) + 0.8)
+    return finalize_gg(p, show=show, save=save, height=sum(heights) + 0.5)

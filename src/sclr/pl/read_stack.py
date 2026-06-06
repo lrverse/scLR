@@ -35,7 +35,10 @@ from sclr.bam._resolve import resolve_bam_slices
 from lrdata._core.coords import GenomicMapper
 from lrdata import LongData
 from sclr.pl._utils import require_catalog
-from sclr.pl._grammar import geom_range, geom_intron, scale_x_genomic, track_palettes
+from sclr.pl._grammar import (
+    geom_range, geom_intron, scale_x_genomic, track_palettes,
+    theme_tracks, PUB_BASE_SIZE,
+)
 from sclr.pl._grammar._render import finalize_gg
 
 
@@ -53,7 +56,8 @@ def read_stack(
     max_clusters_per_group: Optional[int] = None,
     min_reads_per_group: int = 1,
     max_groups: Optional[int] = None,
-    row_height_per_read: float = 0.04,
+    row_height_per_read: float = 0.025,
+    block_linewidth: float = 0.1,
     mapper: Optional[GenomicMapper] = None,
     intron_mode: Literal["scale", "clamp"] = "scale",
     intron_scale: float = 0.15,
@@ -65,6 +69,7 @@ def read_stack(
     min_mapq: int = 0,
     min_intron_size: int = 1,
     palette: str = "stallion",
+    base_size: float = PUB_BASE_SIZE,
     show: bool = True,
     save: str | Path | None = None,
 ):
@@ -149,13 +154,14 @@ def read_stack(
     return _assemble_read_stack(
         rows_per_label, labels, mapper, gene, cluster_by,
         row_height_per_read=row_height_per_read, palette=palette,
-        show=show, save=save,
+        block_linewidth=block_linewidth, base_size=base_size, show=show, save=save,
     )
 
 
 def _assemble_read_stack(
     rows_per_label, labels, mapper, gene, cluster_by,
-    *, row_height_per_read, palette, show, save,
+    *, row_height_per_read, palette, show, save, base_size=PUB_BASE_SIZE,
+    block_linewidth=0.1,
 ):
     """Tidy the collected reads into block/intron frames and build the ggplot."""
     # stable cluster -> colour label across all panels
@@ -169,7 +175,7 @@ def _assemble_read_stack(
     panel_heights = []
     for label in labels:
         rows = rows_per_label[label]
-        panel_heights.append(max(row_height_per_read * len(rows) + 0.3, 0.5))
+        panel_heights.append(max(row_height_per_read * len(rows) + 0.2, 0.35))
         for y_idx, r in enumerate(rows):
             clab = _clab(r["cluster_id"])
             strand = "-" if r.get("is_reverse") else "+"
@@ -198,7 +204,7 @@ def _assemble_read_stack(
     p = (
         gg.ggplot()
         + geom_range(gg.aes(xstart="xstart", xend="xend", y="y", fill="cluster"),
-                     data=block_df, height=0.8)
+                     data=block_df, height=0.8, linewidth=block_linewidth)
     )
     if not intron_df.empty:
         p = p + geom_intron(
@@ -212,10 +218,10 @@ def _assemble_read_stack(
         + ggh4x.facet_grid2(rows="panel", scales="free_y")
         + ggh4x.force_panelsizes(rows=panel_heights)
         + gg.labs(title=f"{gene} — read stack ({cluster_by})", x="Genomic position", y="")
-        + gg.theme_bw()
+        + theme_tracks(base_size)
         + gg.theme(axis_text_y=gg.element_blank(), axis_ticks_y=gg.element_blank())
     )
-    return finalize_gg(p, show=show, save=save, height=sum(panel_heights) + 0.6)
+    return finalize_gg(p, show=show, save=save, height=sum(panel_heights) + 0.4)
 
 
 # ---------------------------------------------------------------------------

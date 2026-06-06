@@ -55,7 +55,23 @@ def genomic_transform(
         lo, hi = float(min(limits)), float(max(limits))
         if lo == hi:
             return np.asarray([lo])
-        return np.asarray(extended_breaks(n=n)((lo, hi)), dtype=float)
+        cand = np.asarray(extended_breaks(n=n)((lo, hi)), dtype=float)
+        cand = cand[(cand >= lo) & (cand <= hi)]
+        if cand.size <= 1:
+            return cand
+        # Thin breaks that crowd in *display* space. Under intron compression
+        # (especially intron_mode="clamp") equally-spaced genomic breaks can
+        # collapse onto the same compressed-intron display location and
+        # overprint; drop any break within 6% of the display width of the
+        # previous kept one. In an uncompressed view nothing is dropped.
+        disp = mapper.to_display_array(cand)
+        span = abs(float(mapper.to_display(hi)) - float(mapper.to_display(lo))) or 1.0
+        min_sep = 0.06 * span
+        keep = [0]
+        for i in range(1, cand.size):
+            if abs(disp[i] - disp[keep[-1]]) >= min_sep:
+                keep.append(i)
+        return cand[keep]
 
     fmt = labels if labels is not None else label_number(scale_cut=cut_si("b"))
     return new_transform(

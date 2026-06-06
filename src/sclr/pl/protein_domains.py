@@ -16,18 +16,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional, Sequence
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.axes import Axes
-from matplotlib.patches import Rectangle
 
 import ggplot2_py as gg
 
 from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
-from sclr.pl._utils import _finalize_ax, require_catalog
-from sclr.pl._grammar import geom_range, track_palettes
+from sclr.pl._utils import require_catalog
+from sclr.pl._grammar import geom_range, track_palettes, theme_tracks, PUB_BASE_SIZE
 from sclr.pl._grammar._render import finalize_gg
 
 
@@ -43,6 +40,7 @@ def protein_domains(
     max_domains: int = 12,
     show_aa_ticks: bool = True,
     palette: str = "stallion",
+    base_size: float = PUB_BASE_SIZE,
     show: bool = True,
     save: str | Path | None = None,
 ):
@@ -122,11 +120,11 @@ def protein_domains(
         + sx
         + gg.scale_fill_manual(values=fill_vals, name=domain_col)
         + gg.labs(title="Protein domains", x="Amino acid position", y="")
-        + gg.theme_bw()
+        + theme_tracks(base_size)
     )
     if not show_aa_ticks:
         p = p + gg.theme(axis_text_x=gg.element_blank(), axis_ticks_x=gg.element_blank())
-    return finalize_gg(p, show=show, save=save, height=0.4 * len(transcripts) + 0.9)
+    return finalize_gg(p, show=show, save=save, height=0.26 * len(transcripts) + 0.5)
 
 
 def _cds_aa_lengths(catalog, transcripts: Sequence[str]) -> dict[str, int]:
