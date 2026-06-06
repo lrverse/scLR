@@ -38,8 +38,8 @@ dependencies = [
     # Biobabel grammar-of-graphics stack — the track/reads/coverage/sashimi/
     # browser figures (sclr.pl) are built on these, not matplotlib.
     "ggplot2-python",
-    "ggh4x",
-    "ggnewscale",
+    "ggh4x-python",
+    "ggnewscale-python",
 ]
 
 [project.optional-dependencies]
