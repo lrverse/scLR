@@ -82,7 +82,10 @@ def rbp_association_dotplot(
     tgt_to_x = {g: i for i, g in enumerate(target_order)}
 
     if figsize is None:
-        figsize = (max(3.5, 0.8 * len(target_order)), max(4.0, 0.25 * len(rbp_order)))
+        figsize = (
+            max(3.2, 0.6 * len(target_order) + 1.2),
+            max(3.0, 0.22 * len(rbp_order) + 0.8),
+        )
     fig, ax = plt.subplots(figsize=figsize)
     xs = [tgt_to_x[t] for t in top["target_id"]]
     ys = [rbp_to_y[r] for r in top["rbp"]]
@@ -96,11 +99,12 @@ def rbp_association_dotplot(
         edgecolor="black", linewidth=0.3,
     )
     cbar = fig.colorbar(sc, ax=ax, shrink=0.6)
-    cbar.set_label(r_col)
+    cbar.set_label(r_col, fontsize=7)
+    cbar.ax.tick_params(labelsize=6.5)
     ax.set_xticks(list(tgt_to_x.values()))
-    ax.set_xticklabels(target_order, rotation=45, ha="right", fontsize=8)
+    ax.set_xticklabels(target_order, rotation=45, ha="right")
     ax.set_yticks(list(rbp_to_y.values()))
-    ax.set_yticklabels(rbp_order, fontsize=8)
+    ax.set_yticklabels(rbp_order)
     ax.set_xlabel("target")
     ax.set_ylabel("RBP")
     ax.set_title("RBP–target association (NOT causal driver inference)")

@@ -143,8 +143,8 @@ def _auto_figsize(
 ) -> tuple[float, float]:
     row_unit = 0.24 if row_kind == "event" else 0.055
     col_unit = 0.42 if col_kind == "event" else 0.75
-    width = min(max(4.5, 1.8 + col_unit * n_cols), 16.0)
-    height = min(max(2.8, 1.5 + row_unit * n_rows), 18.0)
+    width = min(max(3.2, 1.0 + col_unit * n_cols), 9.0)
+    height = min(max(2.6, 0.9 + row_unit * n_rows), 9.0)
     return (width, height)
 
 
@@ -162,7 +162,7 @@ def psi_matrix(
         "events_by_groups",
     ] = "auto",
     event_labels: Literal["short", "full", "none"] = "short",
-    max_event_label_len: int = 46,
+    max_event_label_len: int = 26,
     na_color: str = "#eeeeee",
     figsize: Optional[tuple[float, float]] = None,
     ax: Optional[Axes] = None,
@@ -325,7 +325,7 @@ def psi_matrix(
         vmin=0.0,
         vmax=1.0,
         mask=df.isna(),
-        cbar_kws={"label": "PSI (ψ)", "ticks": [0.0, 0.5, 1.0]},
+        cbar_kws={"label": "PSI (ψ)", "ticks": [0.0, 0.5, 1.0], "shrink": 0.5},
         xticklabels=xticklabels,
         yticklabels=yticklabels,
         linewidths=linewidths,
@@ -337,12 +337,11 @@ def psi_matrix(
         or df.shape[1] > 8
         or (max(x_label_lengths) if x_label_lengths else 0) > 8
     )
-    ax.tick_params(axis="x", labelsize=7)
     for label in ax.get_xticklabels():
         label.set_rotation(35 if rotate_x else 0)
         label.set_ha("right" if rotate_x else "center")
         label.set_rotation_mode("anchor")
-    ax.tick_params(axis="y", labelrotation=0, labelsize=7)
+    ax.tick_params(axis="y", labelrotation=0)
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
     ax.set_title(
@@ -350,7 +349,6 @@ def psi_matrix(
         + (f" {event_type}" if event_type else "")
         + " events by variance"
         + (f", grouped by {group_by}" if group_by else ""),
-        fontsize=10,
         pad=8,
     )
     return _finalize_ax(ax, show=show, save=save)

@@ -232,7 +232,7 @@ def place_labels(
     use_adjusttext: Optional[bool] = None,
     text_kwargs: Optional[Mapping] = None,
     arrow_kwargs: Optional[Mapping] = None,
-    fontsize: float = 8,
+    fontsize: float = 6.5,
 ) -> list:
     """Place text labels at ``(x[i], y[i])`` with optional overlap avoidance.
 
@@ -354,7 +354,7 @@ def clean_axis(
     *,
     frameon: bool = True,
     grid: bool = False,
-    tick_labelsize: float = 8,
+    tick_labelsize: Optional[float] = None,
 ) -> Axes:
     """Apply the compact scverse-style axis treatment used by scLR plots."""
     if frameon:
@@ -369,7 +369,8 @@ def clean_axis(
         ax.grid(True, linewidth=0.4, alpha=0.25)
     else:
         ax.grid(False)
-    ax.tick_params(labelsize=tick_labelsize)
+    if tick_labelsize is not None:
+        ax.tick_params(labelsize=tick_labelsize)
     return ax
 
 

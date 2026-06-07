@@ -124,7 +124,7 @@ def ir_kinetics(
     ylabel: Optional[str] = None,
     xlim: Optional[tuple[float, float]] = None,
     ylim: Optional[tuple[float, float]] = None,
-    figsize: tuple[float, float] = (6, 5),
+    figsize: tuple[float, float] = (4.0, 3.6),
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
@@ -755,7 +755,7 @@ def _draw_distribution(
     ax.set_xlim(xlim if xlim else (-0.02, 1.02))
     ax.set_ylim(ylim if ylim else (0.0, 1.02))
     if legend:
-        lkw: dict = {"loc": "best", "fontsize": 8, "frameon": False}
+        lkw: dict = {"loc": "best", "frameon": False}
         if legend_kwargs:
             lkw.update(legend_kwargs)
         ax.legend(**lkw, title=groupby)

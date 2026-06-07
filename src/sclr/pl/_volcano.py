@@ -229,7 +229,7 @@ def attach_volcano_legend(
     legend_kwargs: Optional[Mapping],
 ) -> None:
     """Attach the standard volcano legend (reversed order, frameless)."""
-    lkw: dict = {"loc": "best", "fontsize": 8, "frameon": False}
+    lkw: dict = {"loc": "best", "fontsize": 6.5, "frameon": False}
     if legend_kwargs:
         lkw.update(legend_kwargs)
     ax.legend(handles=list(reversed(handles)), **lkw)

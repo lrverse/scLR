@@ -55,7 +55,7 @@ def velocity_stream(
     arrow_color: str = "black",
     legend_loc: Optional[str] = "right margin",
     title: Optional[str] = None,
-    figsize: tuple[float, float] = (6, 6),
+    figsize: tuple[float, float] = (3.3, 3.3),
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
@@ -179,7 +179,8 @@ def velocity_stream(
     if title is not None:
         ax.set_title(title)
     elif ax.get_title() == "":
-        ax.set_title(f"velocity ({level}) — {kind} on {basis}", fontsize=10)
+        ax.set_title(f"velocity ({level}) — {kind} on {basis}")
+    ax.figure.tight_layout()
     return _finalize_ax(ax, show=show, save=save)
 
 
@@ -192,7 +193,7 @@ def velocity_phase(
     color_map: str = "RdBu_r",
     colorbar: bool = True,
     legend_loc: Optional[str] = "best",
-    legend_fontsize: Optional[float] = None,
+    legend_fontsize: Optional[float] = 6.5,
     ncols: int = 2,
     figsize: Optional[tuple[float, float]] = None,
     fig: Optional[Figure] = None,
@@ -267,7 +268,7 @@ def velocity_phase(
     nrows = (n + ncols - 1) // ncols
     if fig is None:
         if figsize is None:
-            figsize = (4.5 * ncols, 4.0 * nrows)
+            figsize = (3.0 * ncols, 2.6 * nrows)
         fig = plt.figure(figsize=figsize)
 
     # scvelo.pl.velocity draws to gcf/gca; let it manage subplots

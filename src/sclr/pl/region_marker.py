@@ -316,8 +316,8 @@ def region_marker_grid(
     if ax is None:
         if figsize is None:
             figsize = (
-                max(4.5, 0.42 * len(col_labels) + 2.5),
-                max(2.8, 0.42 * len(row_labels) + 1.5),
+                max(4.0, 0.40 * len(col_labels) + 2.2),
+                max(2.6, 0.40 * len(row_labels) + 1.3),
             )
         _, ax = plt.subplots(figsize=figsize)
 
@@ -327,7 +327,7 @@ def region_marker_grid(
         ax.text(
             0.5, 0.5, "(no marker dots to draw)",
             ha="center", va="center", transform=ax.transAxes,
-            fontsize=9, color="gray",
+            fontsize=7, color="gray",
         )
         ax.set_axis_off()
         return _finalize_ax(ax, show=show, save=save)
@@ -351,12 +351,11 @@ def region_marker_grid(
     ax.set_xticks(range(len(col_labels)))
     ax.set_xticklabels(
         truncate_labels(col_display, max_len=28),
-        rotation=45, ha="right", fontsize=8,
+        rotation=45, ha="right",
     )
     ax.set_yticks(range(len(row_labels)))
     ax.set_yticklabels(
         truncate_labels(row_display, max_len=28),
-        fontsize=8,
     )
     ax.invert_yaxis()
     ax.set_xlim(-0.5, len(col_labels) - 0.5)
@@ -369,8 +368,8 @@ def region_marker_grid(
         sm = ScalarMappable(cmap=cmap_obj, norm=norm)
         sm.set_array([])
         cbar = ax.figure.colorbar(sm, ax=ax, fraction=0.035, pad=0.02)
-        cbar.set_label(_colorbar_label(color_by), fontsize=8)
-        cbar.ax.tick_params(labelsize=7)
+        cbar.set_label(_colorbar_label(color_by), fontsize=7)
+        cbar.ax.tick_params(labelsize=6.5)
 
     _add_size_legend(
         ax=ax,
@@ -380,6 +379,7 @@ def region_marker_grid(
         size_quantiles=size_legend_quantiles,
     )
 
+    ax.figure.tight_layout()
     return _finalize_ax(ax, show=show, save=save)
 
 
@@ -828,7 +828,7 @@ def _add_size_legend(
         else f"significance (p < {pvalue_thresh:g})"
     )
     ax.legend(
-        handles=handles, title=title, fontsize=7, title_fontsize=7,
+        handles=handles, title=title, fontsize=6.5,
         loc="upper left", bbox_to_anchor=(1.02, 1.0),
         frameon=False,
     )

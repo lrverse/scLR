@@ -33,7 +33,7 @@ def differential_variability_volcano(
     key: str = "differential_variability",
     n_label: int = 10,
     fdr_threshold: Optional[float] = None,
-    figsize: tuple[float, float] = (5.0, 4.5),
+    figsize: tuple[float, float] = (3.4, 3.0),
     ax: Optional[Axes] = None,
     show: bool = False,
     save: Union[str, Path, None] = None,
@@ -79,8 +79,9 @@ def differential_variability_volcano(
     ax.set_xlabel(f"Δρ ({group_b} − {group_a})")
     ax.set_ylabel("−log10 p_adj")
     ax.set_title("differential variability")
-    ax.legend(fontsize=7, loc="best")
+    ax.legend(loc="best")
     clean_axis(ax)
+    ax.figure.tight_layout()
     return _finalize_ax(ax, show=show, save=save)
 
 
@@ -99,7 +100,7 @@ def differential_coordination_networks(
     key: str = "differential_coordination",
     layout_seed: int = 0,
     label_top_hubs: int = 6,
-    figsize: tuple[float, float] = (11.0, 5.5),
+    figsize: tuple[float, float] = (6.5, 3.3),
     show: bool = False,
     save: Union[str, Path, None] = None,
 ) -> Figure:
@@ -147,7 +148,7 @@ def differential_coordination_networks(
             )
         for g in nodes:
             ax.scatter(
-                pos[g][0], pos[g][1], s=40, color="#888888",
+                pos[g][0], pos[g][1], s=18, color="#888888",
                 edgecolor="black", linewidth=0.3, zorder=3,
             )
         if label_top_hubs > 0:

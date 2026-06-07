@@ -125,3 +125,29 @@ __all__ = [
     "umap",
     "variability_heatmap",
 ]
+
+# ---------------------------------------------------------------------------
+# Apply the shared publication matplotlib style to every non-grammar pl.*
+# function. The grammar (ggplot) track figures carry their own ``theme_tracks``
+# typography and return a ``GGPlot`` (no matplotlib), so they are left
+# untouched; every other export is a matplotlib/seaborn plot and is wrapped to
+# render inside the publication ``rc_context`` (see :mod:`sclr.pl._style`).
+# ---------------------------------------------------------------------------
+from sclr.pl._style import pub_style as _pub_style  # noqa: E402
+
+_GRAMMAR_EXPORTS = frozenset({
+    "tracks", "read_stack", "coverage", "sashimi", "junction_arc", "browser",
+    "editing_track", "tss_arch", "protein_domains", "gene_body_coverage",
+    "splicing_order_arrows",
+})
+
+import sys as _sys  # noqa: E402
+
+_this = _sys.modules[__name__]
+for _name in __all__:
+    if _name in _GRAMMAR_EXPORTS:
+        continue
+    _obj = getattr(_this, _name, None)
+    if callable(_obj):
+        setattr(_this, _name, _pub_style(_obj))
+del _sys, _this, _name, _obj

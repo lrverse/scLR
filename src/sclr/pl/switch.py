@@ -75,7 +75,7 @@ def switch_plot(
     xlabel: Optional[str] = None,
     ylabel: Optional[str] = None,
     title: Optional[str] = None,
-    figsize: tuple[float, float] = (8, 4),
+    figsize: tuple[float, float] = (4.2, 3.0),
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
@@ -274,6 +274,7 @@ def switch_plot(
             max_label_len=legend_max_label_len, legend_kwargs=legend_kwargs,
         )
 
+    ax.figure.tight_layout()
     return _finalize_ax(ax, show=show, save=save)
 
 
@@ -524,7 +525,7 @@ def _draw_bars(
         bottoms = bottoms + M_ord[:, j]
     if is_cat:
         ax.set_xticks(bin_centers)
-        ax.set_xticklabels(bin_labels, rotation=45, ha="right", fontsize=8)
+        ax.set_xticklabels(bin_labels, rotation=45, ha="right")
 
 
 def _draw_dominant_trace(
@@ -578,7 +579,7 @@ def _draw_legend(
         ))
     kw: dict = {
         "loc": "center left", "bbox_to_anchor": (1.0, 0.5),
-        "fontsize": 7, "frameon": False, "title": "transcript",
+        "frameon": False, "title": "transcript",
     }
     if legend_kwargs:
         kw.update(legend_kwargs)

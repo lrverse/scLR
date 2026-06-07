@@ -164,16 +164,22 @@ def spatial_isoform(
     nrows = (n + ncols - 1) // ncols
     if fig is None:
         fig, axes = plt.subplots(
-            nrows, ncols, figsize=(3.5 * ncols, 3.2 * nrows),
-            squeeze=False,
+            nrows, ncols, figsize=(1.9 * ncols, 1.8 * nrows),
+            squeeze=False, constrained_layout=True,
         )
     else:
         axes = fig.subplots(nrows, ncols, squeeze=False)
     axes_flat = axes.ravel()
 
+    # With a shared color scale, one figure-level colorbar suffices and
+    # keeps the small panels uncluttered; otherwise each panel gets its own.
+    shared_cbar = colorbar and share_color_scale
+    panel_colorbar = colorbar and not shared_cbar
+
+    last_mappable = None
     for i, (title, mask, panel_values) in enumerate(panels):
         ax = axes_flat[i]
-        _draw_panel(
+        mappable = _draw_panel(
             ax=ax,
             coords=coords if mask is None else coords[mask],
             values=panel_values,
@@ -183,14 +189,22 @@ def spatial_isoform(
             spatial_uns=ldata.uns.get("spatial"),
             cbar_label=cbar_label,
             na_color=na_color,
-            colorbar=colorbar,
+            colorbar=panel_colorbar,
             invert_y=invert_y,
             scatter_kwargs=scatter_kwargs,
         )
+        if mappable is not None:
+            last_mappable = mappable
     for j in range(n, len(axes_flat)):
         axes_flat[j].set_axis_off()
-    fig.suptitle(gene, fontsize=12, fontweight="bold")
-    fig.tight_layout()
+    if shared_cbar and last_mappable is not None:
+        cbar = fig.colorbar(
+            last_mappable, ax=axes_flat[:n].tolist(),
+            fraction=0.046, pad=0.04,
+        )
+        cbar.set_label(cbar_label, fontsize=7)
+        cbar.ax.tick_params(labelsize=6.5)
+    fig.suptitle(gene)
     return _finalize_fig(fig, show=show, save=save)
 
 
@@ -202,7 +216,7 @@ def spatial_isoform_pie(
     transcripts: Optional[Sequence[str]] = None,
     top_n: int = 4,
     spatial_key: str = "spatial",
-    pie_scale: float = 0.8,
+    pie_scale: float = 0.45,
     overlay_image: bool = False,
     image_alpha: float = 0.5,
     palette: PaletteSpec = "omicverse28",
@@ -234,7 +248,7 @@ def spatial_isoform_pie(
         slices stop being legible.
     pie_scale
         Per-spot pie size; relative to the average inter-spot distance.
-        Default 0.8 = pies almost touch.
+        Default 0.45 keeps neighboring pies from overlapping into a blob.
     overlay_image, image_alpha
         Tissue image overlay (Visium uns['spatial']).
     palette
@@ -279,7 +293,7 @@ def spatial_isoform_pie(
         proportions = np.where(row_sums > 0, all_counts / row_sums, 0.0)
 
     if ax is None:
-        _, ax = plt.subplots(figsize=(6, 6))
+        _, ax = plt.subplots(figsize=(3.6, 3.6))
 
     if overlay_image:
         _maybe_overlay_image(ax, ldata.uns.get("spatial"), image_alpha)
@@ -316,10 +330,10 @@ def spatial_isoform_pie(
     handles = [
         plt.Line2D([], [], marker="o", linestyle="",
                    markerfacecolor=c, markeredgecolor="black",
-                   markersize=8, label=_truncate_label(name, legend_max_label_len))
+                   markersize=6, label=_truncate_label(name, legend_max_label_len))
         for name, c in zip(slice_labels, colors)
     ]
-    ax.legend(handles=handles, fontsize=7, loc="upper right",
+    ax.legend(handles=handles, fontsize=6.5, loc="upper right",
               bbox_to_anchor=(1.18, 1.0), frameon=False)
     return _finalize_ax(ax, show=show, save=save)
 
@@ -445,7 +459,8 @@ def _draw_panel(
     colorbar: bool,
     invert_y: bool,
     scatter_kwargs: Optional[Mapping],
-) -> None:
+):
+    """Draw one panel; return its scatter mappable (or ``None`` if empty)."""
     if overlay_image:
         _maybe_overlay_image(ax, spatial_uns, image_alpha)
 
@@ -456,6 +471,7 @@ def _draw_panel(
     finite = np.isfinite(values)
     if (~finite).any():
         ax.scatter(coords[~finite, 0], coords[~finite, 1], c=na_color, **base_kw)
+    sc = None
     if finite.any():
         order = np.flatnonzero(finite)
         order = order[np.argsort(values[order], kind="stable")]
@@ -466,8 +482,8 @@ def _draw_panel(
         if colorbar:
             cbar = ax.figure.colorbar(sc, ax=ax, fraction=0.046, pad=0.04)
             cbar.set_label(cbar_label, fontsize=7)
-            cbar.ax.tick_params(labelsize=6)
-    ax.set_title(title, fontsize=9)
+            cbar.ax.tick_params(labelsize=6.5)
+    ax.set_title(title)
     ax.set_aspect("equal")
     ax.set_xticks([])
     ax.set_yticks([])
@@ -475,6 +491,7 @@ def _draw_panel(
         ax.spines[side].set_visible(False)
     if invert_y:
         ax.invert_yaxis()
+    return sc
 
 
 def _maybe_overlay_image(ax, spatial_uns, alpha: float) -> None:

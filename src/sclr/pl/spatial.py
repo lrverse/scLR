@@ -49,7 +49,7 @@ def spatial(
     use_squidpy: Optional[bool] = None,
     cmap: CmapSpec = None,
     palette: PaletteSpec = "omicverse28",
-    size: float = 30.0,
+    size: float = 18.0,
     alpha: float = 1.0,
     vmin: Optional[float] = None,
     vmax: Optional[float] = None,
@@ -71,7 +71,7 @@ def spatial(
     title: Optional[str] = None,
     xlabel: Optional[str] = None,
     ylabel: Optional[str] = None,
-    figsize: tuple[float, float] = (6, 6),
+    figsize: tuple[float, float] = (3.5, 3.5),
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
@@ -348,7 +348,7 @@ def _delegate_to_squidpy(
 
     if save is not None:
         (out.figure if hasattr(out, "figure") else plt.gcf()).savefig(
-            str(save), bbox_inches="tight", dpi=150,
+            str(save), bbox_inches="tight", dpi=300,
         )
     if show:
         plt.show()
@@ -470,7 +470,7 @@ def _draw_categorical(
         ))
 
     if legend and handles:
-        lkw: dict = {"fontsize": legend_fontsize or 8, "frameon": False, "title": value_label}
+        lkw: dict = {"fontsize": legend_fontsize, "frameon": False, "title": value_label}
         if legend_loc == "right margin":
             lkw.update({"loc": "center left", "bbox_to_anchor": (1.02, 0.5)})
         else:

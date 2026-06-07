@@ -27,6 +27,7 @@ For per-cell rather than per-group inspection, see
 
 from __future__ import annotations
 
+from math import ceil
 from pathlib import Path
 from typing import Literal, Optional, Sequence, Union
 
@@ -195,20 +196,22 @@ def isoform_heatmap(
         ldata, gene, groupby, layer, transcripts,
     )
 
+    n_tx = len(tx_ids)
+    n_grp = len(group_labels)
     if ax is None:
         _, ax = plt.subplots(
-            figsize=(max(4.0, 0.4 * len(tx_ids) + 1),
-                     max(2.0, 0.4 * len(group_labels) + 1)),
+            figsize=(max(3.2, 0.32 * n_tx + 0.9),
+                     max(2.2, 0.3 * n_grp + 0.9)),
         )
 
     im = ax.imshow(M, aspect="auto", cmap=cmap)
     ax.set_xticks(range(len(tx_ids)))
-    ax.set_xticklabels(tx_ids, rotation=45, ha="right", fontsize=8)
+    ax.set_xticklabels(tx_ids, rotation=45, ha="right")
     ax.set_yticks(range(len(group_labels)))
-    ax.set_yticklabels([str(g) for g in group_labels], fontsize=8)
+    ax.set_yticklabels([str(g) for g in group_labels])
     ax.set_xlabel("transcript")
     ax.set_ylabel(groupby)
-    ax.set_title(f"{gene} — mean({layer})", fontsize=9)
+    ax.set_title(f"{gene} — mean({layer})")
 
     if annotate:
         finite = M[np.isfinite(M)]
@@ -222,11 +225,11 @@ def isoform_heatmap(
                     lum = 0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]
                     color = "white" if lum < 0.5 else "black"
                     ax.text(j, i, f"{v:.2f}", ha="center", va="center",
-                            fontsize=7, color=color)
+                            fontsize=6, color=color)
     if cbar:
         cbar_obj = ax.figure.colorbar(im, ax=ax, fraction=0.04, pad=0.02)
-        cbar_obj.set_label(f"mean({layer})", fontsize=8)
-        cbar_obj.ax.tick_params(labelsize=7)
+        cbar_obj.set_label(f"mean({layer})", fontsize=7)
+        cbar_obj.ax.tick_params(labelsize=6.5)
     return _finalize_ax(ax, show=show, save=save)
 
 
@@ -243,7 +246,7 @@ def isoform_dotplot(
     layer: str = "proportion",
     transcripts: Optional[Sequence[str]] = None,
     cmap: str = "viridis",
-    max_dot_size: float = 200.0,
+    max_dot_size: float = 110.0,
     cbar: bool = True,
     ax: Optional[Axes] = None,
     show: bool = True,
@@ -269,10 +272,12 @@ def isoform_dotplot(
         if mask.any():
             prev[i] = (sub[mask] > 0).mean(axis=0)
 
+    n_tx = len(tx_ids)
+    n_grp = len(group_labels)
     if ax is None:
         _, ax = plt.subplots(
-            figsize=(max(4.0, 0.4 * len(tx_ids) + 1),
-                     max(2.0, 0.4 * len(group_labels) + 1)),
+            figsize=(max(2.2, 0.28 * n_tx + 1.5),
+                     max(2.2, 0.28 * n_grp + 1.0)),
         )
 
     ys, xs = np.indices(M_mean.shape)
@@ -284,21 +289,24 @@ def isoform_dotplot(
         edgecolor="black", linewidths=0.3,
     )
     ax.set_xticks(range(len(tx_ids)))
-    ax.set_xticklabels(tx_ids, rotation=45, ha="right", fontsize=8)
+    ax.set_xticklabels(tx_ids, rotation=45, ha="right")
     ax.set_yticks(range(len(group_labels)))
-    ax.set_yticklabels([str(g) for g in group_labels], fontsize=8)
+    ax.set_yticklabels([str(g) for g in group_labels])
     ax.invert_yaxis()
     ax.set_xlim(-0.5, len(tx_ids) - 0.5)
     ax.set_ylim(len(group_labels) - 0.5, -0.5)
+    # Square cells: column (transcript) spacing matches row (group) spacing so
+    # the dot grid is balanced rather than stretched wide.
+    ax.set_aspect("equal")
     ax.set_xlabel("transcript")
     ax.set_ylabel(groupby)
     ax.set_title(
-        f"{gene} — size: prevalence  ·  colour: mean({layer})", fontsize=9,
+        f"{gene} — size: prevalence  ·  colour: mean({layer})",
     )
     if cbar:
         cbar_obj = ax.figure.colorbar(sc, ax=ax, fraction=0.04, pad=0.02)
-        cbar_obj.set_label(f"mean({layer})", fontsize=8)
-        cbar_obj.ax.tick_params(labelsize=7)
+        cbar_obj.set_label(f"mean({layer})", fontsize=7)
+        cbar_obj.ax.tick_params(labelsize=6.5)
     return _finalize_ax(ax, show=show, save=save)
 
 
@@ -330,9 +338,10 @@ def isoform_stacked_bar(
     tx_ids, group_labels, M = _gather_per_group(
         ldata, gene, groupby, layer, transcripts,
     )
+    n_grp = len(group_labels)
     if ax is None:
         _, ax = plt.subplots(
-            figsize=(max(4.0, 0.6 * len(group_labels) + 1.5), 3.5),
+            figsize=(max(3.5, 0.45 * n_grp + 1.2), 3.0),
         )
     color_map = resolve_palette(list(tx_ids), palette)
     bottoms = np.zeros(len(group_labels))
@@ -351,11 +360,11 @@ def isoform_stacked_bar(
     )
     ax.set_xlabel(groupby)
     ax.set_ylabel(f"mean({layer})")
-    ax.set_title(f"{gene} — composition by {groupby}", fontsize=9)
+    ax.set_title(f"{gene} — composition by {groupby}")
     if legend:
         ax.legend(
             loc="center left", bbox_to_anchor=(1.0, 0.5),
-            fontsize=7, frameon=False,
+            frameon=False,
         )
     return _finalize_ax(ax, show=show, save=save)
 
@@ -389,14 +398,17 @@ def isoform_violin(
     group_colors = resolve_palette(group_labels_str, palette)
 
     n_tx = len(tx_ids)
+    ncols = min(n_tx, 4)
+    nrows = ceil(n_tx / ncols)
     if figsize is None:
-        figsize = (max(2.0 + 1.5 * n_tx, 4), 3.5)
+        figsize = (min(2.0 + 1.4 * ncols, 7.0), 2.4 * nrows + 0.5)
     fig, axes = plt.subplots(
-        1, n_tx, figsize=figsize, sharey=sharey, squeeze=False,
+        nrows, ncols, figsize=figsize, sharey=sharey, squeeze=False,
     )
+    flat_axes = axes.ravel()
     violin_axes: list[Axes] = []
     for j, tx_id in enumerate(tx_ids):
-        ax = axes[0, j]
+        ax = flat_axes[j]
         per_group = [
             df.loc[(df["transcript"] == tx_id) & (df["group"] == g), "value"]
                 .to_numpy() for g in group_labels
@@ -414,13 +426,18 @@ def isoform_violin(
         ax.set_xticks(range(1, len(group_labels) + 1))
         ax.set_xticklabels(
             truncate_labels(group_labels_str, max_len=18),
-            rotation=45, ha="right", fontsize=7,
+            rotation=45, ha="right",
         )
-        ax.set_title(tx_id, fontsize=8)
-        if j == 0:
+        # Full tx_id — ENSMUST IDs share a long prefix, so truncating from the
+        # front collapses panel titles to identical strings; grid panels are
+        # wide enough (<=4 cols) for the full id at the 8-pt title size.
+        ax.set_title(str(tx_id))
+        if j % ncols == 0:
             ax.set_ylabel(layer)
         violin_axes.append(ax)
-    fig.suptitle(f"{gene} — per-transcript violin by {groupby}", fontsize=10)
+    for k in range(n_tx, len(flat_axes)):
+        flat_axes[k].set_visible(False)
+    fig.suptitle(f"{gene} — per-transcript violin by {groupby}")
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     _finalize_fig(fig, show=show, save=save)
     return fig, violin_axes

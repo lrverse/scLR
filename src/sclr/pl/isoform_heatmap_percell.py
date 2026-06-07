@@ -149,9 +149,10 @@ def isoform_heatmap_percell(
     M_ordered = M[ordered_col_idx]
     M_ordered = M_ordered.T
 
+    n_tx = len(tx_ids)
     if fig is None:
-        height = max(2.5, 0.4 * len(tx_ids) + 1.4)
-        fig = plt.figure(figsize=(10, height))
+        height = max(2.5, 0.32 * n_tx + 1.2)
+        fig = plt.figure(figsize=(7.0, height))
     if group_color_band:
         gs = fig.add_gridspec(
             2, 2, height_ratios=[1, 14], width_ratios=[40, 1],
@@ -175,11 +176,10 @@ def isoform_heatmap_percell(
         interpolation="nearest",
     )
     ax_heat.set_yticks(range(len(tx_ids)))
-    ax_heat.set_yticklabels(tx_ids, fontsize=7)
+    ax_heat.set_yticklabels(tx_ids)
     ax_heat.set_xticks([])
     ax_heat.set_xlabel(
         f"{len(ordered_col_idx)} cells, grouped by {groupby!r}",
-        fontsize=8,
     )
     cbar = fig.colorbar(im, cax=ax_cb)
     cbar.set_label(cbar_label, fontsize=7)
@@ -280,7 +280,7 @@ def _draw_group_band(
         Line2D(
             [0], [0], marker="s", linestyle="none",
             markerfacecolor=color_map[g], markeredgecolor="none",
-            markersize=6, label=lab,
+            markersize=5, label=lab,
         )
         for g, lab in zip(unique, truncate_labels(unique, max_len=24))
     ]

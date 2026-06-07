@@ -58,11 +58,11 @@ def _resolve_metrics(ldata, metrics):
     return auto
 
 
-def _set_xtick_labels(ax, labels, rotation):
+def _set_xtick_labels(ax, labels, rotation, fontsize=None):
     truncated = truncate_labels(labels, max_len=22)
     ax.set_xticks(range(len(labels)))
     ax.set_xticklabels(truncated, rotation=rotation,
-                       ha="right" if rotation > 0 else "center", fontsize=8)
+                       ha="right" if rotation > 0 else "center", fontsize=fontsize)
 
 
 # ---------------------------------------------------------------------------
@@ -80,7 +80,7 @@ def qc_violin(
     rotation: Optional[float] = None,
     stripplot: bool = True,
     jitter: float = 0.3,
-    size: float = 1.5,
+    size: float = 1.0,
     show: bool = False,
     save: Union[str, Path, None] = None,
 ) -> list[Axes]:
@@ -104,9 +104,9 @@ def qc_violin(
         rotation = 45.0 if n_groups > 4 else 0.0
     if figsize is None:
         if n_groups <= 5:
-            figsize = (2.6 * n_metrics, 4.0)
+            figsize = (1.6 * n_metrics, 2.6)
         else:
-            figsize = (max(7.0, n_groups * 0.32), n_metrics * 3.2)
+            figsize = (max(4.5, n_groups * 0.22), n_metrics * 1.6)
 
     if n_groups > 5:
         fig, arr = plt.subplots(n_metrics, 1, figsize=figsize, squeeze=False)
@@ -120,7 +120,7 @@ def qc_violin(
         col = obs[metric].dropna()
         if col.empty:
             ax.text(0.5, 0.5, f"{metric}\n(no data)", transform=ax.transAxes,
-                    ha="center", va="center", fontsize=9, color="grey")
+                    ha="center", va="center", fontsize=7, color="grey")
             clean_axis(ax)
             continue
         if groups is not None and n_groups > 0:
@@ -171,10 +171,10 @@ def qc_scatter(
     vlines: Sequence[float] = (),
     hlines: Sequence[float] = (),
     alpha: float = 0.45,
-    size: float = 8.0,
+    size: float = 6.0,
     title: Optional[str] = None,
     ax: Optional[Axes] = None,
-    figsize: tuple[float, float] = (6.0, 5.0),
+    figsize: tuple[float, float] = (3.2, 3.0),
     show: bool = False,
     save: Union[str, Path, None] = None,
 ) -> Axes:
@@ -213,14 +213,13 @@ def qc_scatter(
                 if m.any():
                     ax.scatter(xv[m], yv[m], c=cm[cat], label=str(cat),
                                alpha=alpha, s=size, edgecolors="none", rasterized=True)
-            ax.legend(title=color or groupby, fontsize=7, title_fontsize=8,
-                      markerscale=0.7, loc="best")
+            ax.legend(title=color or groupby, markerscale=0.7, loc="best")
         else:
             sc = ax.scatter(xv, yv, c=cv.astype(float), cmap=cmap,
                             alpha=alpha, s=size, edgecolors="none", rasterized=True)
             cbar = plt.colorbar(sc, ax=ax, shrink=0.72)
-            cbar.set_label(color or "", fontsize=8)
-            cbar.ax.tick_params(labelsize=7)
+            cbar.set_label(color or "", fontsize=7)
+            cbar.ax.tick_params(labelsize=6.5)
     else:
         ax.scatter(xv, yv, c="#1f77b4", alpha=alpha, s=size,
                    edgecolors="none", rasterized=True)
@@ -254,7 +253,7 @@ def qc_metrics_bar(
         raise ValueError(f"{groupby!r} has no non-NA values.")
     nm, ng = len(chosen), len(cats)
     if figsize is None:
-        figsize = (max(5.0, 0.7 * ng * nm), 4.0)
+        figsize = (max(3.5, 0.32 * ng * nm), 2.6)
     obs = ldata.mod["gene"].obs
     bar_colors = [resolve_palette(cats, palette)[c] for c in cats]
     fig, axes = plt.subplots(1, nm, figsize=figsize, squeeze=False)
@@ -267,12 +266,12 @@ def qc_metrics_bar(
             vals = obs.loc[groups == cat, metric].dropna()
             means.append(float(vals.mean()) if len(vals) > 0 else 0.0)
             sds.append(float(vals.std()) if len(vals) > 1 else 0.0)
-        bars = ax.bar(x, means, 0.65, yerr=sds, capsize=3,
+        bars = ax.bar(x, means, 0.65, yerr=sds, capsize=2,
                       color=bar_colors, edgecolor="white", linewidth=0.5)
         if ng <= 12:
             for bar, mv in zip(bars, means):
                 ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height(),
-                        f"{mv:.2g}", ha="center", va="bottom", fontsize=7)
+                        f"{mv:.2g}", ha="center", va="bottom", fontsize=6)
         ax.set_xticks(x)
         ax.set_xticklabels(truncate_labels(cats, max_len=14),
                            rotation=rotation, ha="right")
@@ -298,7 +297,7 @@ def qc_read_length(
     ub_tag: str = "UB",
     kde: bool = True,
     ax: Optional[Axes] = None,
-    figsize: tuple[float, float] = (7.0, 3.5),
+    figsize: tuple[float, float] = (3.6, 2.6),
     title: Optional[str] = None,
     show: bool = False,
     save: Union[str, Path, None] = None,
@@ -334,8 +333,8 @@ def qc_read_length(
             xs = np.linspace(trimmed.min(), trimmed.max(), 300)
             ky = kde_obj(xs)
             ky = ky / ky.max() * max(np.histogram(trimmed, bins=bins)[0].max(), 1)
-            ax.plot(xs, ky, color=color, linewidth=1.5, alpha=0.8)
-    ax.legend(fontsize=8)
+            ax.plot(xs, ky, color=color, linewidth=1.0, alpha=0.8)
+    ax.legend()
     clean_axis(ax)
     return _finalize_ax(ax, show=show, save=save)
 
@@ -354,7 +353,7 @@ def qc_summary(
     n_reads: int = 100_000,
     cb_tag: str = "CB",
     ub_tag: str = "UB",
-    figsize: tuple[float, float] = (12.0, 9.0),
+    figsize: tuple[float, float] = (7.0, 5.5),
     show: bool = False,
     save: Union[str, Path, None] = None,
 ) -> Figure:
@@ -370,7 +369,7 @@ def qc_summary(
     # top-left: violin
     ax0 = fig.add_subplot(2, 2, 1)
     _violin_on_axes(ldata, top, groupby=groupby, palette=palette, axes=[ax0])
-    ax0.set_title("Per-cell QC distributions", fontsize=10, fontweight="bold")
+    ax0.set_title("Per-cell QC distributions")
 
     # top-right: scatter
     ax1 = fig.add_subplot(2, 2, 2)
@@ -381,8 +380,8 @@ def qc_summary(
         qc_scatter(ldata, x=xm, y=ym, color=cm, palette=palette, ax=ax1, show=False)
     except Exception:
         ax1.text(0.5, 0.5, "scatter unavailable", transform=ax1.transAxes,
-                 ha="center", va="center", fontsize=10, color="grey")
-    ax1.set_title(f"{ym} vs {xm}", fontsize=10, fontweight="bold")
+                 ha="center", va="center", fontsize=7.5, color="grey")
+    ax1.set_title(f"{ym} vs {xm}")
 
     # bottom-left: read length
     ax2 = fig.add_subplot(2, 2, 3)
@@ -392,11 +391,11 @@ def qc_summary(
                            ax=ax2, show=False)
         except Exception:
             ax2.text(0.5, 0.5, "read length unavailable", transform=ax2.transAxes,
-                     ha="center", va="center", fontsize=10, color="grey")
+                     ha="center", va="center", fontsize=7.5, color="grey")
     else:
         ax2.text(0.5, 0.5, "read length\n(BAM not registered)\n→ ldata.add_bam(...)",
                  transform=ax2.transAxes, ha="center", va="center",
-                 fontsize=10, color="grey")
+                 fontsize=7.5, color="grey")
         clean_axis(ax2)
 
     # bottom-right: bar
@@ -404,14 +403,14 @@ def qc_summary(
     if has_gb:
         try:
             _bar_on_axes(ldata, top[:2], groupby=groupby, palette=palette, axes=[ax3])
-            ax3.set_title(f"Per-{groupby} mean ± sd", fontsize=10, fontweight="bold")
+            ax3.set_title(f"Per-{groupby} mean ± sd")
         except Exception:
             ax3.text(0.5, 0.5, "bar unavailable", transform=ax3.transAxes,
-                     ha="center", va="center", fontsize=10, color="grey")
+                     ha="center", va="center", fontsize=7.5, color="grey")
     else:
         ax3.text(0.5, 0.5, "per-group summary\n(pass groupby= to enable)",
                  transform=ax3.transAxes, ha="center", va="center",
-                 fontsize=10, color="grey")
+                 fontsize=7.5, color="grey")
         clean_axis(ax3)
 
     fig.tight_layout()
@@ -446,8 +445,8 @@ def _violin_on_axes(ldata, metrics, *, groupby, palette, axes):
             for b in parts["bodies"]:
                 b.set_facecolor("#1f77b4"); b.set_alpha(0.6)
             ax.set_xticks([])
-        ax.set_ylabel(metric, fontsize=8)
-        clean_axis(ax, tick_labelsize=7)
+        ax.set_ylabel(metric)
+        clean_axis(ax)
 
 
 def _bar_on_axes(ldata, metrics, *, groupby, palette, axes):
@@ -471,5 +470,5 @@ def _bar_on_axes(ldata, metrics, *, groupby, palette, axes):
                color=colors, edgecolor="white", linewidth=0.5)
         ax.set_xticks(x)
         ax.set_xticklabels(truncate_labels(cats, max_len=12), rotation=35, ha="right")
-        ax.set_ylabel(metric, fontsize=8)
-        clean_axis(ax, tick_labelsize=7)
+        ax.set_ylabel(metric)
+        clean_axis(ax)

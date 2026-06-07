@@ -151,17 +151,17 @@ def switch_grid(
         )
 
     if ax is None:
-        size = max(4, 0.4 * n + 2)
+        size = max(2.6, 0.32 * n + 1.0)
         _, ax = plt.subplots(figsize=(size, size))
 
     im = ax.imshow(M, cmap=cmap, vmax=vmax, aspect="equal")
     ax.set_xticks(range(n))
     ax.set_yticks(range(n))
-    ax.set_xticklabels(groups, rotation=45, ha="right", fontsize=8)
-    ax.set_yticklabels(groups, fontsize=8)
+    ax.set_xticklabels(groups, rotation=45, ha="right")
+    ax.set_yticklabels(groups)
     ax.set_title(f"Switch grid ({aggregator})")
     cbar = ax.figure.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-    cbar.ax.tick_params(labelsize=7)
+    cbar.ax.tick_params(labelsize=6.5)
 
     if annotate:
         for i in range(n):
@@ -172,7 +172,7 @@ def switch_grid(
                 label = f"{int(v)}" if aggregator == "count_significant" else f"{v:.2f}"
                 ax.text(
                     j, i, label, ha="center", va="center",
-                    fontsize=7, color="black",
+                    fontsize=6.5, color="black",
                 )
 
     return _finalize_ax(ax, show=show, save=save)

@@ -377,7 +377,7 @@ def editing_pie(
     nrows = (n + ncols - 1) // ncols
     if fig is None:
         if figsize is None:
-            figsize = (3.0 * ncols, 3.0 * nrows + (0.6 if legend else 0))
+            figsize = (2.1 * ncols, 2.1 * nrows + (0.5 if legend else 0))
         fig, axes = plt.subplots(nrows, ncols, figsize=figsize, squeeze=False)
     else:
         axes = fig.subplots(nrows, ncols, squeeze=False)
@@ -406,14 +406,14 @@ def editing_pie(
             plt.Line2D(
                 [], [], marker="o", linestyle="",
                 markerfacecolor=c, markeredgecolor="white",
-                markersize=8, label=pretty,
+                markersize=6, label=pretty,
             )
             for pretty, c in zip(pretty_labels, colors)
         ]
         fig.legend(
             handles=handles,
             loc="center left", bbox_to_anchor=(1.0, 0.5),
-            fontsize=8, frameon=False,
+            frameon=False,
             title="status",
         )
 
@@ -425,7 +425,7 @@ def editing_pie(
         f"editing @ {site_str} — {groupby} "
         f"({'molecule' if mode == 'molecule' else 'cell'} view)"
     )
-    fig.suptitle(suptitle, fontsize=11)
+    fig.suptitle(suptitle, fontsize=9)
     fig.tight_layout(rect=(0, 0, 0.97 if legend else 1.0, 0.96))
     return _finalize_fig(fig, show=show, save=save)
 
@@ -718,10 +718,10 @@ def _draw_editing_pie(
     if total <= 0:
         ax.text(
             0.5, 0.5, "no data", ha="center", va="center",
-            transform=ax.transAxes, fontsize=9, color="gray",
+            transform=ax.transAxes, fontsize=7, color="gray",
         )
         ax.set_axis_off()
-        ax.set_title(title, fontsize=10)
+        ax.set_title(title)
         return
     wedges, _texts = ax.pie(
         proportions,
@@ -750,4 +750,4 @@ def _draw_editing_pie(
                 x, y, text, ha="center", va="center",
                 fontsize=7, color="black",
             )
-    ax.set_title(title, fontsize=10)
+    ax.set_title(title)

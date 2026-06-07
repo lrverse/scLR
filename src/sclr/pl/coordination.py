@@ -82,9 +82,9 @@ def coordinated_splicing_network(
     *,
     key: str = "coordinated_splicing",
     layout_seed: int = 0,
-    node_size_scale: float = 30.0,
-    label_top_hubs: int = 10,
-    figsize: tuple[float, float] = (6.0, 6.0),
+    node_size_scale: float = 12.0,
+    label_top_hubs: int = 6,
+    figsize: tuple[float, float] = (3.5, 3.5),
     ax: Optional[Axes] = None,
     show: bool = False,
     save: Union[str, Path, None] = None,
@@ -144,7 +144,7 @@ def coordinated_splicing_network(
         top_hubs = deg.sort_values(ascending=False).head(label_top_hubs).index
         for g in top_hubs:
             ax.text(
-                pos[g][0], pos[g][1], g, fontsize=7,
+                pos[g][0], pos[g][1], g, fontsize=6,
                 ha="center", va="center", zorder=4,
             )
     ax.set_xticks([])
@@ -155,6 +155,7 @@ def coordinated_splicing_network(
         f"coordinated splicing ({payload['summary'].get('n_significant_pairs', 0)} "
         f"sig pairs, {payload['summary'].get('n_modules', 0)} modules)"
     )
+    ax.figure.tight_layout()
     return _finalize_ax(ax, show=show, save=save)
 
 
@@ -181,14 +182,19 @@ def module_activity(
         )
     if ax is None:
         if figsize is None:
-            figsize = (max(4.0, 0.7 * mat.shape[1]), max(2.0, 0.4 * mat.shape[0]))
+            figsize = (
+                max(3.0, 0.55 * mat.shape[1] + 1),
+                max(2.0, 0.4 * mat.shape[0] + 0.6),
+            )
         _, ax = plt.subplots(figsize=figsize)
     sns.heatmap(
         mat, cmap=cmap, ax=ax, annot=True, fmt=".2f",
+        annot_kws={"fontsize": 6},
         cbar_kws={"label": "mean activity"},
         linewidths=0.2, linecolor="white",
     )
     ax.set_xlabel("cluster")
     ax.set_ylabel("module")
     ax.set_title("module activity by cluster")
+    ax.figure.tight_layout()
     return _finalize_ax(ax, show=show, save=save)

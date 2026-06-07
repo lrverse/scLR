@@ -49,7 +49,7 @@ def splicing_variability_landscape(
     ldata: LongData,
     *,
     key: str = "splicing_variability",
-    figsize: tuple[float, float] = (8.0, 4.0),
+    figsize: tuple[float, float] = (6.8, 3.2),
     show: bool = False,
     save: Union[str, Path, None] = None,
 ) -> Figure:
@@ -72,7 +72,7 @@ def splicing_variability_landscape(
     ax1.set_xlabel("mean ρ across converged groups")
     ax1.set_ylabel("# features")
     ax1.set_title("over-dispersion (ρ) landscape")
-    ax1.legend(fontsize=7, loc="best")
+    ax1.legend(loc="best")
     clean_axis(ax1)
 
     counts = cl["classification"].value_counts()
@@ -82,7 +82,7 @@ def splicing_variability_landscape(
     ax2.pie(
         sizes, labels=ordered, colors=colors,
         autopct="%1.0f%%", startangle=90,
-        textprops={"fontsize": 8},
+        textprops={"fontsize": 6.5},
     )
     ax2.set_title("classification mix")
 
@@ -123,7 +123,10 @@ def variability_heatmap(
 
     if ax is None:
         if figsize is None:
-            figsize = (max(4.0, 0.7 * mat.shape[1]), max(4.0, 0.25 * mat.shape[0]))
+            figsize = (
+                max(2.8, 0.32 * mat.shape[1] + 1.0),
+                max(2.5, 0.20 * mat.shape[0] + 0.6),
+            )
         _, ax = plt.subplots(figsize=figsize)
     sns.heatmap(
         mat, cmap=cmap, ax=ax, cbar_kws={"label": "ρ"},
@@ -132,8 +135,9 @@ def variability_heatmap(
     for i, gene in enumerate(mat.index):
         for j, group in enumerate(mat.columns):
             if bool(sig.iloc[i, j]):
-                ax.text(j + 0.05, i + 0.3, "*", color="black", fontsize=8)
+                ax.text(j + 0.05, i + 0.3, "*", color="black", fontsize=6.5)
     ax.set_xlabel("group")
     ax.set_ylabel("feature")
     ax.set_title(f"ρ heatmap — top {len(top)} features by ρ_max")
+    ax.figure.tight_layout()
     return _finalize_ax(ax, show=show, save=save)

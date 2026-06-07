@@ -96,7 +96,7 @@ def apa_volcano(
     title: Optional[str] = None,
     xlim: Optional[tuple[float, float]] = None,
     ylim: Optional[tuple[float, float]] = None,
-    figsize: tuple[float, float] = (6, 5),
+    figsize: tuple[float, float] = (3.4, 3.0),
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
@@ -257,6 +257,7 @@ def apa_volcano(
     if ylim is not None:
         ax.set_ylim(*ylim)
 
+    ax.figure.tight_layout()
     return _finalize_ax(ax, show=show, save=save)
 
 
@@ -422,7 +423,7 @@ def apa_pie(
     nrows = (n + ncols - 1) // ncols
     if fig is None:
         if figsize is None:
-            figsize = (3.0 * ncols, 3.0 * nrows + (0.6 if legend else 0))
+            figsize = (2.1 * ncols, 2.1 * nrows + (0.5 if legend else 0))
         fig, axes = plt.subplots(
             nrows, ncols, figsize=figsize, squeeze=False,
         )
@@ -453,7 +454,7 @@ def apa_pie(
             plt.Line2D(
                 [], [], marker="o", linestyle="",
                 markerfacecolor=c, markeredgecolor="white",
-                markersize=8,
+                markersize=6,
                 label=_label_for_legend(name, legend_max_label_len),
             )
             for name, c in zip(slice_labels, colors)
@@ -461,11 +462,11 @@ def apa_pie(
         fig.legend(
             handles=handles,
             loc="center left", bbox_to_anchor=(1.0, 0.5),
-            fontsize=8, frameon=False, title="polyA site",
+            frameon=False, title="polyA site",
         )
 
     agg_pretty = "Σ counts" if aggregate == "sum" else "mean π̄"
-    fig.suptitle(f"{gene} — apa usage by {groupby} ({agg_pretty})", fontsize=11)
+    fig.suptitle(f"{gene} — apa usage by {groupby} ({agg_pretty})", fontsize=9)
     fig.tight_layout(rect=(0, 0, 0.97 if legend else 1.0, 0.96))
     return _finalize_fig(fig, show=show, save=save)
 
@@ -780,10 +781,10 @@ def _draw_pie(
     if total <= 0:
         ax.text(
             0.5, 0.5, "no data", ha="center", va="center",
-            transform=ax.transAxes, fontsize=9, color="gray",
+            transform=ax.transAxes, fontsize=7, color="gray",
         )
         ax.set_axis_off()
-        ax.set_title(title, fontsize=10)
+        ax.set_title(title)
         return
     wedges, _texts = ax.pie(
         proportions,
@@ -813,7 +814,7 @@ def _draw_pie(
                 x, y, text, ha="center", va="center",
                 fontsize=7, color="black",
             )
-    ax.set_title(title, fontsize=10)
+    ax.set_title(title)
 
 
 def _label_for_legend(label: str, max_len: int) -> str:

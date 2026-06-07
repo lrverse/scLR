@@ -81,7 +81,7 @@ def traj_switch_curves(
     title: Optional[str] = None,
     xlabel: Optional[str] = None,
     ylabel: Optional[str] = None,
-    figsize: tuple[float, float] = (6.5, 4.0),
+    figsize: tuple[float, float] = (4.5, 3.0),
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
@@ -310,18 +310,16 @@ def traj_switch_curves(
             ax.text(
                 t_star, min(0.98, ymax + 0.03),
                 f"  t* ≈ {t_star:.3f}",
-                fontsize=7, color="#444444",
+                fontsize=6.5, color="#444444",
                 ha="left", va="bottom",
             )
 
     ax.set_ylim(-0.02, 1.02)
     ax.set_xlabel(
         xlabel if xlabel is not None else f"{pseudotime_key} (pseudotime)",
-        fontsize=9,
     )
     ax.set_ylabel(
         ylabel if ylabel is not None else "π (within-gene proportion)",
-        fontsize=9,
     )
     ax.set_title(
         _compose_title(
@@ -330,23 +328,21 @@ def traj_switch_curves(
             annotate_significance=annotate_significance,
             significance_thresh=significance_thresh,
         ),
-        fontsize=10,
     )
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
-    ax.tick_params(labelsize=8)
 
     if legend:
         lkw: dict = {
             "loc": "center left", "bbox_to_anchor": (1.0, 0.5),
-            "fontsize": 7, "frameon": False,
+            "frameon": False,
             "title": f"transcript ({len(tx_in_gene)})",
-            "title_fontsize": 7,
         }
         if legend_kwargs:
             lkw.update(legend_kwargs)
         ax.legend(**lkw)
 
+    ax.figure.tight_layout()
     return _finalize_ax(ax, show=show, save=save)
 
 
@@ -557,8 +553,8 @@ def traj_switch_heatmap(
     if fig is None:
         if figsize is None:
             figsize = (
-                max(6.0, 0.22 * n_actual_bins + 3.5),
-                max(2.8, 0.32 * len(top_sub) + 1.5),
+                max(4.5, 0.18 * n_actual_bins + 2.5),
+                max(2.6, 0.26 * len(top_sub) + 1.2),
             )
         fig, ax = plt.subplots(figsize=figsize)
     else:
@@ -591,26 +587,24 @@ def traj_switch_heatmap(
     ax.set_xticks(_pick_bin_ticks(n_actual_bins))
     ax.set_xticklabels(
         [f"{bin_centers[i]:.2f}" for i in _pick_bin_ticks(n_actual_bins)],
-        fontsize=7,
+        fontsize=6.5,
     )
     ax.set_yticks(range(len(top_sub)))
     ax.set_yticklabels(
         truncate_labels(display_labels, max_len=32),
-        fontsize=8,
     )
-    ax.set_xlabel(f"{pseudotime_key} (binned, {n_actual_bins} bins)", fontsize=8)
+    ax.set_xlabel(f"{pseudotime_key} (binned, {n_actual_bins} bins)")
     ax.set_title(
         f"traj_switch — lineage={lineage!r}, top {len(top_sub)} by {rank_by}",
-        fontsize=10,
     )
-    ax.tick_params(axis="x", labelsize=7)
+    ax.tick_params(axis="x", labelsize=6.5)
 
     if colorbar:
         sm = ScalarMappable(cmap=resolve_cmap(cmap), norm=norm)
         sm.set_array([])
         cbar = fig.colorbar(sm, ax=ax, fraction=0.025, pad=0.02)
-        cbar.set_label("π challenger", fontsize=8)
-        cbar.ax.tick_params(labelsize=7)
+        cbar.set_label("π challenger", fontsize=7)
+        cbar.ax.tick_params(labelsize=6.5)
 
     if show_arrows:
         # Right-side text: incumbent → challenger per row.

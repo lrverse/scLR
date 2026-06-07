@@ -193,7 +193,7 @@ def intra_read_coupling_heatmap(
     if ax is None:
         n = len(events)
         if figsize is None:
-            figsize = (max(3.0, 0.6 * n + 2), max(2.5, 0.5 * n + 1.5))
+            figsize = (max(2.8, 0.3 * n + 1.0), max(2.6, 0.3 * n + 1.0))
         _, ax = plt.subplots(figsize=figsize)
 
     _draw_heatmap(
@@ -203,6 +203,7 @@ def intra_read_coupling_heatmap(
         cmap_diverging=cmap_diverging, cmap_sequential=cmap_sequential,
     )
     ax.set_title(f"Intra-read coupling — {gene_id}")
+    ax.figure.tight_layout()
     return _finalize_ax(ax, show=show, save=save)
 
 
@@ -309,8 +310,8 @@ def _draw_heatmap(
 
     ax.set_xticks(range(n))
     ax.set_yticks(range(n))
-    ax.set_xticklabels(_short_event_labels(events), rotation=45, ha="right", fontsize=7)
-    ax.set_yticklabels(_short_event_labels(events), fontsize=7)
+    ax.set_xticklabels(_short_event_labels(events), rotation=45, ha="right", fontsize=6.5)
+    ax.set_yticklabels(_short_event_labels(events), fontsize=6.5)
     ax.set_xticks(np.arange(-0.5, n, 1), minor=True)
     ax.set_yticks(np.arange(-0.5, n, 1), minor=True)
     ax.grid(which="minor", color="white", linewidth=0.5)
@@ -406,8 +407,8 @@ def _render_with_raster(
     if figsize is None:
         n = len(events)
         figsize = (
-            max(4.0, 0.6 * n + 2),
-            max(4.0, 0.5 * n + 1.5) + 2.5,
+            max(2.8, 0.3 * n + 1.0),
+            max(2.6, 0.3 * n + 1.0) + 2.5,
         )
     fig, (ax_h, ax_r) = plt.subplots(
         2, 1, figsize=figsize,
@@ -448,7 +449,7 @@ def _draw_raster(ax: Axes, raster: np.ndarray, event_ids: list[str]) -> None:
         grey_layer[..., 3] = nan_mask.astype(float)
         ax.imshow(grey_layer, interpolation="nearest", aspect="auto")
     ax.set_xticks(range(n_cols))
-    ax.set_xticklabels(_short_event_labels(event_ids), rotation=45, ha="right", fontsize=7)
+    ax.set_xticklabels(_short_event_labels(event_ids), rotation=45, ha="right", fontsize=6.5)
     ax.set_yticks([])
     ax.set_ylabel(f"{n_rows} molecules")
     ax.set_xlabel("Event")

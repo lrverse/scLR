@@ -115,16 +115,17 @@ def isoform_diversity_violin(
         plot_labels.append(g)
     if not per_group:
         if ax is None:
-            _, ax = plt.subplots(figsize=(5, 3.0))
+            _, ax = plt.subplots(figsize=(3.5, 2.5))
         ax.text(0.5, 0.5, "(no finite entropy values)",
                 ha="center", va="center", transform=ax.transAxes,
                 fontsize=9, color="gray")
         ax.set_axis_off()
         return _finalize_ax(ax, show=show, save=save)
 
+    n_grp = len(plot_labels)
     if ax is None:
         _, ax = plt.subplots(
-            figsize=(max(4.0, 0.5 * len(plot_labels) + 2), 3.3),
+            figsize=(max(3.5, 0.36 * n_grp + 1.4), 2.8),
         )
     parts = ax.violinplot(per_group, showmedians=showmedians)
     color_map = resolve_palette(plot_labels, palette)
@@ -137,10 +138,10 @@ def isoform_diversity_violin(
             parts[key].set_color("#4d4d4d")
             parts[key].set_linewidth(0.7)
     ax.set_xticks(range(1, len(plot_labels) + 1))
-    ax.set_xticklabels(plot_labels, rotation=45, ha="right", fontsize=8)
+    ax.set_xticklabels(plot_labels, rotation=45, ha="right")
     ax.set_xlabel(groupby)
     ax.set_ylabel("isoform entropy (bits)")
-    ax.set_title(f"Isoform diversity — {title_suffix}", fontsize=10)
+    ax.set_title(f"Isoform diversity — {title_suffix}")
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     return _finalize_ax(ax, show=show, save=save)
@@ -154,7 +155,7 @@ def isoform_diversity_volcano(
     delta_threshold: float = 0.1,
     sig_color: str = "crimson",
     bg_color: str = "lightgray",
-    label_top_n: int = 10,
+    label_top_n: int = 6,
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
@@ -200,7 +201,7 @@ def isoform_diversity_volcano(
     sig = (p_adj < p_threshold) & (np.abs(delta) >= delta_threshold)
 
     if ax is None:
-        _, ax = plt.subplots(figsize=(5, 4))
+        _, ax = plt.subplots(figsize=(3.6, 3.2))
     ax.scatter(
         delta[~sig], neg_log_p[~sig],
         s=12, color=bg_color, alpha=0.6, linewidths=0,
@@ -229,7 +230,7 @@ def isoform_diversity_volcano(
     ax.axvline(-delta_threshold, linestyle="--", color="gray", linewidth=0.5)
     ax.set_xlabel("Δ entropy (group_b − group_a, bits)")
     ax.set_ylabel("−log10(p_adj)")
-    ax.set_title("Differential isoform diversity", fontsize=10)
+    ax.set_title("Differential isoform diversity")
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     return _finalize_ax(ax, show=show, save=save)
