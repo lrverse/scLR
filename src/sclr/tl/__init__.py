@@ -34,6 +34,7 @@ from sclr.tl.dtu import dtu
 from sclr.tl.dtu_vs_dge import classify_dtu_vs_dge
 from sclr.tl.embed import joint_embedding
 from sclr.tl.intron_retention import intron_retention
+from sclr.tl.isoform_coexpression import isoform_coexpression
 from sclr.tl.isoform_diversity import isoform_diversity
 from sclr.tl.junction_motif import score_motifs
 from sclr.tl.markers import markers
@@ -64,6 +65,7 @@ __all__ = [
     "dtu",
     "gene_velocity",
     "intron_retention",
+    "isoform_coexpression",
     "isoform_diversity",
     "isoform_velocity",
     "joint_embedding",
