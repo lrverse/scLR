@@ -47,7 +47,6 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from lrdata import LongData, TranscriptCatalog
-from sclr.bam.apa import VAR_APA_COLS
 from sclr.core._reader_utils import load_upstream_qc_sidecar
 
 
@@ -233,11 +232,9 @@ def _build_long_data(
         first modality before construction.
     raw_barcodes
         Optional list of upstream-pipeline barcode strings aligned by
-        position with the *aligned* cells (i.e. one entry per
-        ``obs_names`` row of the canonical-order LongData). When
-        provided, stored as ``ldata.obs["raw_barcode"]``.
-        When ``None``, ``obs["raw_barcode"]`` is left to whatever the
-        modality ``obs`` already contains.
+        position with the *aligned* cells. When ``None`` (default),
+        auto-computed from the aligned gene modality's ``obs_names``.
+        Stored as ``ldata.obs["raw_barcode"]``.
     catalog, build_catalog, gtf
         Catalog construction follows :func:`_resolve_catalog`.
     bam_path, sample_name, sample_col
@@ -265,15 +262,19 @@ def _build_long_data(
         sample_col=sample_col,
     )
 
-    if raw_barcodes is not None:
-        canonical = list(ld.obs.index)
-        if len(raw_barcodes) != len(canonical):
-            raise ValueError(
-                f"{reader_name}: raw_barcodes has {len(raw_barcodes)} "
-                f"entries but the constructed LongData has "
-                f"{len(canonical)} cells."
-            )
-        ld.obs["raw_barcode"] = list(raw_barcodes)
+    if raw_barcodes is None:
+        # Upstream pipelines use CB-style barcodes as obs_names — they ARE
+        # the raw BAM barcodes. Default to the aligned cell order.
+        ref_key = "gene" if "gene" in mods_aligned else next(iter(mods_aligned))
+        raw_barcodes = list(mods_aligned[ref_key].obs_names)
+    canonical = list(ld.obs.index)
+    if len(raw_barcodes) != len(canonical):
+        raise ValueError(
+            f"{reader_name}: raw_barcodes has {len(raw_barcodes)} "
+            f"entries but the constructed LongData has "
+            f"{len(canonical)} cells."
+        )
+    ld.obs["raw_barcode"] = list(raw_barcodes)
 
     if effective_catalog is not None:
         if "transcript" in ld.mod and "gene_id" not in ld.mod["transcript"].var.columns:
@@ -304,6 +305,21 @@ def _build_long_data(
 # ---------------------------------------------------------------------------
 # FLAMES
 # ---------------------------------------------------------------------------
+
+
+def _detect_flames_gtf(path: Path) -> Path:
+    """Resolve FLAMES's ``isoform_annotated.gtf[.gz]``.
+
+    Raises ``FileNotFoundError`` with a clear remediation hint when absent.
+    """
+    for name in ("isoform_annotated.gtf.gz", "isoform_annotated.gtf"):
+        candidate = path / name
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError(
+        f"build_catalog=True but no GTF found at {path}/"
+        f"isoform_annotated.gtf[.gz]; pass `gtf=` explicitly."
+    )
 
 
 def read_flames(
@@ -397,26 +413,10 @@ def read_flames(
 
     gtf_resolved = Path(gtf) if gtf is not None else None
     if build_catalog and gtf_resolved is None:
-        candidate = path / "isoform_annotated.gtf.gz"
-        if not candidate.exists():
-            candidate = path / "isoform_annotated.gtf"
-        if not candidate.exists():
-            raise FileNotFoundError(
-                f"build_catalog=True but no GTF found at {path}/"
-                f"isoform_annotated.gtf[.gz]; pass `gtf=` explicitly."
-            )
-        gtf_resolved = candidate
-
-    # raw_barcodes must align with the canonical (post-alignment) cell
-    # order — gene modality's order subset to the cross-modality
-    # intersection. FLAMES emits CB-style barcodes verbatim in both
-    # matrices, so obs_names ARE the raw BAM barcodes.
-    _common_bc = set.intersection(*[set(ad.obs_names) for ad in mods.values()])
-    _canonical_bc = [bc for bc in mods["gene"].obs_names if bc in _common_bc]
+        gtf_resolved = _detect_flames_gtf(path)
 
     ld = _build_long_data(
         mods,
-        raw_barcodes=_canonical_bc,
         catalog=catalog,
         build_catalog=build_catalog,
         gtf=gtf_resolved,
@@ -553,12 +553,8 @@ def read_isoquant(
 
     gtf_resolved = Path(gtf) if gtf is not None else None
 
-    _common_bc = set.intersection(*[set(ad.obs_names) for ad in mods.values()])
-    _canonical_bc = [bc for bc in mods["gene"].obs_names if bc in _common_bc]
-
-    ld = _build_long_data(
+    return _build_long_data(
         mods,
-        raw_barcodes=_canonical_bc,
         catalog=catalog,
         build_catalog=build_catalog,
         gtf=gtf_resolved,
@@ -568,8 +564,6 @@ def read_isoquant(
         sample_meta=sample_meta,
         reader_name="read_isoquant",
     )
-
-    return ld
 
 
 def _autodetect_isoquant_prefix(path: Path) -> str:
@@ -773,12 +767,8 @@ def read_wf_single_cell(
 
     gtf_resolved = Path(gtf) if gtf is not None else None
 
-    _common_bc = set.intersection(*[set(ad.obs_names) for ad in mods.values()])
-    _canonical_bc = [bc for bc in mods["gene"].obs_names if bc in _common_bc]
-
     ld = _build_long_data(
         mods,
-        raw_barcodes=_canonical_bc,
         catalog=catalog,
         build_catalog=build_catalog,
         gtf=gtf_resolved,
@@ -912,12 +902,8 @@ def read_scywalker(
 
     gtf_resolved = Path(gtf) if gtf is not None else None
 
-    _common_bc = set.intersection(*[set(ad.obs_names) for ad in mods.values()])
-    _canonical_bc = [bc for bc in mods["gene"].obs_names if bc in _common_bc]
-
-    ld = _build_long_data(
+    return _build_long_data(
         mods,
-        raw_barcodes=_canonical_bc,
         catalog=catalog,
         build_catalog=build_catalog,
         gtf=gtf_resolved,
@@ -927,8 +913,6 @@ def read_scywalker(
         sample_meta=sample_meta,
         reader_name="read_scywalker",
     )
-
-    return ld
 
 
 def _autodetect_scywalker_sample(path: Path, state: str) -> str:
@@ -1125,12 +1109,8 @@ def read_sicelore(
 
     gtf_resolved = Path(gtf) if gtf is not None else None
 
-    _common_bc = set.intersection(*[set(ad.obs_names) for ad in mods.values()])
-    _canonical_bc = [bc for bc in mods["gene"].obs_names if bc in _common_bc]
-
     ld = _build_long_data(
         mods,
-        raw_barcodes=_canonical_bc,
         catalog=catalog,
         build_catalog=build_catalog,
         gtf=gtf_resolved,
