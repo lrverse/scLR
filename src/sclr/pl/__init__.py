@@ -77,6 +77,7 @@ from sclr.pl.tracks import tracks
 from sclr.pl.traj_switch import traj_switch_curves, traj_switch_heatmap
 from sclr.pl.velocity import velocity_phase, velocity_stream
 from sclr.pl.tss import tss_arch
+from sclr.pl.utr3 import utr3_distribution, utr3_volcano
 from sclr.pl.variability import splicing_variability_landscape, variability_heatmap
 
 __all__ = [
@@ -129,6 +130,8 @@ __all__ = [
     "velocity_stream",
     "tss_arch",
     "umap",
+    "utr3_distribution",
+    "utr3_volcano",
     "variability_heatmap",
 ]
 

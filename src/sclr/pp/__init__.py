@@ -31,6 +31,7 @@ from sclr.pp.qc import compute_qc
 from sclr.pp.refit import refit_quantification
 from sclr.pp.sections import align_sections, concat_sections, mirror_obsm
 from sclr.pp.sync import sync
+from sclr.pp.utr3 import utr3_length_matrix, utr3_lengths
 
 __all__ = [
     "aggregate_tx_to_gene",
@@ -58,5 +59,7 @@ __all__ = [
     "normalize_total",
     "refit_quantification",
     "sync",
+    "utr3_length_matrix",
+    "utr3_lengths",
 ]
 

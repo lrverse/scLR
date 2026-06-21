@@ -46,6 +46,7 @@ from sclr.tl.splicing_variability import splicing_variability
 from sclr.tl.sqanti import classify_sqanti
 from sclr.tl.switch import switch
 from sclr.tl.traj_switch import traj_switch
+from sclr.tl.utr3 import differential_utr3_length
 from sclr.tl.velocity import gene_velocity, isoform_velocity
 from sclr.tl.wnn import wnn
 
@@ -61,6 +62,7 @@ __all__ = [
     "die",
     "differential_coordination",
     "differential_variability",
+    "differential_utr3_length",
     "dsplice",
     "dtu",
     "gene_velocity",
