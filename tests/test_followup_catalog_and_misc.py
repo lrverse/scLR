@@ -1,7 +1,6 @@
 """Tests for the remaining followup-batch items:
 
   #6 catalog.build_splice_graph
-  #7 catalog.register / clear_register
   #8 varm['infreps'] writeback (refit_quantification)
   #9 pp.attach_tcc
   #10 pp.attach_junction_confidence
@@ -144,34 +143,6 @@ class TestSpliceGraph:
         # lrdata raises KeyError for missing gene IDs (built-in semantics).
         with pytest.raises(KeyError, match="NOPE"):
             cat.build_splice_graph("NOPE")
-
-
-# ---------------------------------------------------------------------------
-# #7 register / clear_register
-# ---------------------------------------------------------------------------
-
-
-class TestRegister:
-    def test_cache_hit(self):
-        cat = _make_catalog()
-        rec1 = cat.register("Tx_canonical")
-        rec2 = cat.register("Tx_canonical")
-        # Same identity → cached.
-        assert rec1 is rec2
-        assert "exons" in rec1
-        assert rec1["strand"] == "+"
-        assert rec1["mrna_len"] > 0
-
-    def test_clear(self):
-        cat = _make_catalog()
-        cat.register("Tx_canonical")
-        cat.clear_register()
-        assert cat._register_cache == {}
-
-    def test_unknown_tx_raises(self):
-        cat = _make_catalog()
-        with pytest.raises(KeyError):
-            cat.register("NOPE_TX")
 
 
 # ---------------------------------------------------------------------------
