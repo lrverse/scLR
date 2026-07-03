@@ -1,12 +1,16 @@
-"""Tests for ``sclr.pp.harmonize_barcodes``."""
+"""Tests for ``sclr.pp`` id / barcode harmonization."""
 
 from __future__ import annotations
 
+import lrdata
+import numpy as np
 import pandas as pd
 import pytest
+import scipy.sparse as sp
+from anndata import AnnData
 
 import sclr.pp as pp
-from sclr import LongData
+from sclr import LongData, TranscriptCatalog
 
 
 @pytest.fixture
@@ -84,3 +88,135 @@ class TestErrors:
     def test_unknown_modality_raises(self, ldata):
         with pytest.raises(ValueError, match="not present"):
             pp.harmonize_barcodes(ldata, strip_suffix="-1", modalities=["bogus"])
+
+
+def _versioned_ld():
+    """A tiny LongData whose catalog + modalities carry Ensembl version suffixes."""
+    cells = [f"c{i}" for i in range(4)]
+    gene = AnnData(
+        X=sp.csr_matrix(np.ones((4, 3))),
+        obs=pd.DataFrame(index=cells),
+        var=pd.DataFrame(index=["ENSG01.1", "ENSG02.2", "ENSG03.1"]),
+    )
+    tx = AnnData(
+        X=sp.csr_matrix(np.ones((4, 2))),
+        obs=pd.DataFrame(index=cells),
+        var=pd.DataFrame(index=["ENST01.3", "ENST02.1"]),
+    )
+    genes = pd.DataFrame(
+        {"chrom": "chr1", "start": 1, "end": 100, "strand": "+",
+         "biotype": "", "name": ""},
+        index=pd.Index(["ENSG01.1", "ENSG02.2", "ENSG03.1"], name="gene_id"),
+    )
+    transcripts = pd.DataFrame(
+        {"gene_id": ["ENSG01.1", "ENSG02.2"], "chrom": "chr1", "start": 1,
+         "end": 100, "strand": "+", "length": 100, "biotype": ""},
+        index=pd.Index(["ENST01.3", "ENST02.1"], name="tx_id"),
+    )
+    exons = pd.DataFrame(
+        {"tx_id": ["ENST01.3", "ENST02.1"], "exon_number": 1,
+         "chrom": "chr1", "start": 1, "end": 100}
+    )
+    junctions = pd.DataFrame(
+        columns=["chrom", "start", "end", "strand", "gene_id", "gene_ids_all"],
+        index=pd.Index([], name="junction_id"),
+    )
+    cat = TranscriptCatalog(
+        genes=genes, transcripts=transcripts, exons=exons,
+        junctions=junctions, tx2junctions=sp.csr_matrix((2, 0), dtype=bool),
+    )
+    return LongData({"gene": gene, "transcript": tx}, catalog=cat)
+
+
+class TestHarmonizeIds:
+    def test_strips_versions_catalog_and_modalities(self):
+        ld = _versioned_ld()
+        pp.harmonize_ids(ld)
+        assert list(ld.catalog.genes.index) == ["ENSG01", "ENSG02", "ENSG03"]
+        assert list(ld.catalog.transcripts.index) == ["ENST01", "ENST02"]
+        assert list(ld.catalog.transcripts["gene_id"]) == ["ENSG01", "ENSG02"]
+        assert list(ld.mod["gene"].var_names) == ["ENSG01", "ENSG02", "ENSG03"]
+        assert list(ld.mod["transcript"].var_names) == ["ENST01", "ENST02"]
+
+    def test_copy_leaves_original_untouched(self):
+        ld = _versioned_ld()
+        out = pp.harmonize_ids(ld, copy=True)
+        assert out is not None
+        assert list(ld.mod["gene"].var_names) == ["ENSG01.1", "ENSG02.2", "ENSG03.1"]
+        assert list(out.mod["gene"].var_names) == ["ENSG01", "ENSG02", "ENSG03"]
+
+    def test_collapsing_features_are_summed(self):
+        cells = [f"c{i}" for i in range(3)]
+        X = sp.csr_matrix(
+            np.array([[1, 10, 100], [2, 20, 200], [3, 30, 300]], dtype=float)
+        )
+        gene = AnnData(
+            X=X, obs=pd.DataFrame(index=cells),
+            var=pd.DataFrame(index=["ENSG01.1", "ENSG01.2", "ENSG02.1"]),
+        )
+        ld = LongData({"gene": gene})
+        pp.harmonize_ids(ld)
+        assert list(ld.mod["gene"].var_names) == ["ENSG01", "ENSG02"]
+        gx = ld.mod["gene"][:, "ENSG01"].X
+        gx = gx.toarray() if sp.issparse(gx) else np.asarray(gx)
+        assert list(gx.ravel()) == [11, 22, 33]
+
+    def test_coordinate_ids_untouched(self):
+        cells = [f"c{i}" for i in range(3)]
+        gene = AnnData(
+            X=sp.csr_matrix(np.ones((3, 1))), obs=pd.DataFrame(index=cells),
+            var=pd.DataFrame(index=["ENSG01.1"]),
+        )
+        jc = AnnData(
+            X=sp.csr_matrix(np.ones((3, 2))), obs=pd.DataFrame(index=cells),
+            var=pd.DataFrame(index=["chr1:100-200:+", "chr2:5-9:-"]),
+        )
+        ld = LongData({"gene": gene, "junction": jc})
+        pp.harmonize_ids(ld)
+        assert list(ld.mod["gene"].var_names) == ["ENSG01"]
+        assert list(ld.mod["junction"].var_names) == ["chr1:100-200:+", "chr2:5-9:-"]
+
+    def test_unknown_modality_raises(self):
+        ld = _versioned_ld()
+        with pytest.raises(ValueError, match="not present"):
+            pp.harmonize_ids(ld, modalities=["bogus"])
+
+
+class TestQualifyModalityIds:
+    def test_prefixes_only_target_modality(self, ldata):
+        pp.qualify_modality_ids(ldata, "transcript", prefix="tx:")
+        assert all(v.startswith("tx:") for v in ldata.mod["transcript"].var_names)
+        assert not any(v.startswith("tx:") for v in ldata.mod["gene"].var_names)
+
+    def test_resolves_collision_for_concat(self):
+        def mk(prefix):
+            cells = [f"{prefix}{i}" for i in range(3)]
+            g = AnnData(X=sp.csr_matrix(np.ones((3, 2))),
+                        obs=pd.DataFrame(index=cells),
+                        var=pd.DataFrame(index=["ENSG1", "ENSG2"]))
+            gsr = AnnData(X=sp.csr_matrix(np.ones((3, 2))),
+                          obs=pd.DataFrame(index=cells),
+                          var=pd.DataFrame(index=["ENSG1", "ENSG3"]))
+            return LongData({"gene": g, "gene_sr": gsr})
+
+        a, b = mk("a"), mk("b")
+        with pytest.raises(ValueError, match="across modalities"):
+            lrdata.concat([a, b], join="outer")
+        pp.qualify_modality_ids(a, "gene_sr", prefix="sr:")
+        pp.qualify_modality_ids(b, "gene_sr", prefix="sr:")
+        merged = lrdata.concat([a, b], join="outer")
+        assert merged.n_obs == 6
+
+    def test_unknown_modality_raises(self, ldata):
+        with pytest.raises(ValueError, match="not present"):
+            pp.qualify_modality_ids(ldata, "bogus", prefix="x:")
+
+
+class TestHarmonizeBarcodesCopy:
+    def test_copy_returns_new_leaves_original(self, ldata):
+        for ad in ldata.mod.values():
+            ad.obs_names = pd.Index([n + "-1" for n in ad.obs_names])
+        out = pp.harmonize_barcodes(ldata, strip_suffix="-1", copy=True)
+        assert out is not None
+        assert all(n.endswith("-1") for n in ldata.mod["gene"].obs_names)
+        assert not any(n.endswith("-1") for n in out.mod["gene"].obs_names)

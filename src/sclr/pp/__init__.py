@@ -16,7 +16,11 @@ from sclr.pp.filter import (
     filter_transcripts,
 )
 from sclr.pp.full_length import full_length_ratio
-from sclr.pp.harmonize import harmonize_barcodes
+from sclr.pp.harmonize import (
+    harmonize_barcodes,
+    harmonize_ids,
+    qualify_modality_ids,
+)
 from sclr.pp.hvi import highly_variable_isoforms
 from sclr.pp.isoform_state import isoform_state
 from sclr.pp.knn_impute_psi import knn_impute_psi
@@ -29,18 +33,16 @@ from sclr.pp.normalize import (
 from sclr.pp.psi import compute_psi
 from sclr.pp.qc import compute_qc
 from sclr.pp.refit import refit_quantification
-from sclr.pp.sections import align_sections, concat_sections, mirror_obsm
+from sclr.pp.spatial import mirror_obsm
 from sclr.pp.sync import sync
 
 __all__ = [
     "aggregate_tx_to_gene",
-    "align_sections",
     "attach_junction_confidence",
     "attach_tcc",
     "backup_counts",
     "compute_psi",
     "compute_qc",
-    "concat_sections",
     "coverage_profile",
     "filter_cells",
     "filter_genes",
@@ -48,6 +50,7 @@ __all__ = [
     "filter_transcripts",
     "full_length_ratio",
     "harmonize_barcodes",
+    "harmonize_ids",
     "highly_variable_isoforms",
     "isoform_state",
     "knn_impute_psi",
@@ -56,6 +59,7 @@ __all__ = [
     "normalize_clr",
     "normalize_proportion",
     "normalize_total",
+    "qualify_modality_ids",
     "refit_quantification",
     "sync",
 ]

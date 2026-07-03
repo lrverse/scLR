@@ -33,7 +33,7 @@ import pandas as pd
 
 from lrdata import LongData, TranscriptCatalog
 from sclr.core.io import attach_gene_sr
-from sclr.pp.sections import mirror_obsm
+from sclr.pp.spatial import mirror_obsm
 
 
 # ---------------------------------------------------------------------------

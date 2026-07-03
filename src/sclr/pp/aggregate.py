@@ -67,9 +67,9 @@ def aggregate_tx_to_gene(
         ldata = ldata.copy()
 
     if "transcript" not in ldata.mod:
-
-
-        raise ValueError("pp.aggregate_tx_to_gene" + f" requires modality {'transcript'!r}.")
+        raise ValueError(
+            f"pp.aggregate_tx_to_gene requires modality {'transcript'!r}."
+        )
     gene = ldata.mod["gene"]
     tx = ldata.mod["transcript"]
 

@@ -1,6 +1,6 @@
 """Tests for the remaining T3 surface:
 
-- T3.3 ``pp.mirror_obsm`` / ``pp.concat_sections`` / ``pp.align_sections``
+- T3.3 ``pp.mirror_obsm`` (multi-section merge is now ``lrdata.concat``)
 - T3.4 ``pl.spatial_isoform`` / ``pl.spatial_isoform_pie``
 - T3.5 ``tl.celltype_isoform_matrix`` / ``tl.region_isoform_marker``
 """
@@ -53,6 +53,23 @@ def _make_section(label: str, n_cells: int = 5, seed: int = 0) -> LongData:
     return ld
 
 
+def _merge(sections: dict) -> LongData:
+    """Combine sections the way users now do it (replacing the removed
+    section-concat helper): tag each modality's obs with the section label,
+    then ``lrdata.concat`` with per-section cell suffixes."""
+    import lrdata
+
+    tagged = {}
+    for lab, sec in sections.items():
+        sec = sec.copy()
+        for ad in sec.mod.values():
+            ad.obs["section"] = lab
+        tagged[lab] = sec
+    return lrdata.concat(
+        tagged, join="outer", index_unique="-", merge="unique",
+    )
+
+
 # ---------------------------------------------------------------------------
 # T3.3 — mirror_obsm
 # ---------------------------------------------------------------------------
@@ -74,183 +91,6 @@ class TestMirrorObsm:
 
 
 # ---------------------------------------------------------------------------
-# T3.3 — concat_sections
-# ---------------------------------------------------------------------------
-
-
-class TestConcatSections:
-    def test_basic_dict(self):
-        a = _make_section("A")
-        b = _make_section("B")
-        merged = pp.concat_sections({"A": a, "B": b})
-        assert merged.n_obs == 10
-        # batch_key populated
-        assert set(merged.mod["gene"].obs["section"]) == {"A", "B"}
-        # obs_names disambiguated by suffix
-        assert all(n.endswith("-A") or n.endswith("-B")
-                   for n in merged.mod["gene"].obs_names)
-        # uns carries section roster
-        assert merged.uns["sections"] == ["A", "B"]
-
-    def test_basic_list_default_labels(self):
-        a = _make_section("A")
-        b = _make_section("B")
-        merged = pp.concat_sections([a, b])
-        assert set(merged.mod["gene"].obs["section"]) == {"S0", "S1"}
-
-    def test_outer_join_pads_missing_vars(self):
-        a = _make_section("A")
-        # B has a different transcript set
-        b_cells = [f"B_c{i}" for i in range(3)]
-        obs = pd.DataFrame(index=b_cells)
-        b_gene = AnnData(
-            X=sp.csr_matrix(np.ones((3, 3), dtype=np.float32)),
-            obs=obs, var=pd.DataFrame(index=["G1", "G2", "G3"]),
-        )
-        # B has a unique transcript "T_NEW"
-        b_tx = AnnData(
-            X=sp.csr_matrix(np.ones((3, 2), dtype=np.float32)),
-            obs=obs,
-            var=pd.DataFrame({"gene_id": ["G1", "G_NEW"]},
-                             index=["T1a", "T_NEW"]),
-        )
-        b = LongData({"gene": b_gene, "transcript": b_tx})
-        b.mod["gene"].obsm["spatial"] = np.zeros((3, 2))
-        pp.mirror_obsm(b, "spatial")
-        merged = pp.concat_sections({"A": a, "B": b}, join="outer")
-        # Outer join → union of vars across sections
-        assert "T_NEW" in set(merged.mod["transcript"].var_names)
-        assert "T1b" in set(merged.mod["transcript"].var_names)  # only in A
-
-    def test_inner_join_keeps_intersection(self):
-        a = _make_section("A")
-        # B with a non-overlapping transcript set
-        b_cells = [f"B_c{i}" for i in range(3)]
-        obs = pd.DataFrame(index=b_cells)
-        b_gene = AnnData(
-            X=sp.csr_matrix(np.ones((3, 3), dtype=np.float32)),
-            obs=obs, var=pd.DataFrame(index=["G1", "G2", "G3"]),
-        )
-        b_tx = AnnData(
-            X=sp.csr_matrix(np.ones((3, 2), dtype=np.float32)),
-            obs=obs,
-            var=pd.DataFrame({"gene_id": ["G1", "G_NEW"]},
-                             index=["T1a", "T_NEW"]),
-        )
-        b = LongData({"gene": b_gene, "transcript": b_tx})
-        b.mod["gene"].obsm["spatial"] = np.zeros((3, 2))
-        pp.mirror_obsm(b, "spatial")
-        merged = pp.concat_sections({"A": a, "B": b}, join="inner")
-        # Inner: only T1a survives in tx
-        assert set(merged.mod["transcript"].var_names) == {"T1a"}
-
-    def test_reset_coords_shifts_sections(self):
-        a = _make_section("A", seed=1)
-        b = _make_section("B", seed=2)
-        merged = pp.concat_sections(
-            {"A": a, "B": b},
-            reset_coords=True, coord_offset_axis="x",
-        )
-        coords = merged.mod["gene"].obsm["spatial"]
-        mask_a = merged.mod["gene"].obs["section"] == "A"
-        mask_b = merged.mod["gene"].obs["section"] == "B"
-        # Section A starts at x=0; section B starts to the right of A's max.
-        assert coords[mask_a, 0].min() == pytest.approx(0.0)
-        assert coords[mask_b, 0].min() >= coords[mask_a, 0].max() * 0.999
-
-    def test_no_offset_preserves_overlap(self):
-        a = _make_section("A", seed=1)
-        b = _make_section("B", seed=2)
-        merged = pp.concat_sections({"A": a, "B": b}, reset_coords=False)
-        # Both still in [0, 100] range — they overlap.
-        coords = merged.mod["gene"].obsm["spatial"]
-        assert coords[:, 0].max() <= 100.5
-
-    def test_modality_mismatch_raises(self):
-        a = _make_section("A")
-        # B without transcript — but LongData requires it; build by hand.
-        b_cells = [f"B_c{i}" for i in range(3)]
-        b_gene = AnnData(
-            X=sp.csr_matrix(np.ones((3, 3), dtype=np.float32)),
-            obs=pd.DataFrame(index=b_cells),
-            var=pd.DataFrame(index=["G1", "G2", "G3"]),
-        )
-        b_tx = AnnData(
-            X=sp.csr_matrix(np.ones((3, 2), dtype=np.float32)),
-            obs=pd.DataFrame(index=b_cells),
-            var=pd.DataFrame({"gene_id": ["G1", "G_NEW"]},
-                             index=["T1a", "T_NEW"]),
-        )
-        # Add a junction to B that A doesn't have.
-        from sclr.bam.junction import VAR_JUNCTION_COLS
-        jc_var = pd.DataFrame(
-            {col: [""] for col in VAR_JUNCTION_COLS}, index=["chr1:1-10:+"]
-        )
-        jc_var["start"] = 1
-        jc_var["end"] = 10
-        jc_var["chrom"] = "chr1"
-        jc_var["strand"] = "+"
-        jc = AnnData(
-            X=sp.csr_matrix(np.ones((3, 1), dtype=np.float32)),
-            obs=pd.DataFrame(index=b_cells),
-            var=jc_var,
-        )
-        b = LongData({"gene": b_gene, "transcript": b_tx, "junction": jc})
-        with pytest.raises(ValueError, match="modality set"):
-            pp.concat_sections({"A": a, "B": b})
-
-
-# ---------------------------------------------------------------------------
-# T3.3 — align_sections
-# ---------------------------------------------------------------------------
-
-
-class TestAlignSections:
-    def test_min_distance_centers(self):
-        a = _make_section("A", seed=1)
-        b = _make_section("B", seed=2)
-        # Shift B's coords way off so centering is detectable.
-        b.mod["gene"].obsm["spatial"] = b.mod["gene"].obsm["spatial"] + np.array([1000.0, 0])
-        pp.mirror_obsm(b, "spatial")
-        merged = pp.concat_sections({"A": a, "B": b}, reset_coords=False)
-        pp.align_sections(merged, method="min_distance", reference="A")
-        coords = merged.mod["gene"].obsm["spatial"]
-        labels = merged.mod["gene"].obs["section"]
-        c_a = coords[(labels == "A").to_numpy()].mean(axis=0)
-        c_b = coords[(labels == "B").to_numpy()].mean(axis=0)
-        # Centroids should now coincide.
-        assert np.allclose(c_a, c_b)
-
-    def test_min_distance_default_reference(self):
-        a = _make_section("A", seed=1)
-        b = _make_section("B", seed=2)
-        merged = pp.concat_sections({"A": a, "B": b}, reset_coords=False)
-        # No reference= → first section
-        pp.align_sections(merged, method="min_distance")
-        # Doesn't crash; result attached.
-        assert "spatial" in merged.mod["gene"].obsm
-
-    def test_paste_raises_not_implemented(self):
-        a = _make_section("A", seed=1)
-        b = _make_section("B", seed=2)
-        merged = pp.concat_sections({"A": a, "B": b}, reset_coords=False)
-        with pytest.raises(NotImplementedError, match="paste"):
-            pp.align_sections(merged, method="paste")
-
-    def test_unknown_method_raises(self):
-        a = _make_section("A", seed=1)
-        b = _make_section("B", seed=2)
-        merged = pp.concat_sections({"A": a, "B": b}, reset_coords=False)
-        with pytest.raises(ValueError, match="expected"):
-            pp.align_sections(merged, method="bogus")
-
-    def test_missing_batch_key_raises(self):
-        a = _make_section("A", seed=1)
-        with pytest.raises(ValueError, match="no column 'section'"):
-            pp.align_sections(a, method="min_distance")
-
-
-# ---------------------------------------------------------------------------
 # T3.4 — pl.spatial_isoform / spatial_isoform_pie
 # ---------------------------------------------------------------------------
 
@@ -266,7 +106,7 @@ class TestSpatialIsoform:
     def test_section_facet(self):
         a = _make_section("A", n_cells=10, seed=1)
         b = _make_section("B", n_cells=10, seed=2)
-        merged = pp.concat_sections({"A": a, "B": b}, reset_coords=False)
+        merged = _merge({"A": a, "B": b})
         fig = pl.spatial_isoform(
             merged, "G1", facet="section", show=False,
         )
