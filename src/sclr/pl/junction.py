@@ -1,6 +1,6 @@
 """Junction-aware plots: sashimi arcs, built on the Biobabel grammar.
 
-Arcs are drawn by :class:`sclr.pl._grammar.GeomJunction` — a curve per
+Arcs are drawn by :class:`ggtracks.GeomJunction` — a curve per
 junction whose geometry comes from grid's X-spline control points (the
 same ``calcControlPoints`` ggtranscript uses; verified byte-identical to
 R). Arc apex height scales with junction read count (``height_by="count"``),
@@ -26,11 +26,12 @@ import pandas as pd
 import ggplot2_py as gg
 import ggh4x
 
-from lrdata._core.coords import GenomicMapper
+from ggtracks import GenomicMapper
+from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr.pl._utils import get_groupby_values, ordered_categories, require_catalog
-from sclr.pl._grammar import geom_junction, scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
-from sclr.pl._grammar._render import finalize_gg
+from ggtracks import geom_junction, scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
+from ggtracks import finalize_gg
 
 _REGION_RE = re.compile(r"^(?P<chrom>[^:]+):(?P<start>[\d,]+)-(?P<end>[\d,]+)$")
 
@@ -175,7 +176,7 @@ def sashimi(
     if gene not in cat.genes.index:
         raise ValueError(f"pl.sashimi: gene={gene!r} not in catalog.genes.")
     if mapper is None:
-        mapper = GenomicMapper.from_gene(
+        mapper = mapper_from_gene(
             cat, gene, intron_mode=intron_mode, intron_scale=intron_scale,
             target_gap_width=target_gap_width, collapse_introns=collapse_introns,
         )

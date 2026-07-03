@@ -27,8 +27,8 @@ import pandas as pd
 import ggplot2_py as gg
 
 from lrdata import LongData
-from sclr.pl._grammar import track_palettes, theme_tracks, PUB_BASE_SIZE
-from sclr.pl._grammar._render import finalize_gg
+from ggtracks import track_palettes, theme_tracks, PUB_BASE_SIZE
+from ggtracks import finalize_gg
 
 
 def gene_body_coverage(

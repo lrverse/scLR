@@ -4,7 +4,7 @@
 "tes") peak's genomic position; bar height ∝ total read support; and
 optionally stacks the bar by per-cluster usage when ``groupby`` is
 given. The x-axis is intron-compressed via
-:class:`~lrdata._core.coords.GenomicMapper` so a transcript-axis ``pl.tracks``
+:class:`~ggtracks.GenomicMapper` so a transcript-axis ``pl.tracks``
 panel can share it directly.
 
 For the multi-track IGV-style view (sashimi + coverage + tracks +
@@ -28,11 +28,12 @@ import scipy.sparse as sp
 import ggplot2_py as gg
 from grid_py import Unit
 
-from lrdata._core.coords import GenomicMapper
+from ggtracks import GenomicMapper
+from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
-from sclr.pl._grammar import scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
-from sclr.pl._grammar._render import finalize_gg
+from ggtracks import scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
+from ggtracks import finalize_gg
 from sclr.pl._utils import (
     ordered_categories,
     require_catalog,
@@ -88,7 +89,7 @@ def tss_arch(
     if sub.empty:
         raise ValueError(f"pl.tss_arch: no {modality.upper()} peaks for gene {gene!r}.")
     if mapper is None:
-        mapper = GenomicMapper.from_gene(
+        mapper = mapper_from_gene(
             cat, gene, intron_mode=intron_mode, intron_scale=intron_scale,
             target_gap_width=target_gap_width, collapse_introns=collapse_introns,
         )

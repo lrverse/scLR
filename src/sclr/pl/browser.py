@@ -4,7 +4,7 @@
 **shared** intron-compressed genomic x (one :class:`GenomicMapper`), with
 an independent fill/colour legend per track (``new_scale_*``) and
 per-track panel heights (``force_panelsizes``). It is assembled by
-:func:`sclr.pl._grammar.plot_tracks`.
+:func:`ggtracks.plot_tracks`.
 
 Supported panels:
 
@@ -28,10 +28,11 @@ import pandas as pd
 
 import ggplot2_py as gg
 
-from lrdata._core.coords import GenomicMapper
+from ggtracks import GenomicMapper
+from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr.pl._utils import require_catalog
-from sclr.pl._grammar import (
+from ggtracks import (
     Track, plot_tracks, geom_range, geom_intron, geom_junction, to_intron,
     PUB_BASE_SIZE,
 )
@@ -193,7 +194,7 @@ def browser(
     if gene_id not in cat.genes.index:
         raise ValueError(f"pl.browser: gene {gene_id!r} not in catalog.genes.")
     if mapper is None:
-        mapper = GenomicMapper.from_gene(
+        mapper = mapper_from_gene(
             cat, gene_id, intron_mode=intron_mode, intron_scale=intron_scale,
             target_gap_width=target_gap_width, collapse_introns=collapse_introns, pad=pad,
         )

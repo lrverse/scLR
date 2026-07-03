@@ -6,7 +6,7 @@ non-coding transcripts), introns as connecting lines with strand
 arrows. Transcripts are ranked by exonic length (longest on top).
 
 Coordinates are authored in **true genomic space**; intron compression
-is supplied by :func:`sclr.pl._grammar.scale_x_genomic` (wrapping
+is supplied by :func:`ggtracks.scale_x_genomic` (wrapping
 ``lrdata`` ``GenomicMapper``), so the x axis shows genomic tick labels
 while long introns are compressed — without it, real genes >50 kb leave
 exons as sub-pixel slivers.
@@ -28,18 +28,19 @@ import pandas as pd
 
 import ggplot2_py as gg
 
-from lrdata._core.coords import GenomicMapper
+from ggtracks import GenomicMapper
+from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr.pl._browser_helpers import compute_n_reads_per_tx
 from sclr.pl._utils import require_catalog, resolve_transcripts_for_gene
-from sclr.pl._grammar import (
+from ggtracks import (
     geom_range,
     geom_intron,
     to_intron,
     scale_x_genomic,
 )
-from sclr.pl._grammar._render import finalize_gg
-from sclr.pl._grammar import theme_tracks, PUB_BASE_SIZE
+from ggtracks import finalize_gg
+from ggtracks import theme_tracks, PUB_BASE_SIZE
 
 
 def _exon_length(cat, tx_id: str) -> int:
@@ -95,7 +96,7 @@ def tracks(
     mapper
         :class:`GenomicMapper` for intron-compressed display. When
         ``None`` (default) one is built from the gene's exon union via
-        ``GenomicMapper.from_gene`` using *intron_mode* / *intron_scale*
+        ``mapper_from_gene`` using *intron_mode* / *intron_scale*
         / *target_gap_width* / *collapse_introns*. Pass an explicit
         mapper to share the x-axis with other tracks.
     intron_mode
@@ -135,7 +136,7 @@ def tracks(
     tx_ids = list(resolve_transcripts_for_gene(ldata, gene, transcripts))
 
     if mapper is None:
-        mapper = GenomicMapper.from_gene(
+        mapper = mapper_from_gene(
             cat, gene,
             intron_mode=intron_mode,
             intron_scale=intron_scale,

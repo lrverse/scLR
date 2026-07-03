@@ -2,7 +2,7 @@
 extensions) and :func:`sclr.pl.browser` (multi-panel IGV-style composite).
 
 Each helper takes an :class:`Axes` + a
-:class:`~lrdata._core.coords.GenomicMapper` + a data source and draws ONE
+:class:`~ggtracks.GenomicMapper` + a data source and draws ONE
 panel. None of them touch :func:`matplotlib.pyplot.show` or create
 their own figure — the caller is responsible for layout.
 
@@ -36,7 +36,7 @@ import scipy.sparse as sp
 from matplotlib.axes import Axes
 from matplotlib.patches import Rectangle
 
-from lrdata._core.coords import GenomicMapper
+from ggtracks import GenomicMapper
 from lrdata import LongData
 from sclr.pl._utils import ordered_categories
 

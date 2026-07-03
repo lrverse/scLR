@@ -32,14 +32,15 @@ from sclr.bam._io import open_bam
 from sclr.bam._blocks import aligned_blocks
 from sclr.bam._pysam import require_pysam
 from sclr.bam._resolve import resolve_bam_slices
-from lrdata._core.coords import GenomicMapper
+from ggtracks import GenomicMapper
+from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr.pl._utils import require_catalog
-from sclr.pl._grammar import (
+from ggtracks import (
     geom_range, geom_intron, scale_x_genomic, track_palettes,
     theme_tracks, PUB_BASE_SIZE,
 )
-from sclr.pl._grammar._render import finalize_gg
+from ggtracks import finalize_gg
 
 
 ClusterBy = Literal["intron_chain", "tss", "polya", "none"]
@@ -86,7 +87,7 @@ def read_stack(
         Minimum CIGAR ``N`` length to treat as an intron (block split);
         shorter skips stay within a block. Default ``1`` (split every N).
     palette
-        Named :func:`sclr.pl._grammar.track_palettes` palette for cluster
+        Named :func:`ggtracks.track_palettes` palette for cluster
         colours.
 
     Returns
@@ -107,7 +108,7 @@ def read_stack(
     if gene not in cat.genes.index:
         raise ValueError(f"pl.read_stack: gene={gene!r} not in catalog.")
     if mapper is None:
-        mapper = GenomicMapper.from_gene(
+        mapper = mapper_from_gene(
             cat, gene, intron_mode=intron_mode, intron_scale=intron_scale,
             target_gap_width=target_gap_width, collapse_introns=collapse_introns, pad=pad,
         )

@@ -3,8 +3,8 @@
   - ``predict_productivity``: PRO / PTC / NGO classification on both
     strands; NMD 55-nt rule; single-exon → PRO; NGO when no CDS.
   - ``classify_sqanti``: FSM / ISM / NIC / NNC / Antisense / Intergenic.
-  - ``coords.GenomicMapper``: piecewise linear; round-trip;
-    ``from_intervals`` and ``from_gene``; intron compression math.
+  - ``pl.mapper_from_gene``: catalog → ``ggtracks.GenomicMapper`` bridge
+    (the coordinate math itself is tested in the ggtracks package).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import scipy.sparse as sp
 
 from sclr import TranscriptCatalog
 import sclr
-from lrdata._core.coords import GenomicMapper
+from sclr.pl._coords import mapper_from_gene
 
 
 # ---------------------------------------------------------------------------
@@ -366,55 +366,14 @@ class TestClassifySqanti:
 
 
 # ---------------------------------------------------------------------------
-# T1.3 — GenomicMapper
+# T1.3 — mapper_from_gene (catalog → ggtracks.GenomicMapper bridge)
 # ---------------------------------------------------------------------------
 
 
-class TestGenomicMapper:
-    def test_from_intervals_basic(self):
-        m = GenomicMapper.from_intervals(
-            [(1000, 1200), (3000, 3500), (5000, 5300)],
-            intron_scale=0.1,
-        )
-        # First exon length 200 → display length 200.
-        assert m.to_display(1000) == 0.0
-        assert m.to_display(1200) == 200.0
-        # Intron 1200-3000 (len 1800) → display 180.
-        assert m.to_display(3000) == pytest.approx(380.0)
-        # Last exon ends at 5300 → display 200+180+500+170+300 = 1350.
-        # Wait: exon 3000-3500 = 500. Intron 3500-5000 = 1500 -> *0.1 = 150.
-        # So total = 200 + 180 + 500 + 150 + 300 = 1330.
-        assert m.to_display(5300) == pytest.approx(1330.0)
-
-    def test_round_trip(self):
-        m = GenomicMapper.from_intervals(
-            [(1000, 1200), (3000, 3500), (5000, 5300)],
-            intron_scale=0.1,
-        )
-        # Position inside an exon is exactly recoverable.
-        for p in (1000, 1100, 1200, 3100, 3499, 5000, 5300):
-            d = m.to_display(p)
-            back = m.to_genomic(d)
-            assert back == pytest.approx(p)
-
-    def test_intron_min_preserves_short_introns(self):
-        # 10 bp intron → preserved (below intron_min default 20).
-        m = GenomicMapper.from_intervals(
-            [(1000, 1100), (1110, 1200)],
-            intron_scale=0.1, intron_min=20,
-        )
-        # First exon length 100 → display 100.
-        # Intron 1100..1110 = 10 bp, below intron_min → preserved → display 10.
-        # Second exon 1110..1200 = 90 → display 90.
-        # Total = 200.
-        assert m.to_display(1200) == pytest.approx(200.0)
-
-    def test_no_compression(self):
-        m = GenomicMapper.from_intervals(
-            [(1000, 1200), (3000, 3500)], collapse_introns=False,
-        )
-        # Identity map for the whole 4500 bp span.
-        assert m.to_display(3500) == pytest.approx(2500.0)
+class TestMapperFromGene:
+    """The catalog → ``ggtracks.GenomicMapper`` bridge. The mapper's own
+    coordinate math is unit-tested in the ggtracks package; here we assert
+    only the catalog-coupled construction."""
 
     def test_from_gene(self):
         cat = _make_cat(
@@ -432,29 +391,7 @@ class TestGenomicMapper:
                  "start": 5000, "end": 5299, "strand": "+"},
             ],
         )
-        m = GenomicMapper.from_gene(cat, "G1", intron_scale=0.1)
+        m = mapper_from_gene(cat, "G1", intron_scale=0.1)
         # genomic_extent: leftmost exon start to rightmost exon end+1 (half-open).
         assert m.genomic_extent[0] == 1000
         assert m.display_extent[0] == 0.0
-
-    def test_validation_overlapping_spans_raises(self):
-        with pytest.raises(ValueError, match="overlap"):
-            GenomicMapper([
-                (100, 200, "exon"),
-                (150, 300, "exon"),  # starts before previous end
-            ])
-
-    def test_validation_unknown_kind(self):
-        with pytest.raises(ValueError, match="kind"):
-            GenomicMapper([(100, 200, "unknown")])  # type: ignore[arg-type]
-
-    def test_validation_zero_length(self):
-        with pytest.raises(ValueError, match="non-positive"):
-            GenomicMapper([(100, 100, "exon")])
-
-    def test_tick_positions(self):
-        m = GenomicMapper.from_intervals([(1000, 2000)])
-        disp, gen = m.tick_positions(n=3)
-        assert len(disp) == 3
-        assert int(gen[0]) == 1000
-        assert int(gen[-1]) == 2000

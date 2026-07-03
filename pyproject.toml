@@ -34,10 +34,10 @@ classifiers = [
 ]
 dependencies = [
     "lrdata",
+    "ggtracks-python",
     "scanpy>=1.10",
     "ggplot2-python",
     "ggh4x-python",
-    "ggnewscale-python",
 ]
 
 [project.optional-dependencies]

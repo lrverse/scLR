@@ -8,7 +8,7 @@ data (typically populated via :func:`sclr.bam.recover_editing_from_bam`):
   the mean (or per-group mean) editing ratio across cells; stem **dot
   colour** encodes either the mean ratio (continuous) or the site's
   region (categorical). Composable with :func:`sclr.pl.tracks` via the
-  shared :class:`~lrdata._core.coords.GenomicMapper`.
+  shared :class:`~ggtracks.GenomicMapper`.
 
 - :func:`editing_pie` — per-site molecular composition (edited vs
   unedited reads) faceted by a categorical ``groupby``. Mirrors the
@@ -37,7 +37,8 @@ from matplotlib.figure import Figure
 
 import ggplot2_py as gg
 
-from lrdata._core.coords import GenomicMapper
+from ggtracks import GenomicMapper
+from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_cmap, resolve_palette
 from sclr.pl._utils import (
@@ -47,8 +48,8 @@ from sclr.pl._utils import (
     ordered_categories,
     require_catalog,
 )
-from sclr.pl._grammar import scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
-from sclr.pl._grammar._render import finalize_gg
+from ggtracks import scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
+from ggtracks import finalize_gg
 
 __all__ = ["editing_pie", "editing_track"]
 
@@ -115,7 +116,7 @@ def editing_track(
     if sub_var.empty:
         raise ValueError(f"pl.editing_track: no editing sites for gene {gene!r}.")
     if mapper is None:
-        mapper = GenomicMapper.from_gene(
+        mapper = mapper_from_gene(
             cat, gene, intron_mode=intron_mode, intron_scale=intron_scale,
             target_gap_width=target_gap_width, collapse_introns=collapse_introns,
         )

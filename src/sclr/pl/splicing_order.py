@@ -24,8 +24,8 @@ import ggplot2_py as gg
 from grid_py import arrow as _arrow, Unit as _Unit
 
 from lrdata import LongData
-from sclr.pl._grammar._render import finalize_gg
-from sclr.pl._grammar import theme_tracks, PUB_BASE_SIZE
+from ggtracks import finalize_gg
+from ggtracks import theme_tracks, PUB_BASE_SIZE
 
 
 __all__ = ["splicing_order_arrows"]

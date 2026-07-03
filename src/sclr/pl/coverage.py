@@ -2,7 +2,7 @@
 
 Stacks one density panel per cluster above the transcript ideogram
 (:func:`sclr.pl.tracks`), sharing the same x-axis via
-:class:`~lrdata._core.coords.GenomicMapper` for intron compression.
+:class:`~ggtracks.GenomicMapper` for intron compression.
 
 Junction-spanning reads count toward every bin they OVERLAP (trackplot
 convention; sashimi handles the junctions separately). Per-UMI dedup is
@@ -26,11 +26,12 @@ from sclr.bam._io import open_bam
 from sclr.bam._blocks import aligned_blocks
 from sclr.bam._pysam import require_pysam
 from sclr.bam._resolve import resolve_bam_slices
-from lrdata._core.coords import GenomicMapper
+from ggtracks import GenomicMapper
+from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr.pl._utils import require_catalog
-from sclr.pl._grammar import scale_x_genomic, theme_tracks, PUB_BASE_SIZE
-from sclr.pl._grammar._render import finalize_gg
+from ggtracks import scale_x_genomic, theme_tracks, PUB_BASE_SIZE
+from ggtracks import finalize_gg
 
 
 Normalize = Optional[Literal["cpm", "max"]]
@@ -123,7 +124,7 @@ def coverage(
     if gene not in cat.genes.index:
         raise ValueError(f"pl.coverage: gene={gene!r} not in catalog.")
     if mapper is None:
-        mapper = GenomicMapper.from_gene(cat,
+        mapper = mapper_from_gene(cat,
             gene, intron_mode=intron_mode, intron_scale=intron_scale,
             target_gap_width=target_gap_width,
             collapse_introns=collapse_introns, pad=pad,
