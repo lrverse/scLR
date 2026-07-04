@@ -117,8 +117,10 @@ def fisher_z_combine(
 ) -> tuple[float, float, int]:
     """Combine per-group Spearman r's via the Fisher Z-transform.
 
-    The Fisher-Z-transformed correlation has SE ≈ 1/√(n-3); we take a
-    weighted mean by √(n-3) and back-transform with tanh.
+    Uses inverse-variance weighting (w_k = n_k - 3) for both the combined
+    point estimate and its standard error. The Fisher-Z-transformed
+    correlation has variance ≈ 1/(n-3); the weighted mean is then
+    back-transformed with tanh.
 
     Returns
     -------
@@ -132,13 +134,13 @@ def fisher_z_combine(
             continue
         r_k = float(np.clip(r_k, -0.9999, 0.9999))
         zs.append(float(np.arctanh(r_k)))
-        ws.append(float(np.sqrt(n_k - 3)))
+        ws.append(float(n_k - 3))
     if not zs:
         return float("nan"), float("nan"), 0
     zs_arr = np.asarray(zs)
     ws_arr = np.asarray(ws)
     z_comb = float(np.sum(ws_arr * zs_arr) / np.sum(ws_arr))
-    se = 1.0 / float(np.sqrt(np.sum(ws_arr ** 2)))
+    se = 1.0 / float(np.sqrt(np.sum(ws_arr)))
     z_stat = z_comb / se
     p_comb = 2.0 * float(norm.sf(abs(z_stat)))
     return float(np.tanh(z_comb)), p_comb, len(zs)
