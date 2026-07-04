@@ -590,7 +590,7 @@ def _write_empty(
     'I ran but found nothing'."""
     empty_scores = pd.DataFrame(columns=[
         "feature1", "feature2", "r_obs", "n_shared_cells",
-        "z_score", "p_value_perm", "p_value_perm_upper",
+        "z_score", "p_value_perm", "p_value_perm_upper", "p_adj",
         "n_null_more_extreme", "n_null_valid", "significant",
     ])
     write_uns_payload(
