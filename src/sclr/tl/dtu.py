@@ -19,7 +19,8 @@ Methods
     gene, model its count vs the gene total as BetaBinomial, with
     a per-group π_i. Likelihood-ratio test of "same π across groups"
     against "free π per group". Per-gene statistic = sum of transcript
-    LR stats, χ² with ``(K-1)·(n_groups-1)`` df.
+    LR stats, χ² with ``2K`` df (each transcript contributes 2 df:
+    pooled (μ, ρ) vs split (μ_a, μ_b, ρ_a, ρ_b)).
 
 ``"dirichlet_multinomial"``
     Principled compositional test. Fits a Dirichlet-Multinomial:
@@ -27,8 +28,8 @@ Methods
     LR statistic, χ² df = ``K·(n_groups-1)``.
 
 ``"pseudobulk_glm"``
-    edgeR-style: aggregate counts to one pseudobulk per cell-group, fit
-    a per-transcript NB GLM with the gene total as an offset, test the
+    Aggregate counts to one pseudobulk per cell-group, fit
+    a per-transcript Poisson GLM with the gene total as an offset, test the
     group coefficient. Robust to read-depth variation; needs replication
     to be principled (we run it even on a single cell pool, with the
     obvious caveat).
@@ -279,8 +280,9 @@ def _dtu_beta_binomial(
 
     Delegates the BB fit + LRT contribution to
     :func:`sclr._stats._beta_binomial.bb_lrt_pooled_vs_split`; the
-    statistic is the sum of contributions across transcripts and the
-    degrees of freedom equal the number of contributing transcripts.
+    statistic is the sum of LRT contributions across transcripts and the
+    degrees of freedom equal 2 × the number of contributing transcripts
+    (pooled: 2 params μ,ρ; split: 4 params μ_a,μ_b,ρ_a,ρ_b → 2 df each).
     """
     n_tx = gene_counts.shape[1]
     total_per_cell = gene_counts.sum(axis=1)
@@ -297,7 +299,7 @@ def _dtu_beta_binomial(
         if contrib is None:
             continue
         stat_sum += contrib
-        df_sum += 1
+        df_sum += 2
     if df_sum == 0 or not np.isfinite(stat_sum):
         return None
     from scipy.stats import chi2 as _chi2
