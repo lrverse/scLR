@@ -421,11 +421,23 @@ def _pair_dge_lookup(
     group_a: str,
     group_b: str,
 ) -> tuple[Optional[float], Optional[float]]:
-    """Return (logfc, p_adj) for the (gene, A, B) pair, or (None, None)."""
-    hit = table.get((str(gene_id), str(group_a), str(group_b)))
-    if hit is None:
-        return None, None
-    return hit
+    """Return (logfc, p_adj) for the (gene, A, B) pair, or (None, None).
+
+    When the DTU gene_id carries a ``|stratum`` suffix (from
+    ``tl.die(stratify_by=...)``), fall back to the bare gene_id
+    so that DGE lookups still match.
+    """
+    gid = str(gene_id)
+    ga, gb = str(group_a), str(group_b)
+    hit = table.get((gid, ga, gb))
+    if hit is not None:
+        return hit
+    if "|" in gid:
+        bare = gid.rsplit("|", 1)[0]
+        hit = table.get((bare, ga, gb))
+        if hit is not None:
+            return hit
+    return None, None
 
 
 def _classify(
