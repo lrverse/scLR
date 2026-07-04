@@ -679,8 +679,23 @@ def _test_one_gene(
     early_counts = counts_v[:n_early]
     late_counts = counts_v[n_valid - n_late:]
 
-    early_sum = early_counts.sum(axis=0)
-    late_sum = late_counts.sum(axis=0)
+    # Split-half to avoid post-selection bias: use one random half to
+    # pick the (incumbent, challenger) pair and the other to test it.
+    rng_split = np.random.default_rng(
+        hash(gene_id + str(lineage)) & 0xFFFF_FFFF
+    )
+    early_idx = rng_split.permutation(n_early)
+    late_idx = rng_split.permutation(n_late)
+    half_early = n_early // 2
+    half_late = n_late // 2
+    if half_early < 5 or half_late < 5:
+        return None  # too few cells for split-half
+
+    # Selection half.
+    sel_early = early_counts[early_idx[:half_early]]
+    sel_late = late_counts[late_idx[:half_late]]
+    early_sum = sel_early.sum(axis=0)
+    late_sum = sel_late.sum(axis=0)
     incumbent_local = int(np.argmax(early_sum))
     challenger_local = int(np.argmax(late_sum))
 
@@ -720,14 +735,18 @@ def _test_one_gene(
             ),
         }
 
-    # Dominance flipped → run the BB-LRT on (challenger, incumbent+challenger).
-    k_early = early_counts[:, challenger_local].astype(np.float64)
+    # Test half — independent of the selection half.
+    test_early = early_counts[early_idx[half_early:]]
+    test_late = late_counts[late_idx[half_late:]]
+
+    # Dominance flipped → run the BB-LRT on the test half.
+    k_early = test_early[:, challenger_local].astype(np.float64)
     n_early_arr = (
-        early_counts[:, incumbent_local] + early_counts[:, challenger_local]
+        test_early[:, incumbent_local] + test_early[:, challenger_local]
     ).astype(np.float64)
-    k_late = late_counts[:, challenger_local].astype(np.float64)
+    k_late = test_late[:, challenger_local].astype(np.float64)
     n_late_arr = (
-        late_counts[:, incumbent_local] + late_counts[:, challenger_local]
+        test_late[:, incumbent_local] + test_late[:, challenger_local]
     ).astype(np.float64)
 
     stat = bb_lrt_pooled_vs_split(k_early, n_early_arr, k_late, n_late_arr)
