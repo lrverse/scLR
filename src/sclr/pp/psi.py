@@ -3,8 +3,8 @@
 For each cell ``c`` and event ``e`` with inclusion-junction set ``I_e``
 and exclusion-junction set ``X_e``::
 
-    inclusion[c, e]  = Σ_{J ∈ I_e}  junction_counts[c, J]
-    exclusion[c, e]  = Σ_{J ∈ X_e}  junction_counts[c, J]
+    inclusion[c, e]  = (1/|I_e|) * Σ_{J ∈ I_e}  junction_counts[c, J]
+    exclusion[c, e]  = (1/|X_e|) * Σ_{J ∈ X_e}  junction_counts[c, J]
     total[c, e]      = inclusion[c, e] + exclusion[c, e]
 
                        inclusion[c, e] / total[c, e]   if total ≥ min_total
@@ -202,14 +202,19 @@ def _gather_inc_excl(
     n_events = len(events_sub)
 
     def _build_projector(col_name: str) -> sp.csr_matrix:
-        rows, cols = [], []
+        rows, cols, vals = [], [], []
         for e_idx, (_, row) in enumerate(events_sub.iterrows()):
-            for jid in row[col_name]:
+            jids = row[col_name]
+            if len(jids) == 0:
+                continue
+            weight = 1.0 / len(jids)
+            for jid in jids:
                 ji = jc_to_idx.get(jid)
                 if ji is not None:
                     rows.append(ji)
                     cols.append(e_idx)
-        data = np.ones(len(rows), dtype=np.float32)
+                    vals.append(weight)
+        data = np.asarray(vals, dtype=np.float32)
         return sp.csr_matrix(
             (data, (rows, cols)), shape=(n_junctions, n_events)
         )
