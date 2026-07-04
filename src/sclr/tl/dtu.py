@@ -454,6 +454,11 @@ def _dtu_dirichlet_multinomial(
 
     finite_pt = [p for p in p_transcript if not np.isnan(p)]
     p_transcript_min = float(min(finite_pt)) if finite_pt else float("nan")
+    # Within-gene Bonferroni correction for per-transcript min-P:
+    # with K_post-1 tests, P(min < α) ≈ (K_post-1)·α under H₀.
+    n_tests = K_post - 1
+    if n_tests > 1 and not np.isnan(p_transcript_min):
+        p_transcript_min = min(p_transcript_min * n_tests, 1.0)
 
     return {
         "statistic": float(stat_gene),
