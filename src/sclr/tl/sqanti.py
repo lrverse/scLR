@@ -984,7 +984,9 @@ def _detect_rts(fa, *, info: dict, repeat_min: int = 8) -> str:
 def _detect_intra_priming(
     fa, *, info: dict, window: int = 20, a_run: int = 12,
 ) -> bool:
-    """≥ ``a_run`` consecutive A's in the ``window`` bp downstream of the 3' end."""
+    """≥ ``a_run`` A's (by count, not necessarily consecutive) in the
+    ``window`` bp downstream of the 3' end. Matches SQANTI3's percentage
+    threshold (~60% ≈ 12/20)."""
     strand = info["strand"]
     chrom = info["chrom"]
     try:
@@ -998,4 +1000,4 @@ def _detect_intra_priming(
     except (KeyError, ValueError):
         return False
     seq = seq.upper()
-    return ("A" * a_run) in seq
+    return seq.count("A") >= a_run
