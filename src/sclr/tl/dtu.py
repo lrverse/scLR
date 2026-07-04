@@ -142,17 +142,16 @@ def dtu(
             f"tl.dtu: groupby={groupby!r} not in gene.obs.columns."
         )
 
-    # `layer=` here historically meant any layer, not just count-like;
-    # we keep that loose validation: a user may run chi² on a smoothed
-    # layer for exploration. The DM / BB methods inherit count-likeness
-    # from their kernels (which assume integer counts but do not enforce).
-    if layer is None:
-        X = tx_ad.X
-    else:
-        if layer not in tx_ad.layers:
-            raise ValueError(f"tl.dtu: layer {layer!r} not found.")
-        X = tx_ad.layers[layer]
-    X_dense = (X.toarray() if sp.issparse(X) else np.asarray(X)).astype(np.float64)
+    # DM / BB / pseudobulk_glm are count-likelihood methods: feed them
+    # non-negative-integer data or fail loud.  chi² is intentionally
+    # relaxed for exploratory use on smoothed layers.
+    _count_methods = {"dirichlet_multinomial", "beta_binomial", "pseudobulk_glm"}
+    _require = method in _count_methods
+    X_dense = resolve_counts_matrix(
+        tx_ad, layer,
+        caller="tl.dtu",
+        require_nonnegative_int=_require,
+    )
 
     groups = ldata.mod["gene"].obs[groupby].astype(str).to_numpy()
     group_labels = sorted(pd.unique(groups).tolist())

@@ -41,6 +41,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from lrdata import LongData
+from sclr._resolvers import resolve_counts_matrix
 from sclr.tl._utils import apply_bh_per_pair, gene_tx_groups, resolve_group_pairs
 from sclr.tl.die import _die_one_gene
 from sclr.tl.dtu import _dtu_chi2, _dtu_dirichlet_multinomial
@@ -144,15 +145,12 @@ def apa_test(
             f"{{chi2, dirichlet_multinomial, em, fisher}}."
         )
 
-    # Counts matrix.
-    if layer is None:
-        X = apa_ad.X
-    else:
-        if layer not in apa_ad.layers:
-            raise ValueError(f"tl.apa_test: layer {layer!r} not found.")
-        X = apa_ad.layers[layer]
-    X_dense = X.toarray() if sp.issparse(X) else np.asarray(X)
-    X_dense = X_dense.astype(np.float64)
+    # Counts matrix — chi² / Fisher / DM are all count-based tests.
+    X_dense = resolve_counts_matrix(
+        apa_ad, layer,
+        caller="tl.apa_test",
+        require_nonnegative_int=True,
+    )
 
     groups = ldata.mod["gene"].obs[groupby].astype(str).to_numpy()
     if len(groups) != apa_ad.n_obs:

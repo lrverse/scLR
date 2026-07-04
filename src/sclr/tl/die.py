@@ -100,6 +100,7 @@ from scipy.stats import chi2_contingency, fisher_exact
 
 from sclr._exceptions import StatisticalError
 from sclr._resolvers import (
+    resolve_counts_matrix,
     resolve_gene_groups,
     resolve_group_pairs,
     write_uns_payload,
@@ -352,13 +353,12 @@ def die(
             "tl.die requires var['gene_id'] on the transcript modality."
         )
 
-    if layer is None:
-        X = tx_ad.X
-    else:
-        if layer not in tx_ad.layers:
-            raise ValueError(f"tl.die: layer {layer!r} not in tx.layers.")
-        X = tx_ad.layers[layer]
-    X_dense = (X.toarray() if sp.issparse(X) else np.asarray(X)).astype(np.float64)
+    # die uses χ² / Fisher on contingency tables — count-based tests.
+    X_dense = resolve_counts_matrix(
+        tx_ad, layer,
+        caller="tl.die",
+        require_nonnegative_int=True,
+    )
 
     gene_to_idx = resolve_gene_groups(tx_ad)
     tx_ids = [str(t) for t in tx_ad.var_names]
