@@ -94,11 +94,11 @@ def _compute_bw(
         idx = np.argsort(rowvals)
         valssort = rowvals[idx]
         numinset = len(cols)
-        if numinset < n_neighbors_bw:
+        if numinset <= n_neighbors_bw:
             raise StatisticalError(
                 f"compute_bw: cell {i} has only {numinset} cells with positive "
-                f"Jaccard similarity (need {n_neighbors_bw}). Increase "
-                "`n_neighbors_inner`, or reduce `n_neighbors_bw`."
+                f"Jaccard similarity (need at least {n_neighbors_bw + 1}). "
+                "Increase `n_neighbors_inner`, or reduce `n_neighbors_bw`."
             )
         curval = valssort[n_neighbors_bw]
         num = n_neighbors_bw
