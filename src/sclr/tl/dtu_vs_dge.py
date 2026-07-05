@@ -68,6 +68,8 @@ import pandas as pd
 
 from lrdata import LongData
 
+from sclr._resolvers import write_uns_payload
+
 
 _LABELS = ("coordinated", "opposing", "switch_only", "dge_only")
 
@@ -244,8 +246,10 @@ def classify_dtu_vs_dge(
             ]
         )
 
-    dtu_ad.uns[key_added] = {
-        "params": {
+    write_uns_payload(
+        dtu_ad,
+        key_added,
+        params={
             "dtu_key": dtu_key,
             "dge_key": dge_key,
             "dge_source": dge_source,
@@ -256,8 +260,17 @@ def classify_dtu_vs_dge(
             "min_abs_delta_pi": min_abs_delta_pi,
             "include_nonsignificant": include_nonsignificant,
         },
-        "results": res,
-    }
+        tables={"classification": res},
+        source_modality=dtu_modality,
+        feature_axis="gene",
+        summary={
+            "n_genes": int(len(res)),
+            "n_coordinated": int((res["label"] == "coordinated").sum()),
+            "n_opposing": int((res["label"] == "opposing").sum()),
+            "n_switch_only": int((res["label"] == "switch_only").sum()),
+            "n_dge_only": int((res["label"] == "dge_only").sum()),
+        },
+    )
     return ldata if copy else None
 
 

@@ -98,7 +98,7 @@ class TestFourLabels:
     def test_all_four_labels(self):
         ld, dge_df = self._setup_full()
         tl.classify_dtu_vs_dge(ld, dge_df=dge_df)
-        res = ld.mod["gene"].uns["dtu_vs_dge"]["results"]
+        res = ld.mod["gene"].uns["dtu_vs_dge"]["classification"]
         assert str(res.xs("G_coord", level="gene_id")["label"].iloc[0]) == "coordinated"
         assert str(res.xs("G_oppose", level="gene_id")["label"].iloc[0]) == "opposing"
         assert str(res.xs("G_switch", level="gene_id")["label"].iloc[0]) == "switch_only"
@@ -109,7 +109,7 @@ class TestFourLabels:
     def test_include_nonsignificant(self):
         ld, dge_df = self._setup_full()
         tl.classify_dtu_vs_dge(ld, dge_df=dge_df, include_nonsignificant=True)
-        res = ld.mod["gene"].uns["dtu_vs_dge"]["results"]
+        res = ld.mod["gene"].uns["dtu_vs_dge"]["classification"]
         # All 5 genes in result, with G_neither having empty label.
         assert "G_neither" in res.index.get_level_values("gene_id")
         assert str(res.xs("G_neither", level="gene_id")["label"].iloc[0]) == ""
@@ -117,7 +117,7 @@ class TestFourLabels:
     def test_direction_match_recorded(self):
         ld, dge_df = self._setup_full()
         tl.classify_dtu_vs_dge(ld, dge_df=dge_df)
-        res = ld.mod["gene"].uns["dtu_vs_dge"]["results"]
+        res = ld.mod["gene"].uns["dtu_vs_dge"]["classification"]
         coord_row = res.xs("G_coord", level="gene_id").iloc[0]
         assert coord_row["direction_match"] is True or coord_row["direction_match"] == True  # noqa: E712
         opp_row = res.xs("G_oppose", level="gene_id").iloc[0]
@@ -143,7 +143,7 @@ class TestEffectSizeGuardrails:
         # p-value sig BUT |delta_pi|=0.05 < 0.10 → DTU not "sig"
         # → DGE sig only → dge_only
         tl.classify_dtu_vs_dge(ld, dge_df=dge_df, min_abs_delta_pi=0.10)
-        res = ld.mod["gene"].uns["dtu_vs_dge"]["results"]
+        res = ld.mod["gene"].uns["dtu_vs_dge"]["classification"]
         assert str(res.iloc[0]["label"]) == "dge_only"
 
     def test_min_abs_logfc(self):
@@ -158,7 +158,7 @@ class TestEffectSizeGuardrails:
         ])
         # DGE p sig but |logfc|=0.05 < 0.5 → DGE not "sig" → switch_only
         tl.classify_dtu_vs_dge(ld, dge_df=dge_df, min_abs_logfc=0.5)
-        res = ld.mod["gene"].uns["dtu_vs_dge"]["results"]
+        res = ld.mod["gene"].uns["dtu_vs_dge"]["classification"]
         assert str(res.iloc[0]["label"]) == "switch_only"
 
 
@@ -213,7 +213,7 @@ class TestScanpyDgePath:
         tl.classify_dtu_vs_dge(
             ld, dge_key="markers", dge_modality="gene",
         )
-        res = ld.mod["gene"].uns["dtu_vs_dge"]["results"]
+        res = ld.mod["gene"].uns["dtu_vs_dge"]["classification"]
         # GENE_HIGH: gene up in B + DTU says iso up in B → coordinated
         # GENE_LOW: gene up in A + DTU says iso up in B → opposing
         assert str(res.xs("GENE_HIGH", level="gene_id")["label"].iloc[0]) == "coordinated"
@@ -264,7 +264,7 @@ class TestErrors:
             "logfc": [1.0], "p_adj": [1e-6],
         })
         tl.classify_dtu_vs_dge(ld, dge_df=dge_df)
-        res = ld.mod["gene"].uns["dtu_vs_dge"]["results"]
+        res = ld.mod["gene"].uns["dtu_vs_dge"]["classification"]
         assert str(res.iloc[0]["label"]) == "switch_only"
 
 
@@ -287,7 +287,7 @@ class TestAcceptsDieInput:
             "logfc": 2.0, "p_adj": 1e-6,
         }])
         tl.classify_dtu_vs_dge(ld, dtu_key="die", dge_df=dge_df)
-        res = ld.mod["gene"].uns["dtu_vs_dge"]["results"]
+        res = ld.mod["gene"].uns["dtu_vs_dge"]["classification"]
         assert str(res.iloc[0]["label"]) == "coordinated"
 
     def test_dtu_with_effect_size_renamed(self):
@@ -304,5 +304,5 @@ class TestAcceptsDieInput:
             "logfc": 2.0, "p_adj": 1e-6,
         }])
         tl.classify_dtu_vs_dge(ld, dge_df=dge_df)
-        res = ld.mod["gene"].uns["dtu_vs_dge"]["results"]
+        res = ld.mod["gene"].uns["dtu_vs_dge"]["classification"]
         assert str(res.iloc[0]["label"]) == "coordinated"
