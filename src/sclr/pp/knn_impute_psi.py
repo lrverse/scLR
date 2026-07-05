@@ -116,6 +116,7 @@ def _knn_impute_one_iter_scasl(
     *,
     original_nan_mask: np.ndarray,
     k: int,
+    max_cells: int = 15_000,
 ) -> np.ndarray:
     """One SCASL ``knn_impute`` iteration.
 
@@ -148,6 +149,14 @@ def _knn_impute_one_iter_scasl(
     if k <= 0 or k >= n_cells:
         raise ValueError(
             f"_knn_impute_one_iter_scasl: invalid k={k} for n_cells={n_cells}."
+        )
+    if n_cells > max_cells:
+        raise MemoryError(
+            f"knn_impute_psi: {n_cells} cells would materialise a "
+            f"{n_cells}×{n_cells} distance matrix "
+            f"({n_cells * n_cells * 8 / 1e9:.1f} GB). "
+            f"Subset to ≤{max_cells} cells, or pass max_cells={n_cells} "
+            f"to override this guard if you have sufficient RAM."
         )
     # Vectorised Euclidean distance: ‖x_i - x_j‖² = ‖x_i‖² + ‖x_j‖² - 2 ⟨x_i, x_j⟩
     norms = (psi_filled ** 2).sum(axis=1)
@@ -194,6 +203,7 @@ def knn_impute_psi(
     n_iter: int = 3,
     noise_std: float = 0.01,
     random_state: Union[int, np.random.Generator] = 0,
+    max_cells: int = 15_000,
     copy: bool = False,
 ) -> Optional[LongData]:
     """Iteratively impute NaN PSI / junction proportions (SCASL).
@@ -250,6 +260,11 @@ def knn_impute_psi(
         SCASL itself is non-reproducible (un-seeded ``np.random``);
         seeding here gives us deterministic behaviour for tests
         while leaving the algorithm intact.
+    max_cells
+        Hard upper bound on cell count (default 15 000). Every
+        KNN iteration materialises an n×n distance matrix
+        (n² × 8 bytes); 15k cells → ~1.8 GB. Raise the limit
+        only if you have sufficient RAM.
     copy
         Standard scLR semantics.
     """
@@ -301,6 +316,7 @@ def knn_impute_psi(
     for _ in range(n_iter):
         filled = _knn_impute_one_iter_scasl(
             filled, original_nan_mask=original_nan_mask, k=n_neighbors,
+            max_cells=max_cells,
         )
 
     # SCASL `mat` interleaves (value, indicator); scLR stores the two
