@@ -122,27 +122,19 @@ def resolve_counts_matrix(
             )
         X = adata.layers[counts_layer]
     arr = X.toarray() if sp.issparse(X) else np.asarray(X)
-    arr = arr.astype(np.float64, copy=False)
+    arr = arr.astype(np.float64, copy=True)
     if require_nonnegative_int:
         if np.any(arr < 0):
             raise ValueError(
                 f"{caller}: counts must be non-negative; got min={float(arr.min())}."
             )
-        # integer-like check on a 1% subsample for speed on big matrices
-        size = arr.size
-        if size > 0:
-            sample_n = min(size, max(1024, size // 100))
-            flat = arr.ravel()
-            sample = flat if size <= sample_n else flat[
-                np.random.default_rng(0).integers(0, size, sample_n)
-            ]
-            if not np.allclose(sample, np.round(sample), atol=1e-9):
-                raise ValueError(
-                    f"{caller}: counts_layer={counts_layer!r} contains "
-                    "non-integer values. Pass a count layer (.X or e.g. "
-                    "layers['counts'] / layers['em_counts']) — proportion / "
-                    "log1p / clr layers are not valid count inputs."
-                )
+        if arr.size > 0 and not np.allclose(arr, np.round(arr), atol=1e-9):
+            raise ValueError(
+                f"{caller}: counts_layer={counts_layer!r} contains "
+                "non-integer values. Pass a count layer (.X or e.g. "
+                "layers['counts'] / layers['em_counts']) — proportion / "
+                "log1p / clr layers are not valid count inputs."
+            )
     return arr
 
 
