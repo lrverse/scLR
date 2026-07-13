@@ -248,7 +248,7 @@ class TestDie:
             tl.die(ldata_die, "nope_col")
 
     def test_single_group_raises(self, ldata_die):
-        ldata_die.mod["gene"].obs["cluster"] = "A"
+        ldata_die.mod["transcript"].obs["cluster"] = "A"
         with pytest.raises(ValueError, match="≥2 groups"):
             tl.die(ldata_die, "cluster")
 

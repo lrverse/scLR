@@ -39,7 +39,8 @@ def filter_cells(
     Each threshold defaults to ``None`` (inactive). A cell survives iff it
     passes every active threshold. All thresholds are evaluated against
     ``ldata.mod["gene"]``; surviving cells are propagated to all other modalities
-    by ``obs_names`` indexing.
+    by positional cell-order masking (consistent across modalities under
+    lrdata's ``AlignedModDict`` invariant).
 
     .. note::
 

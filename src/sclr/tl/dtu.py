@@ -52,6 +52,7 @@ from sclr._resolvers import (
     resolve_counts_matrix,
     resolve_gene_groups,
     resolve_group_pairs,
+    resolve_obs_groups,
     write_uns_payload,
 )
 from sclr._stats._beta_binomial import bb_lrt_pooled_vs_split
@@ -160,7 +161,7 @@ def dtu(
         require_nonnegative_int=_require,
     )
 
-    groups = ldata.mod["gene"].obs[groupby].astype(str).to_numpy()
+    groups = resolve_obs_groups(ldata, groupby, modality="transcript").to_numpy()
     group_labels = sorted(pd.unique(groups).tolist())
     if len(group_labels) < 2:
         raise ValueError(
@@ -199,7 +200,7 @@ def dtu(
             raise ValueError(
                 f"tl.dtu: sample={sample!r} not in gene.obs.columns."
             )
-        sample_labels = ldata.mod["gene"].obs[sample].astype(str).to_numpy()
+        sample_labels = resolve_obs_groups(ldata, sample, modality="transcript").to_numpy()
 
     # DM-LRT takes SCOTCH-style kwargs; the other methods don't.
     method_kwargs: dict = {}

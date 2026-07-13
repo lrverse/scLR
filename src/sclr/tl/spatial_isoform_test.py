@@ -294,10 +294,16 @@ def spatial_isoform_test(
     coords = _resolve_spatial_coords(
         ldata, modality=modality, spatial_key=spatial_key,
     )
+    target_ad = resolve_modality(ldata, modality)
+    if not feature_matrix.index.equals(target_ad.obs_names):
+        raise ValueError(
+            "spatial_isoform_test: feature matrix index is not aligned "
+            f"with {modality}.obs_names."
+        )
     if coords.shape[0] != feature_matrix.shape[0]:
         raise ValueError(
-            f"spatial_isoform_test: coords shape {coords.shape} ≠ "
-            f"feature matrix cells {feature_matrix.shape[0]}."
+            f"spatial_isoform_test: coords shape {coords.shape} "
+            f"≠ feature matrix cells {feature_matrix.shape[0]}."
         )
 
     rng = (
