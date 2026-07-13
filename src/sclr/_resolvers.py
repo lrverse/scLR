@@ -3,10 +3,11 @@
 This module is the **only** place that knows how to translate
 container-level inputs (modality alias, layer name, ``groupby`` column,
 ``gene_id`` mapping) into concrete typed objects (AnnData, ndarray,
-pandas.Series, dict[str, ndarray]). Every public ``pp.*`` or ``tl.*``
-function that needs such a translation calls into here, so the
+pandas.Series, dict[str, ndarray]). Most public ``pp.*`` and ``tl.*``
+functions that need such a translation call into here, so the
 validation messages, dispatch rules, and payload shapes stay
-consistent.
+consistent. (A handful of callers do their own pre-flight checks
+before reaching a resolver; new code should go through this module.)
 
 The module is private — users never import it. Public entry points
 import from here as ``from sclr._resolvers import ...``.
