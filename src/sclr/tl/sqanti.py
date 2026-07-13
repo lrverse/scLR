@@ -955,29 +955,204 @@ def _all_canonical(info: dict, junctions_df: pd.DataFrame) -> bool:
 # FASTA-augmented artifact detection
 # ---------------------------------------------------------------------------
 
+#: SQANTI3 ``PATSEQLEN`` — base window size before adding wiggle.
+_PATSEQLEN: int = 10
 
 _RC = str.maketrans("ACGTNacgtn", "TGCANtgcan")
 
 
-def _detect_rts(fa, *, info: dict, repeat_min: int = 8) -> str:
-    """Reverse-transcription switching: flag a junction where the
-    last ``repeat_min`` bp of the donor side equals the first
-    ``repeat_min`` bp of the acceptor side.
+def _reverse_complement(seq: str) -> str:
+    """Reverse complement a nucleotide sequence."""
+    return seq.translate(_RC)[::-1]
 
-    Returns ``"TRUE"`` / ``"FALSE"`` / ``""`` (no junctions).
+
+def _check_repeat_pat(
+    seq_exon: str,
+    seq_intron: str,
+    min_match: int,
+    allow_mismatch: bool = False,
+) -> bool:
+    """Seed-and-extend repeat search, faithfully ported from SQANTI3
+    :func:`checkForRepeatPat` in ``src/utilities/rt_switching.py``.
+
+    Searches for a direct repeat of at least ``min_match`` bp between
+    *seq_exon* (the 3\' end of the 5\' exon) and *seq_intron* (the 3\'
+    end of the intron). Both sequences are expected in 5\'→3\'
+    orientation and must be the same length.
+
+    The seed size is ``min_match // 2``. When a seed match is found,
+    the algorithm attempts to extend forward and backward. If
+    *allow_mismatch* is True, at most one mismatch is tolerated in the
+    remaining bases beyond the seed.
+
+    Returns True iff a qualifying repeat is found.
+    """
+    seedsize = min_match // 2
+    n = len(seq_exon)
+    if n < seedsize + 1:
+        return False
+
+    for i in range(n - seedsize + 1):
+        seed = seq_exon[i:i + seedsize]
+        offset = 0
+        while True:
+            j = seq_intron.find(seed, offset)
+            if j == -1:
+                break
+            offset = j + 1
+
+            # extend forward from the seed
+            k = seedsize
+            while (
+                i + k < n
+                and j + k < len(seq_intron)
+                and seq_exon[i + k] == seq_intron[j + k]
+            ):
+                k += 1
+
+            m = min_match - k
+            if m == 0:
+                return True
+
+            # try extending forward (remaining bases after the seed)
+            if (i + k + m <= n) and (j + k + m <= len(seq_intron)):
+                if _seq_match(
+                    seq_exon[i + k:i + k + m],
+                    seq_intron[j + k:j + k + m],
+                    allow_mismatch,
+                ):
+                    return True
+
+            # try extending backward (bases before the seed)
+            if (i - m >= 0) and (j - m >= 0):
+                if _seq_match(
+                    seq_exon[i - m:i],
+                    seq_intron[j - m:j],
+                    allow_mismatch,
+                ):
+                    return True
+
+    return False
+
+
+def _seq_match(
+    seq_a: str, seq_b: str, allow_mismatch: bool
+) -> bool:
+    """Return True if *seq_a* and *seq_b* are identical, or differ by
+    at most one mismatch (when *allow_mismatch* is True).
+
+    Ported from SQANTI3 :func:`seq_match`.
+    """
+    if len(seq_a) != len(seq_b):
+        return False
+    if seq_a == seq_b:
+        return True
+    if allow_mismatch:
+        return sum(1 for a, b in zip(seq_a, seq_b) if a != b) <= 1
+    return False
+
+
+def _detect_rts(
+    fa,
+    *,
+    info: dict,
+    min_match: int = 8,
+    wiggle: int = 1,
+    allow_mismatch: bool = False,
+) -> str:
+    """Reverse-transcription switching per SQANTI3's algorithm.
+
+    For each junction in the transcript, compares a window of
+    ``2 * wiggle + PATSEQLEN`` bp from:
+
+    * the 3\' end of the 5\' exon (just upstream of the donor), and
+    * the 3\' end of the intron (just upstream of the acceptor).
+
+    A seed-and-extend search looks for a direct repeat of at least
+    *min_match* bp. Matches SQANTI3's :func:`checkSJforRTS` /
+    :func:`checkForRepeatPat`.
+
+    Parameters
+    ----------
+    fa
+        pysam FastaFile handle.
+    info
+        Per-transcript metadata dict from :func:`_build_query_index`.
+    min_match
+        Minimum repeat length (default 8, matching SQANTI3 default).
+    wiggle
+        Bases allowed to shift on each side (default 1, matching
+        SQANTI3 default).
+    allow_mismatch
+        If True, tolerate ≤ 1 mismatch in the non-seed extension
+        (default False, matching SQANTI3 default).
+
+    Returns
+    -------
+    str
+        ``"TRUE"`` / ``"FALSE"`` / ``""`` (no junctions).
     """
     chain = info.get("chain") or ()
     if not chain:
         return ""
     chrom = info["chrom"]
+    strand = info["strand"]
+    cnt = 2 * wiggle + _PATSEQLEN
+
     for donor, acceptor in chain:
+        # donor   = first intron base, 1-based (SQANTI3: sj.strpos)
+        # acceptor = last  intron base, 1-based (SQANTI3: sj.endpos)
         try:
-            up = fa.fetch(chrom, max(0, donor - repeat_min - 1), donor - 1)
-            down = fa.fetch(chrom, acceptor, acceptor + repeat_min)
-        except (KeyError, ValueError):
+            if strand == "+":
+                # 3' end of 5' exon: cnt bp ending at donor - 1
+                exon_start_0b = donor - cnt + wiggle - 1
+                exon_end_0b = exon_start_0b + cnt
+                seq_exon = fa.fetch(
+                    chrom,
+                    max(0, exon_start_0b),
+                    exon_end_0b,
+                )
+                # 3' end of intron: cnt bp ending at acceptor
+                intron_start_0b = acceptor - cnt + wiggle
+                intron_end_0b = intron_start_0b + cnt
+                seq_intron = fa.fetch(
+                    chrom,
+                    max(0, intron_start_0b),
+                    intron_end_0b,
+                )
+            else:
+                # - strand: 5' end of the transcript is at higher
+                # genomic coords.  SQANTI3 fetches the raw genomic
+                # sequence and reverse-complements each window so both
+                # sequences are in 5'→3' orientation.
+                #
+                # Intron side (acceptor in transcription → near
+                # genomic start):
+                intron_start_0b = donor - wiggle - 1
+                seq_intron_raw = fa.fetch(
+                    chrom,
+                    max(0, intron_start_0b),
+                    intron_start_0b + cnt,
+                )
+                seq_intron = _reverse_complement(seq_intron_raw)
+                # Exon side (donor in transcription → near genomic end):
+                exon_start_0b = acceptor - wiggle
+                seq_exon_raw = fa.fetch(
+                    chrom,
+                    max(0, exon_start_0b),
+                    exon_start_0b + cnt,
+                )
+                seq_exon = _reverse_complement(seq_exon_raw)
+        except (KeyError, ValueError, OSError):
             return ""
-        if up and down and up.upper() == down.upper() and len(up) >= repeat_min:
-            return "TRUE"
+
+        seq_exon = seq_exon.upper()
+        seq_intron = seq_intron.upper()
+
+        if len(seq_exon) > 0 and len(seq_intron) > 0:
+            if _check_repeat_pat(seq_exon, seq_intron, min_match, allow_mismatch):
+                return "TRUE"
+
     return "FALSE"
 
 
