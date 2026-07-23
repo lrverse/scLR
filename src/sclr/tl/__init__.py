@@ -34,6 +34,7 @@ from sclr.tl.dtu import dtu
 from sclr.tl.dtu_vs_dge import classify_dtu_vs_dge
 from sclr.tl.embed import joint_embedding
 from sclr.tl.intron_retention import intron_retention
+from sclr.tl.isoform_coexpression import isoform_coexpression
 from sclr.tl.isoform_diversity import isoform_diversity
 from sclr.tl.junction_motif import score_motifs
 from sclr.tl.markers import markers
@@ -45,6 +46,7 @@ from sclr.tl.splicing_variability import splicing_variability
 from sclr.tl.sqanti import classify_sqanti
 from sclr.tl.switch import switch
 from sclr.tl.traj_switch import traj_switch
+from sclr.tl.utr3 import differential_utr3_length
 from sclr.tl.velocity import gene_velocity, isoform_velocity
 from sclr.tl.wnn import wnn
 
@@ -60,10 +62,12 @@ __all__ = [
     "die",
     "differential_coordination",
     "differential_variability",
+    "differential_utr3_length",
     "dsplice",
     "dtu",
     "gene_velocity",
     "intron_retention",
+    "isoform_coexpression",
     "isoform_diversity",
     "isoform_velocity",
     "joint_embedding",

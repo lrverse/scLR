@@ -40,6 +40,10 @@ from sclr.pl.embed import umap
 from sclr.pl.gene_body_coverage import gene_body_coverage
 from sclr.pl.intra_read_coupling import intra_read_coupling_heatmap
 from sclr.pl.ir_kinetics import ir_kinetics
+from sclr.pl.isoform_coexpression import (
+    isoform_coexpression_heatmap,
+    isoform_coexpression_network,
+)
 from sclr.pl.isoform_diversity import (
     isoform_diversity_violin,
     isoform_diversity_volcano,
@@ -73,6 +77,7 @@ from sclr.pl.tracks import tracks
 from sclr.pl.traj_switch import traj_switch_curves, traj_switch_heatmap
 from sclr.pl.velocity import velocity_phase, velocity_stream
 from sclr.pl.tss import tss_arch
+from sclr.pl.utr3 import utr3_distribution, utr3_volcano
 from sclr.pl.variability import splicing_variability_landscape, variability_heatmap
 
 __all__ = [
@@ -89,6 +94,8 @@ __all__ = [
     "gene_body_coverage",
     "intra_read_coupling_heatmap",
     "ir_kinetics",
+    "isoform_coexpression_heatmap",
+    "isoform_coexpression_network",
     "isoform_diversity_violin",
     "isoform_diversity_volcano",
     "isoform_dotplot",
@@ -123,6 +130,8 @@ __all__ = [
     "velocity_stream",
     "tss_arch",
     "umap",
+    "utr3_distribution",
+    "utr3_volcano",
     "variability_heatmap",
 ]
 

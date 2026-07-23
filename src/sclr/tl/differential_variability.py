@@ -168,8 +168,8 @@ def differential_variability(
             perm_idx = rng.permutation(len(combined))
             pa = combined[perm_idx[:n_a]]
             pb = combined[perm_idx[n_a:]]
-            ra_p = rho_only(pa, min_cells=min_cells_per_group, max_iter=100)
-            rb_p = rho_only(pb, min_cells=min_cells_per_group, max_iter=100)
+            ra_p = rho_only(pa, min_cells=min_cells_per_group, max_iter=200)
+            rb_p = rho_only(pb, min_cells=min_cells_per_group, max_iter=200)
             if ra_p is not None and rb_p is not None:
                 null_deltas.append(rb_p - ra_p)
         if len(null_deltas) < 10:

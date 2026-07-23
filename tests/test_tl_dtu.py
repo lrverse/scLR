@@ -22,6 +22,8 @@ def ldata_dtu():
     n_cells = 50
     cells = [f"c_{i}" for i in range(n_cells)]
     group = ["A"] * 25 + ["B"] * 25
+    # 5 biological replicates per group (5 cells each).
+    sample = [f"s{i//5}" for i in range(50)]
 
     tx_ids = [f"T{g}_{j}" for g in range(3) for j in range(3)]  # 9 transcripts
     gene_ids = [f"G{g}" for g in range(3) for _ in range(3)]
@@ -44,13 +46,13 @@ def ldata_dtu():
 
     tx_ad = AnnData(
         X=sp.csr_matrix(X),
-        obs=pd.DataFrame({"cluster": group}, index=cells),
+        obs=pd.DataFrame({"cluster": group, "sample": sample}, index=cells),
         var=pd.DataFrame({"gene_id": gene_ids}, index=tx_ids),
     )
     gene_X = sp.csr_matrix(np.zeros((n_cells, 3), dtype=np.float32))
     gene_ad = AnnData(
         X=gene_X,
-        obs=pd.DataFrame({"cluster": group}, index=cells),
+        obs=pd.DataFrame({"cluster": group, "sample": sample}, index=cells),
         var=pd.DataFrame(index=[f"G{g}" for g in range(3)]),
     )
     return LongData({"gene": gene_ad, "transcript": tx_ad})
@@ -104,7 +106,8 @@ class TestDTUBetaBinomial:
 
 class TestDTUPseudobulkGLM:
     def test_runs_and_writes_results(self, ldata_dtu):
-        tl.dtu(ldata_dtu, groupby="cluster", method="pseudobulk_glm")
+        tl.dtu(ldata_dtu, groupby="cluster", method="pseudobulk_glm",
+               sample="sample")
         results = ldata_dtu.mod["gene"].uns["dtu"]["results"]
         assert len(results) >= 1
 

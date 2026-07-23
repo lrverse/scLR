@@ -169,6 +169,20 @@ def refit_quantification(
         quant_X.toarray() if sp.issparse(quant_X) else np.asarray(quant_X)
     ).astype(np.float64)
     refit_dense[:, target_col] = qmat[row_perm][:, quant_keep_col]
+
+    catalog_tx_kept = set(quant_tx_kept)
+    zeroed = [
+        t for t in tx_ad.var_names if t not in catalog_tx_kept
+    ]
+    if zeroed and mode == "replace":
+        import warnings as _warnings
+        _warnings.warn(
+            f"pp.refit_quantification: {len(zeroed)} transcripts in the "
+            f"catalog were not quantified by the refit model and will be "
+            f"set to 0 in .X (mode='replace'). First few: {zeroed[:5]!r}. "
+            f"Use mode='weighted_avg' to retain original values."
+        )
+
     refit_sparse = sp.csr_matrix(refit_dense.astype(np.float32))
 
     # Snapshot detection-aware counts before any overwrite.

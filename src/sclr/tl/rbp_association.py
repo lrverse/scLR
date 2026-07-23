@@ -39,7 +39,6 @@ import pandas as pd
 import scipy.sparse as sp
 
 from sclr._resolvers import (
-    resolve_counts_matrix,
     resolve_gene_groups,
     resolve_modality,
     resolve_obs_groups,

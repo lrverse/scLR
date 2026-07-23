@@ -19,7 +19,8 @@ Methods
     gene, model its count vs the gene total as BetaBinomial, with
     a per-group π_i. Likelihood-ratio test of "same π across groups"
     against "free π per group". Per-gene statistic = sum of transcript
-    LR stats, χ² with ``(K-1)·(n_groups-1)`` df.
+    LR stats, χ² with ``2K`` df (each transcript contributes 2 df:
+    pooled (μ, ρ) vs split (μ_a, μ_b, ρ_a, ρ_b)).
 
 ``"dirichlet_multinomial"``
     Principled compositional test. Fits a Dirichlet-Multinomial:
@@ -27,8 +28,8 @@ Methods
     LR statistic, χ² df = ``K·(n_groups-1)``.
 
 ``"pseudobulk_glm"``
-    edgeR-style: aggregate counts to one pseudobulk per cell-group, fit
-    a per-transcript NB GLM with the gene total as an offset, test the
+    Aggregate counts to one pseudobulk per cell-group, fit
+    a per-transcript Poisson GLM with the gene total as an offset, test the
     group coefficient. Robust to read-depth variation; needs replication
     to be principled (we run it even on a single cell pool, with the
     obvious caveat).
@@ -36,7 +37,6 @@ Methods
 
 from __future__ import annotations
 
-import warnings
 from typing import Iterable, Literal, Optional, Sequence
 
 import numpy as np
@@ -46,13 +46,13 @@ from scipy.stats import chi2, chi2_contingency
 from statsmodels.api import GLM, families
 from statsmodels.tools.sm_exceptions import (
     PerfectSeparationError,
-    PerfectSeparationWarning,
 )
 
 from sclr._resolvers import (
     resolve_counts_matrix,
     resolve_gene_groups,
     resolve_group_pairs,
+    resolve_obs_groups,
     write_uns_payload,
 )
 from sclr._stats._beta_binomial import bb_lrt_pooled_vs_split
@@ -77,6 +77,7 @@ def dtu(
     method: DTUMethod = "chi2",
     reference: Optional[str] = None,
     layer: Optional[str] = None,
+    sample: Optional[str] = None,
     min_gene_total: int = 20,
     min_isoforms_per_gene: int = 2,
     rare_isoform_threshold: float = 0.05,
@@ -98,6 +99,13 @@ def dtu(
     layer
         Layer on transcript modality to read counts from. ``None``
         (default) reads ``.X``.
+    sample
+        Column in ``ldata.mod["gene"].obs`` identifying biological
+        replicates (e.g. donor, animal). Required for
+        ``method='pseudobulk_glm'``; cells with the same sample label
+        are aggregated into one pseudobulk per (sample, group), and
+        the GLM is fit on per-sample pseudobulks instead of on a
+        single 2-point saturated model.
     min_gene_total
         Skip genes whose total count across cells is below this.
     min_isoforms_per_gene
@@ -142,19 +150,18 @@ def dtu(
             f"tl.dtu: groupby={groupby!r} not in gene.obs.columns."
         )
 
-    # `layer=` here historically meant any layer, not just count-like;
-    # we keep that loose validation: a user may run chi² on a smoothed
-    # layer for exploration. The DM / BB methods inherit count-likeness
-    # from their kernels (which assume integer counts but do not enforce).
-    if layer is None:
-        X = tx_ad.X
-    else:
-        if layer not in tx_ad.layers:
-            raise ValueError(f"tl.dtu: layer {layer!r} not found.")
-        X = tx_ad.layers[layer]
-    X_dense = (X.toarray() if sp.issparse(X) else np.asarray(X)).astype(np.float64)
+    # DM / BB / pseudobulk_glm are count-likelihood methods: feed them
+    # non-negative-integer data or fail loud.  chi² is intentionally
+    # relaxed for exploratory use on smoothed layers.
+    _count_methods = {"dirichlet_multinomial", "beta_binomial", "pseudobulk_glm"}
+    _require = method in _count_methods
+    X_dense = resolve_counts_matrix(
+        tx_ad, layer,
+        caller="tl.dtu",
+        require_nonnegative_int=_require,
+    )
 
-    groups = ldata.mod["gene"].obs[groupby].astype(str).to_numpy()
+    groups = resolve_obs_groups(ldata, groupby, modality="transcript").to_numpy()
     group_labels = sorted(pd.unique(groups).tolist())
     if len(group_labels) < 2:
         raise ValueError(
@@ -175,6 +182,26 @@ def dtu(
             f"tl.dtu: method={method!r}; expected one of {list(dispatch)}."
         )
     fn = dispatch[method]
+
+    if method == "pseudobulk_glm" and sample is None:
+        raise ValueError(
+            "tl.dtu: method='pseudobulk_glm' requires sample= to identify "
+            "biological replicates. Without replicates the GLM is fit on "
+            "a single pseudobulk per group (2 data points, saturated model, "
+            "zero residual df), giving anti-conservative p-values "
+            "(Squair 2021). Provide a column in ldata.mod['gene'].obs "
+            "with replicate IDs (e.g. donor, animal) so cells are aggregated "
+            "to per-sample pseudobulks before model fitting."
+        )
+    # Resolve sample labels for pseudobulk_glm.
+    sample_labels: Optional[np.ndarray] = None
+    if method == "pseudobulk_glm":
+        if sample not in ldata.mod["gene"].obs.columns:
+            raise ValueError(
+                f"tl.dtu: sample={sample!r} not in gene.obs.columns."
+            )
+        sample_labels = resolve_obs_groups(ldata, sample, modality="transcript").to_numpy()
+
     # DM-LRT takes SCOTCH-style kwargs; the other methods don't.
     method_kwargs: dict = {}
     if method == "dirichlet_multinomial":
@@ -195,7 +222,10 @@ def dtu(
             mask_b = (groups == g_b)
             if not mask_a.any() or not mask_b.any():
                 continue
-            row = fn(gene_counts, mask_a, mask_b, **method_kwargs)
+            if method == "pseudobulk_glm":
+                row = fn(gene_counts, mask_a, mask_b, sample_labels)
+            else:
+                row = fn(gene_counts, mask_a, mask_b, **method_kwargs)
             if row is None:
                 continue
             row["gene_id"] = gene
@@ -280,8 +310,9 @@ def _dtu_beta_binomial(
 
     Delegates the BB fit + LRT contribution to
     :func:`sclr._stats._beta_binomial.bb_lrt_pooled_vs_split`; the
-    statistic is the sum of contributions across transcripts and the
-    degrees of freedom equal the number of contributing transcripts.
+    statistic is the sum of LRT contributions across transcripts and the
+    degrees of freedom equal 2 × the number of contributing transcripts
+    (pooled: 2 params μ,ρ; split: 4 params μ_a,μ_b,ρ_a,ρ_b → 2 df each).
     """
     n_tx = gene_counts.shape[1]
     total_per_cell = gene_counts.sum(axis=1)
@@ -298,7 +329,7 @@ def _dtu_beta_binomial(
         if contrib is None:
             continue
         stat_sum += contrib
-        df_sum += 1
+        df_sum += 2
     if df_sum == 0 or not np.isfinite(stat_sum):
         return None
     from scipy.stats import chi2 as _chi2
@@ -424,6 +455,11 @@ def _dtu_dirichlet_multinomial(
 
     finite_pt = [p for p in p_transcript if not np.isnan(p)]
     p_transcript_min = float(min(finite_pt)) if finite_pt else float("nan")
+    # Within-gene Bonferroni correction for per-transcript min-P:
+    # with K_post-1 tests, P(min < α) ≈ (K_post-1)·α under H₀.
+    n_tests = K_post - 1
+    if n_tests > 1 and not np.isnan(p_transcript_min):
+        p_transcript_min = min(p_transcript_min * n_tests, 1.0)
 
     return {
         "statistic": float(stat_gene),
@@ -435,58 +471,78 @@ def _dtu_dirichlet_multinomial(
 
 
 # ---------------------------------------------------------------------------
-# method: pseudobulk_glm (NB GLM per-transcript with gene total offset)
+# method: pseudobulk_glm (per-sample pseudobulk Poisson GLM with offset)
 # ---------------------------------------------------------------------------
 
 
 def _dtu_pseudobulk_glm(
-    gene_counts: np.ndarray, mask_a: np.ndarray, mask_b: np.ndarray
+    gene_counts: np.ndarray,
+    mask_a: np.ndarray,
+    mask_b: np.ndarray,
+    sample_labels: np.ndarray,
 ) -> Optional[dict]:
-    counts_a = gene_counts[mask_a].sum(axis=0)
-    counts_b = gene_counts[mask_b].sum(axis=0)
-    total_a = float(counts_a.sum())
-    total_b = float(counts_b.sum())
-    if total_a == 0 or total_b == 0:
-        return None
-    K = gene_counts.shape[1]
+    """Per-sample pseudobulk Poisson GLM with biological replicates.
 
-    # Per-transcript Poisson test with offsets: y ~ Poisson(mu),
-    # log(mu) = beta_0 + beta_group + log(gene_total).
-    # We use a per-transcript Poisson GLM with one 0/1 group covariate.
-    # (We don't have replicates in the pseudobulk-from-cells sense, so
-    # Poisson is the right limit; NB would estimate dispersion = 0.)
+    Cells are aggregated to pseudobulks by (sample, group); the GLM is
+    then fit on N_sample data points, not on a single 2-point saturated
+    model.  Requires at least 2 samples per group.
+    """
+    # Aggregate per sample within each group.
+    samples_a = sample_labels[mask_a]
+    samples_b = sample_labels[mask_b]
+    unique_a = sorted(pd.unique(samples_a).tolist())
+    unique_b = sorted(pd.unique(samples_b).tolist())
+
+    n_a = len(unique_a)
+    n_b = len(unique_b)
+    if n_a < 2 or n_b < 2:
+        # Not enough replicate samples — refuse to run.
+        return None
+
+    # Per-sample pseudobulk counts.
+    pb_a = np.zeros((n_a, gene_counts.shape[1]), dtype=np.float64)
+    for i, s in enumerate(unique_a):
+        pb_a[i] = gene_counts[mask_a][samples_a == s].sum(axis=0)
+    pb_b = np.zeros((n_b, gene_counts.shape[1]), dtype=np.float64)
+    for i, s in enumerate(unique_b):
+        pb_b[i] = gene_counts[mask_b][samples_b == s].sum(axis=0)
+
+    totals_a = pb_a.sum(axis=1)
+    totals_b = pb_b.sum(axis=1)
+    if (totals_a == 0).all() or (totals_b == 0).all():
+        return None
+
+    K = gene_counts.shape[1]
+    n_total = n_a + n_b
+
     stat_sum = 0.0
     df_sum = 0
-    # The 2-point Poisson GLM emits PerfectSeparationWarning when one
-    # group's count is 0, and "divide by zero" in the scale calc because
-    # df_resid is 0 (saturated). Both are expected on pseudobulks of
-    # cell pools; suppress here so callers don't see them.
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", PerfectSeparationWarning)
-        warnings.filterwarnings("ignore", category=RuntimeWarning,
-                                message="divide by zero")
-        for j in range(K):
-            y = np.array([counts_a[j], counts_b[j]], dtype=np.float64)
-            if y.sum() == 0:
-                continue
-            offset = np.log(np.array([total_a, total_b]))
-            X = np.column_stack([np.ones(2), np.array([0.0, 1.0])])
-            try:
-                model = GLM(y, X, family=families.Poisson(), offset=offset)
-                res = model.fit()
-                beta = res.params[1]
-                se = res.bse[1]
-                if se > 0 and np.isfinite(se):
-                    stat_sum += (beta / se) ** 2
-                    df_sum += 1
-            except (PerfectSeparationError, ValueError, np.linalg.LinAlgError):
-                continue
+    for j in range(K):
+        y = np.concatenate([pb_a[:, j], pb_b[:, j]]).astype(np.float64)
+        if y.sum() == 0:
+            continue
+        offset = np.log(np.concatenate([totals_a, totals_b]))
+        group_ind = np.concatenate([
+            np.zeros(n_a), np.ones(n_b),
+        ])
+        X = np.column_stack([np.ones(n_total), group_ind])
+        try:
+            model = GLM(y, X, family=families.Poisson(), offset=offset)
+            res = model.fit()
+            beta = res.params[1]
+            se = res.bse[1]
+            if se > 0 and np.isfinite(se):
+                stat_sum += (beta / se) ** 2
+                df_sum += 1
+        except (PerfectSeparationError, ValueError, np.linalg.LinAlgError):
+            continue
+
     if df_sum == 0 or not np.isfinite(stat_sum):
         return None
     from scipy.stats import chi2 as _chi2
     pval = float(_chi2.sf(stat_sum, df=df_sum))
 
-    delta = counts_b / total_b - counts_a / total_a
+    delta = pb_b.sum(axis=0) / totals_b.sum() - pb_a.sum(axis=0) / totals_a.sum()
     j = int(np.abs(delta).argmax())
     return {
         "statistic": float(stat_sum),

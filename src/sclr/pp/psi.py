@@ -3,8 +3,8 @@
 For each cell ``c`` and event ``e`` with inclusion-junction set ``I_e``
 and exclusion-junction set ``X_e``::
 
-    inclusion[c, e]  = Σ_{J ∈ I_e}  junction_counts[c, J]
-    exclusion[c, e]  = Σ_{J ∈ X_e}  junction_counts[c, J]
+    inclusion[c, e]  = (1/|I_e|) * Σ_{J ∈ I_e}  junction_counts[c, J]
+    exclusion[c, e]  = (1/|X_e|) * Σ_{J ∈ X_e}  junction_counts[c, J]
     total[c, e]      = inclusion[c, e] + exclusion[c, e]
 
                        inclusion[c, e] / total[c, e]   if total ≥ min_total
@@ -74,7 +74,12 @@ def compute_psi(
         Junction modality not present.
     ValueError
         Catalog not attached.
-    """
+
+    Warns
+    -----
+    UserWarning
+        When event junction IDs are missing from ``mod['junction'].var_names``
+        (e.g. after ``pp.filter_junctions``). PSI values may be biased."""
     if copy:
         ldata = ldata.copy()
 
@@ -190,8 +195,10 @@ def _gather_inc_excl(
     ``(n_junctions, n_events)``: each column is the indicator vector
     of which junctions are in that event's inclusion/exclusion set.
     Junction IDs are first aligned to the coordinate convention used by
-    the current junction modality. Missing individual junctions are then
-    dropped; a complete convention mismatch raises before projection.
+    the current junction modality. Missing individual junctions are
+    dropped with a warning (PSI may be biased if inclusion/exclusion
+    junctions were filtered out); a complete convention mismatch raises
+    before projection.
     """
     n_junctions = jc_ad.n_vars
     jc_to_idx, resolved_convention = _resolve_event_junction_lookup(
@@ -201,21 +208,40 @@ def _gather_inc_excl(
     )
     n_events = len(events_sub)
 
-    def _build_projector(col_name: str) -> sp.csr_matrix:
-        rows, cols = [], []
+    def _build_projector(col_name: str) -> tuple[sp.csr_matrix, set]:
+        rows, cols, vals = [], [], []
+        missing: set = set()
         for e_idx, (_, row) in enumerate(events_sub.iterrows()):
-            for jid in row[col_name]:
+            jids = row[col_name]
+            if len(jids) == 0:
+                continue
+            weight = 1.0 / len(jids)
+            for jid in jids:
                 ji = jc_to_idx.get(jid)
                 if ji is not None:
                     rows.append(ji)
                     cols.append(e_idx)
-        data = np.ones(len(rows), dtype=np.float32)
+                    vals.append(weight)
+                else:
+                    missing.add(jid)
+        data = np.asarray(vals, dtype=np.float32)
         return sp.csr_matrix(
             (data, (rows, cols)), shape=(n_junctions, n_events)
-        )
+        ), missing
 
-    M_incl = _build_projector("inclusion_junctions")
-    M_excl = _build_projector("exclusion_junctions")
+    M_incl, missing_incl = _build_projector("inclusion_junctions")
+    M_excl, missing_excl = _build_projector("exclusion_junctions")
+    all_missing = missing_incl | missing_excl
+    if all_missing:
+        warnings.warn(
+            f"pp.compute_psi: {len(all_missing)} junction(s) referenced by "
+            f"events are missing from mod['junction'].var_names. "
+            f"PSI may be biased. First few: "
+            f"{sorted(all_missing)[:5]!r}. "
+            f"Check whether pp.filter_junctions removed them.",
+            UserWarning,
+            stacklevel=3,
+        )
 
     X = jc_ad.X if sp.issparse(jc_ad.X) else sp.csr_matrix(jc_ad.X)
     inclusion = sp.csr_matrix(X @ M_incl)

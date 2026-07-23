@@ -197,11 +197,12 @@ def _run_splisosm(
         if raw.index.name and raw.index.name in ("feature_id", "gene_id", "event_id"):
             raw = raw.reset_index().rename(columns={raw.index.name: "feature_id"})
         else:
-            raw = raw.copy()
-            raw["feature_id"] = (
-                feature_matrix.columns.astype(str).tolist()
-                if len(raw) == feature_matrix.shape[1]
-                else [f"feat_{i}" for i in range(len(raw))]
+            raise ValueError(
+                "spatial_isoform_test: splisosm output must carry a "
+                "'feature_id' column or declare the feature id in its "
+                "index name ('feature_id' / 'gene_id' / 'event_id') "
+                "so that results can be correctly matched to features. "
+                "Got columns: " + ", ".join(str(c) for c in raw.columns)
             )
     rename = {"pvalue": "p_value", "stat": "statistic"}
     raw = raw.rename(columns={k: v for k, v in rename.items() if k in raw.columns})
@@ -293,10 +294,16 @@ def spatial_isoform_test(
     coords = _resolve_spatial_coords(
         ldata, modality=modality, spatial_key=spatial_key,
     )
+    target_ad = resolve_modality(ldata, modality)
+    if not feature_matrix.index.equals(target_ad.obs_names):
+        raise ValueError(
+            "spatial_isoform_test: feature matrix index is not aligned "
+            f"with {modality}.obs_names."
+        )
     if coords.shape[0] != feature_matrix.shape[0]:
         raise ValueError(
-            f"spatial_isoform_test: coords shape {coords.shape} ≠ "
-            f"feature matrix cells {feature_matrix.shape[0]}."
+            f"spatial_isoform_test: coords shape {coords.shape} "
+            f"≠ feature matrix cells {feature_matrix.shape[0]}."
         )
 
     rng = (

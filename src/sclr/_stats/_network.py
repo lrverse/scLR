@@ -11,6 +11,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from sclr._stats._correlation import pairwise_spearman_nan_aware
+from sclr._stats._fdr import bh_fdr
 from sclr._stats._permutation import (
     cell_shuffle_perm_null_cluster_aware,
     multinomial_perm_null_cluster_aware,
@@ -102,7 +103,7 @@ def build_symmetric_pair_set(
 
 _EMPTY_SCORE_COLS = [
     "feature1", "feature2", "r_obs", "n_shared_cells",
-    "z_score", "p_value_perm", "p_value_perm_upper",
+    "z_score", "p_value_perm", "p_value_perm_upper", "p_adj",
     "n_null_more_extreme", "n_null_valid", "significant",
 ]
 
@@ -229,9 +230,15 @@ def score_pair_set(
     out["p_value_perm_upper"] = p_upper
     out["n_null_more_extreme"] = k_arr
     out["n_null_valid"] = nv_arr
+    # BH-FDR across all pairs — coordination is O(n²) tests, so per-pair
+    # thresholds alone inflate false positives. Use point-estimate
+    # permutation p as BH input (CP upper bound is a confidence limit,
+    # not a p-value in the FDR sense).
+    p_adj = bh_fdr(p_point)
+    out["p_adj"] = p_adj
     sig = (
         ~np.isnan(z) & (np.abs(z) > z_threshold)
-        & ~np.isnan(p_upper) & (p_upper < p_threshold)
+        & ~np.isnan(p_adj) & (p_adj < p_threshold)
     )
     out["significant"] = sig
     return out[_EMPTY_SCORE_COLS]

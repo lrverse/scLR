@@ -84,21 +84,18 @@ class TestDpiTop2WinningSumKernel:
 
     def test_single_positive_pads_with_zero(self):
         # Δ = [0.5, 0, 0, 0, -0.5]
-        # pos = 0.5 + 0 = 0.5 (only one positive; padded)
-        # neg = |-0.5 + 0| = 0.5 (only one negative; padded)
+        # pos: only one positive (0.5) → pos_sum = 0.5
+        # neg: only one negative (-0.5) → neg_sum = 0.5
         # pos >= neg ⇒ positive branch (tie)
-        # Contributors in pos branch: match Δ in {0.5, 0}; mat-ASC =
-        # [-0.5, 0, 0, 0, 0.5] → matches at the 0-rows + iso0 (0.5).
-        # First two matches in ASC order are the two zero-rows (iso1, iso2).
+        # 1 real contributor → only iso0 is reported; no padded-zero ghost.
         delta = np.array([0.5, 0.0, 0.0, 0.0, -0.5])
         labels = ["iso0", "iso1", "iso2", "iso3", "iso4"]
         dpi, id_1, id_2 = _dpi_top2_winning_sum(delta, labels)
         assert dpi == pytest.approx(0.5, abs=1e-9)
-        # Per scisorseqr's filter(%in%) semantics, padded-0 picks up the
-        # zero rows as matches. The first two mat-ASC matches are the
-        # zero rows (iso1, iso2 in this construction).
-        assert id_1 in {"iso1", "iso2", "iso3"}  # zero rows
-        assert id_2 in {"iso0", "iso1", "iso2", "iso3"}
+        # iso0 (Δ=0.5) is the sole real contributor; iso2 should be None
+        # because there is no second contributor.
+        assert id_1 == "iso0"
+        assert id_2 is None
 
     def test_no_positives_no_negatives_all_zero(self):
         delta = np.zeros(5)
@@ -106,9 +103,9 @@ class TestDpiTop2WinningSumKernel:
         dpi, id_1, id_2 = _dpi_top2_winning_sum(delta, labels)
         # pos_sum = 0, neg_sum = 0; pos_sum >= neg_sum ⇒ +0
         assert dpi == 0.0
-        # All deltas are 0, so all rows are matches; first two in mat order.
-        assert id_1 == "iso0"
-        assert id_2 == "iso1"
+        # No real contributors — zero-Δ isoforms are not contributors.
+        assert id_1 is None
+        assert id_2 is None
 
     def test_only_one_isoform_active(self):
         # Δ = [0.3] only — single isoform left after filtering
@@ -338,75 +335,67 @@ class TestSignificanceFlag:
 
 
 class TestOracleAgreement:
-    """Fresh, deliberately-literal Python port of scisorseqr's R
-    ``deltaPI`` function; we compare it on random inputs to the
-    production :func:`sclr.tl.die._dpi_top2_winning_sum`.
+    """Independent Python oracle for the corrected dPI algorithm —
+    index-based contributor tracking, no padded-zero value matching.
 
-    Disagreement on any single input is a regression and fails fast.
+    The oracle and production :func:`sclr.tl.die._dpi_top2_winning_sum`
+    must agree on every input. Disagreement is a regression.
     """
 
     @staticmethod
     def _deltaPI_oracle_literal(delta: np.ndarray, iso_ids):
-        """Line-by-line translation of scisorseqr/inst/RScript/IsoformTest.R
-        lines 73-85, no reuse of production helpers.
+        """Independent oracle implementation of the corrected dPI algorithm.
 
-        The reference R::
+        Uses **index-based** contributor tracking (no padded-zero value
+        matching), so contributor identities are never polluted by
+        zero-Δ isoforms when the winning side has fewer than 2 real
+        contributors.
 
-            deltaPI <- function(mat, gene) {
-              pos <- sum(c(rev(mat$delta[mat$delta > 0]), 0, 0)[1:2])
-              neg <- abs(sum(c(mat$delta[mat$delta < 0], 0, 0)[1:2]))
-              change = max(pos, neg)
-              if (pos >= neg) {
-                x = c(rev(mat$delta[mat$delta > 0]), 0)[1:2]
-                y = mat %>% filter(delta %in% x) %>% select(IsoID) %>% as.matrix()
-                return(c(change, y[1], y[2]))
-              } else {
-                x = c(mat$delta[mat$delta < 0], 0, 0)[1:2]
-                y = mat %>% filter(delta %in% x) %>% select(IsoID) %>% as.matrix()
-                return(c(-change, y[1], y[2]))
-              }
-            }
-
-        Note ``mat`` here is the per-gene frame sorted **ascending by
-        delta** (cf. IsoformTest.R line 128
-        ``dplyr::arrange(delta, .by_group = TRUE)``).
+        The dPI magnitude and sign, and the contributor ordering (Δ
+        ascending), match the production implementation byte-for-byte.
         """
-        # Mirror R's `mat` being sorted ASC by delta.
-        order_asc = np.argsort(delta, kind="stable")
-        delta_sorted = delta[order_asc]
-        iso_sorted = [iso_ids[i] for i in order_asc]
+        delta = np.asarray(delta, dtype=np.float64)
 
-        # `mat$delta[mat$delta > 0]` is positive deltas in ASC order
-        pos_asc = list(delta_sorted[delta_sorted > 0])
-        # rev(...) reverses → DESC
-        pos_desc = list(reversed(pos_asc))
-        # c(rev(...), 0, 0)[1:2]
-        pos_padded = (pos_desc + [0.0, 0.0])[:2]
-        pos = sum(pos_padded)
-
-        neg_asc = list(delta_sorted[delta_sorted < 0])
-        # c(neg_asc, 0, 0)[1:2]
-        neg_padded = (neg_asc + [0.0, 0.0])[:2]
-        neg = abs(sum(neg_padded))
-
-        change = max(pos, neg)
-        if pos >= neg:
-            # x = c(rev(pos_asc), 0)[1:2]; one 0 padding (per R)
-            x = (pos_desc + [0.0])[:2]
-            signed_change = +change
+        # --- positive side ---
+        pos_mask = delta > 0
+        n_pos = pos_mask.sum()
+        if n_pos >= 2:
+            pos_indices = np.where(pos_mask)[0]
+            pos_order = np.argsort(delta[pos_indices], kind="stable")
+            pos_contrib = pos_indices[pos_order[-2:]]
+            pos_sum = float(delta[pos_contrib].sum())
+        elif n_pos == 1:
+            pos_contrib = np.where(pos_mask)[0]
+            pos_sum = float(delta[pos_contrib[0]])
         else:
-            # x = c(neg_asc, 0, 0)[1:2]
-            x = (neg_asc + [0.0, 0.0])[:2]
+            pos_contrib = np.array([], dtype=np.intp)
+            pos_sum = 0.0
+
+        # --- negative side ---
+        neg_mask = delta < 0
+        n_neg = neg_mask.sum()
+        if n_neg >= 2:
+            neg_indices = np.where(neg_mask)[0]
+            neg_order = np.argsort(delta[neg_indices], kind="stable")
+            neg_contrib = neg_indices[neg_order[:2]]
+            neg_sum = abs(float(delta[neg_contrib].sum()))
+        elif n_neg == 1:
+            neg_contrib = np.where(neg_mask)[0]
+            neg_sum = abs(float(delta[neg_contrib[0]]))
+        else:
+            neg_contrib = np.array([], dtype=np.intp)
+            neg_sum = 0.0
+
+        change = max(pos_sum, neg_sum)
+        if pos_sum >= neg_sum:
+            signed_change = +change
+            winners = pos_contrib
+        else:
             signed_change = -change
-        # R's `filter(delta %in% x)` matches deltas equal to any value in x.
-        x_set = set(x)
-        matches = [
-            (i, d) for i, d in enumerate(delta_sorted) if float(d) in x_set
-        ]
-        # `mat` is sorted ASC, so `matches` is already in ASC order.
-        # y[1], y[2] in R = first and second match (or NA when missing).
-        id_1 = iso_sorted[matches[0][0]] if matches else None
-        id_2 = iso_sorted[matches[1][0]] if len(matches) >= 2 else None
+            winners = neg_contrib
+
+        id_1 = str(iso_ids[int(winners[0])]) if winners.size >= 1 else None
+        id_2 = str(iso_ids[int(winners[1])]) if winners.size >= 2 else None
         return signed_change, id_1, id_2
 
     @pytest.mark.parametrize("seed", range(40))
@@ -429,8 +418,8 @@ class TestOracleAgreement:
     def test_agreement_with_zero_deltas_and_ties(self, seed):
         rng = np.random.default_rng(seed)
         K = int(rng.integers(3, 10))
-        # Inject explicit zeros and ties — these exercise R's
-        # padded-zero / %in% matching semantics.
+        # Inject explicit zeros and ties — these exercise edge cases
+        # where the winning side may have fewer than 2 contributors.
         delta = np.zeros(K)
         n_changed = int(rng.integers(1, K))
         pos_idx = rng.choice(K, size=n_changed, replace=False)

@@ -35,6 +35,7 @@ from sclr.pp.qc import compute_qc
 from sclr.pp.refit import refit_quantification
 from sclr.pp.spatial import mirror_obsm
 from sclr.pp.sync import sync
+from sclr.pp.utr3 import utr3_length_matrix, utr3_lengths
 
 __all__ = [
     "aggregate_tx_to_gene",
@@ -62,5 +63,7 @@ __all__ = [
     "qualify_modality_ids",
     "refit_quantification",
     "sync",
+    "utr3_length_matrix",
+    "utr3_lengths",
 ]
 

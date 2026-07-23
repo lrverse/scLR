@@ -3,10 +3,11 @@
 This module is the **only** place that knows how to translate
 container-level inputs (modality alias, layer name, ``groupby`` column,
 ``gene_id`` mapping) into concrete typed objects (AnnData, ndarray,
-pandas.Series, dict[str, ndarray]). Every public ``pp.*`` or ``tl.*``
-function that needs such a translation calls into here, so the
+pandas.Series, dict[str, ndarray]). Most public ``pp.*`` and ``tl.*``
+functions that need such a translation call into here, so the
 validation messages, dispatch rules, and payload shapes stay
-consistent.
+consistent. (A handful of callers do their own pre-flight checks
+before reaching a resolver; new code should go through this module.)
 
 The module is private — users never import it. Public entry points
 import from here as ``from sclr._resolvers import ...``.
@@ -122,27 +123,19 @@ def resolve_counts_matrix(
             )
         X = adata.layers[counts_layer]
     arr = X.toarray() if sp.issparse(X) else np.asarray(X)
-    arr = arr.astype(np.float64, copy=False)
+    arr = arr.astype(np.float64, copy=True)
     if require_nonnegative_int:
         if np.any(arr < 0):
             raise ValueError(
                 f"{caller}: counts must be non-negative; got min={float(arr.min())}."
             )
-        # integer-like check on a 1% subsample for speed on big matrices
-        size = arr.size
-        if size > 0:
-            sample_n = min(size, max(1024, size // 100))
-            flat = arr.ravel()
-            sample = flat if size <= sample_n else flat[
-                np.random.default_rng(0).integers(0, size, sample_n)
-            ]
-            if not np.allclose(sample, np.round(sample), atol=1e-9):
-                raise ValueError(
-                    f"{caller}: counts_layer={counts_layer!r} contains "
-                    "non-integer values. Pass a count layer (.X or e.g. "
-                    "layers['counts'] / layers['em_counts']) — proportion / "
-                    "log1p / clr layers are not valid count inputs."
-                )
+        if arr.size > 0 and not np.allclose(arr, np.round(arr), atol=1e-9):
+            raise ValueError(
+                f"{caller}: counts_layer={counts_layer!r} contains "
+                "non-integer values. Pass a count layer (.X or e.g. "
+                "layers['counts'] / layers['em_counts']) — proportion / "
+                "log1p / clr layers are not valid count inputs."
+            )
     return arr
 
 

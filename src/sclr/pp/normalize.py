@@ -470,6 +470,14 @@ def _proportion_inplace(
     x = _read_xy(adata, layer=from_layer, caller="normalize_proportion")
     X_dense = (x.toarray() if sp.issparse(x) else np.asarray(x)).astype(np.float64)
 
+    if (X_dense < 0).any():
+        raise ValueError(
+            "normalize_proportion: input contains negative values "
+            f"(from_layer={from_layer!r}). Proportions require non-negative "
+            "count data. Check that .X (or the specified layer) has not "
+            "already been log- or CLR-transformed."
+        )
+
     groups = pd.Index(tx_gene_map.values).unique()
     group_to_idx = {g: i for i, g in enumerate(groups)}
     feature_group_idx = np.fromiter(

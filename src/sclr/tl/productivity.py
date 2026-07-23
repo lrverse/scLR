@@ -31,8 +31,8 @@ GTF CDS records by convention end at the LAST CODING BASE — they
 do not include the 3 nt of the stop codon. FLAIR's `orfEndPos`,
 in contrast, is the mRNA position immediately AFTER the stop. To
 reproduce FLAIR's semantics from GTF-derived CDS records, we
-shift the CDS end by 3 nt in the 3' direction before converting
-to mRNA coordinates.
+locate the last coding base in mRNA coordinates then add +4
+(+1 past the last base, +3 for the stop codon).
 
 Modes
 -----
@@ -219,7 +219,8 @@ def _classify_one(
     else:
         # ``orf_end_mrna``: mRNA position immediately AFTER the stop
         # codon. GTF CDS records exclude the stop codon's 3 nt, so we
-        # shift the 3'-most CDS base by +3 in mRNA orientation. This
+        # shift the 3'-most CDS base by +4 in mRNA orientation
+        # (+1 past the last coding base, +3 for the stop codon). This
         # reproduces FLAIR's ``orfEndPos = len(fiveUTR) + i + 3``.
         orf_end_mrna = _orf_end_mrna_position(
             strand=strand, exons=exons, cds=cds,

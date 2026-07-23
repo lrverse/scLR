@@ -100,8 +100,10 @@ from scipy.stats import chi2_contingency, fisher_exact
 
 from sclr._exceptions import StatisticalError
 from sclr._resolvers import (
+    resolve_counts_matrix,
     resolve_gene_groups,
     resolve_group_pairs,
+    resolve_obs_groups,
     write_uns_payload,
 )
 from sclr._stats._fdr import bh_fdr
@@ -352,18 +354,17 @@ def die(
             "tl.die requires var['gene_id'] on the transcript modality."
         )
 
-    if layer is None:
-        X = tx_ad.X
-    else:
-        if layer not in tx_ad.layers:
-            raise ValueError(f"tl.die: layer {layer!r} not in tx.layers.")
-        X = tx_ad.layers[layer]
-    X_dense = (X.toarray() if sp.issparse(X) else np.asarray(X)).astype(np.float64)
+    # die uses χ² / Fisher on contingency tables — count-based tests.
+    X_dense = resolve_counts_matrix(
+        tx_ad, layer,
+        caller="tl.die",
+        require_nonnegative_int=True,
+    )
 
     gene_to_idx = resolve_gene_groups(tx_ad)
     tx_ids = [str(t) for t in tx_ad.var_names]
 
-    groups_all = ldata.mod["gene"].obs[groupby].astype(str).to_numpy()
+    groups_all = resolve_obs_groups(ldata, groupby, modality="transcript").to_numpy()
     group_labels = sorted(pd.unique(groups_all).tolist())
     if len(group_labels) < 2:
         raise ValueError(
@@ -382,7 +383,7 @@ def die(
 
     rows: list[dict] = []
     if stratify_by is not None:
-        strata = ldata.mod["gene"].obs[stratify_by].astype(str).to_numpy()
+        strata = resolve_obs_groups(ldata, stratify_by, modality="transcript").to_numpy()
         stratum_labels = sorted(pd.unique(strata).tolist())
         for stratum in stratum_labels:
             stratum_mask = strata == stratum
@@ -762,51 +763,58 @@ def _dpi_top2_winning_sum(
     ``filter(delta %in% x) %>% select(IsoID)`` follows the parent
     DataFrame's row order (sorted ASC by Δ in IsoformTest.R line 128).
 
-    Ties at Δ = 0 are matched too when the winning side has fewer
-    than 2 actual contributors (R's padded-zero behaviour).
+    .. note::
+
+        Unlike the R reference, contributors are tracked by **index**
+        rather than by value-matching padded with 0.0. The R padded-zero
+        behaviour can misidentify a true-zero-Δ isoform as a contributor
+        when the winning side has fewer than 2 real contributors. dPI
+        magnitude and sign are identical; only the reported isoform
+        identities differ in that edge case.
     """
     delta = np.asarray(delta, dtype=np.float64)
-    pos_deltas = delta[delta > 0]
-    neg_deltas = delta[delta < 0]
+    pos_mask = delta > 0
+    neg_mask = delta < 0
+    n_pos = pos_mask.sum()
+    n_neg = neg_mask.sum()
 
-    # Top-2 most positive (padded with 0 if <2)
-    if pos_deltas.size >= 2:
-        pos_top2 = np.sort(pos_deltas)[-2:]
-    elif pos_deltas.size == 1:
-        pos_top2 = np.concatenate([pos_deltas, [0.0]])
+    # --- positive side ------------------------------------------------
+    if n_pos >= 2:
+        pos_indices = np.where(pos_mask)[0]
+        pos_order = np.argsort(delta[pos_indices], kind="stable")
+        pos_contrib = pos_indices[pos_order[-2:]]  # 2 largest, Δ-asc
+        pos_sum = float(delta[pos_contrib].sum())
+    elif n_pos == 1:
+        pos_contrib = np.where(pos_mask)[0]
+        pos_sum = float(delta[pos_contrib[0]])
     else:
-        pos_top2 = np.zeros(2)
-    pos_sum = float(pos_top2.sum())
+        pos_contrib = np.array([], dtype=np.intp)
+        pos_sum = 0.0
 
-    # Top-2 most negative (padded with 0 if <2)
-    if neg_deltas.size >= 2:
-        neg_top2 = np.sort(neg_deltas)[:2]
-    elif neg_deltas.size == 1:
-        neg_top2 = np.concatenate([neg_deltas, [0.0]])
+    # --- negative side ------------------------------------------------
+    if n_neg >= 2:
+        neg_indices = np.where(neg_mask)[0]
+        neg_order = np.argsort(delta[neg_indices], kind="stable")
+        neg_contrib = neg_indices[neg_order[:2]]  # 2 most negative, Δ-asc
+        neg_sum = abs(float(delta[neg_contrib].sum()))
+    elif n_neg == 1:
+        neg_contrib = np.where(neg_mask)[0]
+        neg_sum = abs(float(delta[neg_contrib[0]]))
     else:
-        neg_top2 = np.zeros(2)
-    neg_sum = abs(float(neg_top2.sum()))
+        neg_contrib = np.array([], dtype=np.intp)
+        neg_sum = 0.0
 
     magnitude = max(pos_sum, neg_sum)
     if pos_sum >= neg_sum:
-        match_values = set(pos_top2.tolist())
         signed = +magnitude
+        winners = pos_contrib
     else:
-        match_values = set(neg_top2.tolist())
         signed = -magnitude
+        winners = neg_contrib
 
-    # Order Δ ascending and pick the first 2 matches (R's mat-order)
-    order_asc = np.argsort(delta, kind="stable")
-    matches: list[str] = []
-    for local in order_asc:
-        if float(delta[local]) in match_values:
-            matches.append(str(iso_labels[int(local)]))
-            if len(matches) >= 2:
-                break
-    if not matches:
-        return signed, None, None
-    id_1 = matches[0]
-    id_2 = matches[1] if len(matches) >= 2 else None
+    # Winners are already in Δ‑ascending order (from the stable sort above).
+    id_1 = str(iso_labels[int(winners[0])]) if winners.size >= 1 else None
+    id_2 = str(iso_labels[int(winners[1])]) if winners.size >= 2 else None
     return signed, id_1, id_2
 
 

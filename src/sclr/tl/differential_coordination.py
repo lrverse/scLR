@@ -30,6 +30,7 @@ from sclr._resolvers import (
     write_uns_payload,
 )
 from sclr._stats._network import (
+    _EMPTY_SCORE_COLS,
     build_network,
     build_symmetric_pair_set,
     classify_edges_between_conditions,
@@ -232,10 +233,72 @@ def differential_coordination(
             "conditions with ≥min_shared_cells. Returning empty result.",
             UserWarning, stacklevel=2,
         )
+        empty_scored = pd.DataFrame(columns=_EMPTY_SCORE_COLS)
+        empty_edge = pd.DataFrame(columns=[
+            "feature1", "feature2", "r_a", "z_a", "p_a", "p_a_upper", "sig_a",
+            "r_b", "z_b", "p_b", "p_b_upper", "sig_b", "classification",
+        ])
+        empty_untestable = pd.DataFrame(
+            columns=["feature1", "feature2", "scored_in", "r_obs", "z_score"],
+        )
+        write_uns_payload(
+            gene_ad,
+            key_added,
+            params={
+                "condition": condition,
+                "group_a": group_a, "group_b": group_b,
+                "on": on, "representation": representation,
+                "sub_groupby": sub_groupby, "method": method,
+                "candidate_source": candidate_source,
+                "candidate_key": candidate_key,
+                "max_candidate_features": max_candidate_features,
+                "min_shared_cells": min_shared_cells,
+                "min_total_count": min_total_count,
+                "n_perms": n_perms,
+                "z_threshold": z_threshold, "p_threshold": p_threshold,
+                "random_state": (
+                    int(random_state) if isinstance(random_state, int)
+                    else int(random_state.integers(0, 2**31 - 1))
+                    if isinstance(random_state, np.random.Generator)
+                    else 0
+                ),
+                "counts_layer": counts_layer,
+                "cached_dominant_layer": cached_dominant_layer,
+                "detect_modules": detect_modules,
+                "leiden_resolution": leiden_resolution,
+            },
+            tables={
+                "scored_pair_a": empty_scored,
+                "scored_pair_b": empty_scored,
+                "edge_class": empty_edge,
+                "untestable_pairs": empty_untestable,
+                "module_jaccard": pd.DataFrame(index=pd.Index([], name="module")),
+                "modules": pd.DataFrame(columns=["group", "module", "feature_id"]),
+            },
+            source_modality="transcript",
+            feature_axis="gene",
+            summary={
+                "n_candidates": int(len(cand_in_matrix)),
+                "n_symmetric_pairs": 0,
+                "n_classified_pairs": 0,
+                "n_untestable_pairs": 0,
+                "classification_counts": {},
+                "n_modules_a": 0,
+                "n_modules_b": 0,
+                "group_a": str(group_a), "group_b": str(group_b),
+                "condition": str(condition),
+                "paired_random_state": True,
+            },
+        )
+        return ldata if copy else None
+
     # Score each condition on the same pair set with the same root seed.
-    seed_int = (
-        int(random_state) if isinstance(random_state, int) else 0
-    )
+    if isinstance(random_state, np.random.Generator):
+        seed_int = int(random_state.integers(0, 2**31 - 1))
+    elif isinstance(random_state, int):
+        seed_int = random_state
+    else:
+        seed_int = 0
 
     cell_to_row = {c: i for i, c in enumerate(tx_ad.obs_names)}
 
