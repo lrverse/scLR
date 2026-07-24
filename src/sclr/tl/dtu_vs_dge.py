@@ -239,12 +239,19 @@ def classify_dtu_vs_dge(
         res = pd.DataFrame(rows).set_index(["gene_id", "group_a", "group_b"])
         res["label"] = pd.Categorical(res["label"], categories=list(_LABELS) + [""])
     else:
+        # Empty but with the canonical named index so write_uns_payload's
+        # stable-ID validation passes (reachable when there are DTU rows
+        # but none are significant with include_nonsignificant=False).
         res = pd.DataFrame(
             columns=[
                 "label", "dtu_p_adj", "dtu_delta_pi",
                 "dge_p_adj", "dge_logfc", "direction_match",
-            ]
+            ],
+            index=pd.MultiIndex.from_tuples(
+                [], names=["gene_id", "group_a", "group_b"]
+            ),
         )
+        res["label"] = pd.Categorical(res["label"], categories=list(_LABELS) + [""])
 
     write_uns_payload(
         dtu_ad,

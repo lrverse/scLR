@@ -244,9 +244,11 @@ def utr3_distribution(
     valid = np.isfinite(vals)
 
     if groupby is not None:
-        raw_labels = resolve_obs_groups(ldata, groupby, modality="gene")
-        groups = sorted(set(str(l) for l in raw_labels.unique()))
-        labels = raw_labels
+        # Stringify so the labels compare correctly against the string
+        # group names below (int / categorical-int columns otherwise
+        # yield an all-False mask).
+        labels = resolve_obs_groups(ldata, groupby, modality="gene").astype(str)
+        groups = sorted(labels.unique())
     else:
         labels = pd.Series("all", index=gene_ad.obs_names)
         groups = ["all"]

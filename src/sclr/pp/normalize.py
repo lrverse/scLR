@@ -467,6 +467,18 @@ def _proportion_inplace(
     to_layer: str,
     pseudocount: float,
 ) -> None:
+    # A log1p transform is non-negative, so the negative-value check below
+    # cannot catch it — key off the uns['log1p'] flag that _log1p_inplace
+    # writes. (Only meaningful when reading .X, which is what that flag
+    # tracks.)
+    if from_layer is None and "log1p" in adata.uns:
+        raise ValueError(
+            "normalize_proportion: .X appears log1p-transformed "
+            f"(uns['log1p']={adata.uns['log1p']!r}). Proportions require "
+            "raw counts; pass from_layer= pointing at a counts layer, or "
+            "recompute proportions before log-transforming."
+        )
+
     x = _read_xy(adata, layer=from_layer, caller="normalize_proportion")
     X_dense = (x.toarray() if sp.issparse(x) else np.asarray(x)).astype(np.float64)
 

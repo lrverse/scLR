@@ -57,10 +57,12 @@ Artifact flags
 --------------
 
 - ``RTS_stage`` (reverse-transcription switching): SQANTI3 flags a
-  junction whose donor side and acceptor side share an 8 nt direct
-  repeat (template switching). Requires ``fasta=`` (else empty).
-- ``intra_priming_flag``: ≥ 12 A's in the 20 nt downstream of the
-  3' end (matches SQANTI3 defaults). Requires ``fasta=``.
+  junction whose donor side and acceptor side share a direct repeat,
+  found by a tolerant seed-and-extend search (``min_match=8``,
+  ``wiggle=1``, ≤ 1 mismatch — matching SQANTI3's QC pipeline, which
+  passes ``-a``). Requires ``fasta=`` (else empty).
+- ``intra_priming_flag``: ≥ 12 A's (by count) in the 20 nt downstream
+  of the 3' end (~60%, matching SQANTI3 defaults). Requires ``fasta=``.
 - ``all_canonical_junctions``: reads ``catalog.junctions["canonical"]``.
 """
 
@@ -162,6 +164,20 @@ def classify_sqanti(
 
         pysam = require_pysam()
         with pysam.FastaFile(str(fasta)) as fa:
+            # Fail loud on a chromosome-name mismatch (e.g. 'chr1' vs '1')
+            # up front, instead of every per-junction fetch silently
+            # blanking the RTS / intra-priming columns.
+            ref_chroms = set(fa.references)
+            needed = {str(query_idx[tx_id]["chrom"]) for tx_id in df.index}
+            missing_chroms = sorted(needed - ref_chroms)
+            if missing_chroms:
+                raise ValueError(
+                    f"classify_sqanti: {len(missing_chroms)} chromosome(s) "
+                    f"referenced by the catalog are absent from the FASTA "
+                    f"{str(fasta)!r} (e.g. {missing_chroms[:5]}). The FASTA "
+                    f"and annotation must use the same chromosome naming "
+                    f"(e.g. both 'chr1' or both '1')."
+                )
             df["RTS_stage"] = [
                 _detect_rts(fa, info=query_idx[tx_id]) for tx_id in df.index
             ]
@@ -970,7 +986,7 @@ def _check_repeat_pat(
     seq_exon: str,
     seq_intron: str,
     min_match: int,
-    allow_mismatch: bool = False,
+    allow_mismatch: bool = True,
 ) -> bool:
     """Seed-and-extend repeat search, faithfully ported from SQANTI3
     :func:`checkForRepeatPat` in ``src/utilities/rt_switching.py``.
@@ -1058,7 +1074,7 @@ def _detect_rts(
     info: dict,
     min_match: int = 8,
     wiggle: int = 1,
-    allow_mismatch: bool = False,
+    allow_mismatch: bool = True,
 ) -> str:
     """Reverse-transcription switching per SQANTI3's algorithm.
 
@@ -1084,8 +1100,10 @@ def _detect_rts(
         Bases allowed to shift on each side (default 1, matching
         SQANTI3 default).
     allow_mismatch
-        If True, tolerate ≤ 1 mismatch in the non-seed extension
-        (default False, matching SQANTI3 default).
+        If True, tolerate ≤ 1 mismatch in the non-seed extension.
+        Default True — SQANTI3's QC pipeline invokes RTS with ``-a``
+        (``process_rts`` in ``qc_computations.py``), so exact-match-only
+        (``False``) under-calls RTS relative to a real SQANTI3 run.
 
     Returns
     -------
@@ -1102,49 +1120,36 @@ def _detect_rts(
     for donor, acceptor in chain:
         # donor   = first intron base, 1-based (SQANTI3: sj.strpos)
         # acceptor = last  intron base, 1-based (SQANTI3: sj.endpos)
-        try:
-            if strand == "+":
-                # 3' end of 5' exon: cnt bp ending at donor - 1
-                exon_start_0b = donor - cnt + wiggle - 1
-                exon_end_0b = exon_start_0b + cnt
-                seq_exon = fa.fetch(
-                    chrom,
-                    max(0, exon_start_0b),
-                    exon_end_0b,
-                )
-                # 3' end of intron: cnt bp ending at acceptor
-                intron_start_0b = acceptor - cnt + wiggle
-                intron_end_0b = intron_start_0b + cnt
-                seq_intron = fa.fetch(
-                    chrom,
-                    max(0, intron_start_0b),
-                    intron_end_0b,
-                )
-            else:
-                # - strand: 5' end of the transcript is at higher
-                # genomic coords.  SQANTI3 fetches the raw genomic
-                # sequence and reverse-complements each window so both
-                # sequences are in 5'→3' orientation.
-                #
-                # Intron side (acceptor in transcription → near
-                # genomic start):
-                intron_start_0b = donor - wiggle - 1
-                seq_intron_raw = fa.fetch(
-                    chrom,
-                    max(0, intron_start_0b),
-                    intron_start_0b + cnt,
-                )
-                seq_intron = _reverse_complement(seq_intron_raw)
-                # Exon side (donor in transcription → near genomic end):
-                exon_start_0b = acceptor - wiggle
-                seq_exon_raw = fa.fetch(
-                    chrom,
-                    max(0, exon_start_0b),
-                    exon_start_0b + cnt,
-                )
-                seq_exon = _reverse_complement(seq_exon_raw)
-        except (KeyError, ValueError, OSError):
-            return ""
+        # Chromosome presence is validated up front by the caller, and
+        # start coordinates are clamped to 0, so fa.fetch does not raise
+        # here — a genuine fetch failure is left to propagate (fail loud)
+        # rather than silently blanking the RTS column.
+        if strand == "+":
+            # 3' end of 5' exon: cnt bp ending at donor - 1
+            exon_start_0b = donor - cnt + wiggle - 1
+            exon_end_0b = exon_start_0b + cnt
+            seq_exon = fa.fetch(chrom, max(0, exon_start_0b), exon_end_0b)
+            # 3' end of intron: cnt bp ending at acceptor
+            intron_start_0b = acceptor - cnt + wiggle
+            intron_end_0b = intron_start_0b + cnt
+            seq_intron = fa.fetch(chrom, max(0, intron_start_0b), intron_end_0b)
+        else:
+            # - strand: 5' end of the transcript is at higher genomic
+            # coords. SQANTI3 fetches the raw genomic sequence and
+            # reverse-complements each window so both sequences are in
+            # 5'→3' orientation.
+            # Intron side (acceptor in transcription → near genomic start):
+            intron_start_0b = donor - wiggle - 1
+            seq_intron_raw = fa.fetch(
+                chrom, max(0, intron_start_0b), intron_start_0b + cnt,
+            )
+            seq_intron = _reverse_complement(seq_intron_raw)
+            # Exon side (donor in transcription → near genomic end):
+            exon_start_0b = acceptor - wiggle
+            seq_exon_raw = fa.fetch(
+                chrom, max(0, exon_start_0b), exon_start_0b + cnt,
+            )
+            seq_exon = _reverse_complement(seq_exon_raw)
 
         seq_exon = seq_exon.upper()
         seq_intron = seq_intron.upper()
@@ -1161,18 +1166,19 @@ def _detect_intra_priming(
 ) -> bool:
     """≥ ``a_run`` A's (by count, not necessarily consecutive) in the
     ``window`` bp downstream of the 3' end. Matches SQANTI3's percentage
-    threshold (~60% ≈ 12/20)."""
+    threshold (~60% ≈ 12/20). ``a_run == 12`` over ``window == 20`` flags
+    at exactly 60% A, matching SQANTI3's rules-filter default
+    (``perc_A_downstream_TTS`` in [0, 59] → flag when ≥ 60%)."""
     strand = info["strand"]
     chrom = info["chrom"]
-    try:
-        if strand == "+":
-            seq = fa.fetch(chrom, info["tx_end"], info["tx_end"] + window)
-        else:
-            seq = fa.fetch(
-                chrom, max(0, info["tx_start"] - window - 1), info["tx_start"] - 1,
-            )
-            seq = seq.translate(_RC)[::-1]
-    except (KeyError, ValueError):
-        return False
+    # Chromosome presence is validated up front by the caller; a genuine
+    # fetch failure propagates rather than being silently read as "no A".
+    if strand == "+":
+        seq = fa.fetch(chrom, info["tx_end"], info["tx_end"] + window)
+    else:
+        seq = fa.fetch(
+            chrom, max(0, info["tx_start"] - window - 1), info["tx_start"] - 1,
+        )
+        seq = seq.translate(_RC)[::-1]
     seq = seq.upper()
     return seq.count("A") >= a_run

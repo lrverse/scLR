@@ -129,6 +129,51 @@ class TestComputePsi:
         assert "inclusion" in ldata_for_psi.mod["event"].layers
         assert "exclusion" in ldata_for_psi.mod["event"].layers
 
+    def test_se_psi_is_transcript_proportion_not_double_counted(
+        self, real_se_catalog
+    ):
+        # Known-truth regression for the asymmetric-event bias: the SE
+        # event has TWO inclusion junctions (from the 3-exon TX_A) and ONE
+        # exclusion junction (from the 2-exon TX_B). A cell with TX_A=4,
+        # TX_B=8 has true inclusion proportion 4/12 = 1/3. Summing the two
+        # inclusion junctions (the old bug) double-counts each TX_A read to
+        # 8 and reports 8/(8+8) = 0.5; averaging over inclusion junctions
+        # recovers the correct 1/3.
+        n_cells = 6
+        cells = [f"c_{i}" for i in range(n_cells)]
+        tx_ids = list(real_se_catalog.transcripts.index)
+        counts = np.zeros((n_cells, len(tx_ids)), dtype=np.float32)
+        counts[:, tx_ids.index("TX_A")] = 4.0
+        counts[:, tx_ids.index("TX_B")] = 8.0
+        gene_ad = AnnData(
+            X=sp.csr_matrix(counts.sum(axis=1, keepdims=True)),
+            obs=pd.DataFrame(index=cells),
+            var=pd.DataFrame(index=["G1"]),
+        )
+        tx_ad = AnnData(
+            X=sp.csr_matrix(counts),
+            obs=pd.DataFrame(index=cells),
+            var=pd.DataFrame({"gene_id": ["G1"] * len(tx_ids)}, index=tx_ids),
+        )
+        ld = LongData(
+            {"gene": gene_ad, "transcript": tx_ad}, catalog=real_se_catalog,
+        )
+        _attach_synthetic_junctions(ld)
+        pp.compute_psi(ld, min_total=0)
+
+        ev = ld.mod["event"]
+        etypes = ev.var["event_type"].astype(str).str.upper()
+        se_cols = np.where(
+            etypes.str.contains("SE") | etypes.str.contains("SKIP")
+        )[0]
+        se_col = int(se_cols[0]) if len(se_cols) else 0
+        psi = np.asarray(ev.X)[:, se_col]
+        assert np.allclose(psi, 1.0 / 3.0, atol=1e-4), (
+            f"SE PSI should equal the transcript proportion 1/3; got {psi[:3]}"
+        )
+        # Guard against re-introducing the sum-based double-count (→ 0.5).
+        assert not np.allclose(psi, 0.5, atol=1e-4)
+
     def test_auto_detects_exonic_boundary_junction_ids(self, ldata_for_psi):
         def to_exonic_boundary(jid: str) -> str:
             chrom, rest = jid.split(":", 1)

@@ -19,8 +19,12 @@ def _build_test_longdata(
 ) -> LongData:
     """LongData with a minimal catalog and synthetic counts.
 
-    Two genes with known UTR3 lengths: gene_A on + strand (long UTR ~500nt
-    in group A, short ~100nt in group B), gene_B on - strand.
+    gene_A on the + strand has two isoforms sharing a 5' start (1000):
+    tx_A1 ends at 2000 (proximal polyA → shorter 3' UTR, proxy 1000) and
+    tx_A2 ends at 2400 (distal polyA → longer 3' UTR, proxy 1400). Group A
+    favours the distal tx_A2 (longer UTR), group B the proximal tx_A1.
+    gene_B (- strand) has two isoforms sharing the same 3' terminus, so it
+    carries no differential-UTR signal (used only for shape coverage).
     """
     rng = np.random.default_rng(seed)
 
@@ -64,16 +68,16 @@ def _build_test_longdata(
         tx2junctions=tx2junctions,
     )
 
-    # Synthetic counts: two groups of cells with different isoform usage
-    # Group A (40 cells): favour tx_A2 (longer UTR), tx_B2 (shorter UTR on - strand)
-    # Group B (40 cells): favour tx_A1 (shorter UTR), tx_B1 (longer UTR on - strand)
+    # Synthetic counts: two groups of cells with different isoform usage.
+    # Group A favours tx_A2 (distal polyA → longer UTR); group B favours
+    # tx_A1 (proximal polyA → shorter UTR). gene_B isoforms share a 3' end.
     n_half = n_cells // 2
 
     counts_A = np.zeros((n_half, 4), dtype=np.float32)
     counts_B = np.zeros((n_half, 4), dtype=np.float32)
 
     for i in range(n_half):
-        # Group A: gene_A → bias toward tx_A2 (UTR=100), gene_B → bias toward tx_B2
+        # Group A: gene_A → bias toward tx_A2 (longer UTR, proxy 1400)
         total_A = rng.poisson(30)
         p = rng.dirichlet([1.0, 5.0])  # strong bias to tx_A2
         counts_A[i, 0:2] = rng.multinomial(total_A, p)
@@ -81,7 +85,7 @@ def _build_test_longdata(
         p = rng.dirichlet([1.0, 4.0])
         counts_A[i, 2:4] = rng.multinomial(total_B, p)
 
-        # Group B: gene_A → bias toward tx_A1 (UTR=500), gene_B → bias toward tx_B1
+        # Group B: gene_A → bias toward tx_A1 (shorter UTR, proxy 1000)
         total_A = rng.poisson(30)
         p = rng.dirichlet([5.0, 1.0])  # strong bias to tx_A1
         counts_B[i, 0:2] = rng.multinomial(total_A, p)
@@ -127,16 +131,19 @@ class TestUTR3Pipeline:
 
         tx = ld.mod["transcript"]
         utr3_vals = tx.var["utr3_length"]
-        # gene_A on + strand: gene_end(2500) - tx_end
-        #   tx_A1: 2500-2000 = 500
-        #   tx_A2: 2500-2400 = 100
-        # gene_B on - strand: tx_start - gene_start(3000)
-        #   tx_B1: 3000-3000 = 0  (tx starts at gene start)
-        #   tx_B2: 3000-3000 = 0
-        assert abs(utr3_vals["tx_A1"] - 500.0) < 1.0, f"tx_A1: {utr3_vals['tx_A1']}"
-        assert abs(utr3_vals["tx_A2"] - 100.0) < 1.0, f"tx_A2: {utr3_vals['tx_A2']}"
-        # gene_B tx_B1 and tx_B2 both start at 3000 → UTR3 = 0
-        assert abs(utr3_vals["tx_B1"] - 0.0) < 1.0, f"tx_B1: {utr3_vals['tx_B1']}"
+        # Proxy = distance from the gene 5' bound to the isoform 3'
+        # terminus (larger = more distal polyA = longer 3' UTR).
+        # gene_A on + strand: tx_end - gene_start(1000)
+        #   tx_A1: 2000-1000 = 1000  (proximal polyA, shorter UTR)
+        #   tx_A2: 2400-1000 = 1400  (distal polyA, longer UTR)
+        # gene_B on - strand: gene_end(5000) - tx_start
+        #   tx_B1: 5000-3000 = 2000
+        #   tx_B2: 5000-3000 = 2000  (both share the same 3' terminus)
+        assert abs(utr3_vals["tx_A1"] - 1000.0) < 1.0, f"tx_A1: {utr3_vals['tx_A1']}"
+        assert abs(utr3_vals["tx_A2"] - 1400.0) < 1.0, f"tx_A2: {utr3_vals['tx_A2']}"
+        assert abs(utr3_vals["tx_B1"] - 2000.0) < 1.0, f"tx_B1: {utr3_vals['tx_B1']}"
+        # tx_A2 (distal polyA) must score higher than tx_A1 (proximal).
+        assert utr3_vals["tx_A2"] > utr3_vals["tx_A1"]
 
     def test_utr3_length_matrix_shape(self):
         ld = _build_test_longdata(n_cells=60, seed=2)
@@ -160,16 +167,16 @@ class TestUTR3Pipeline:
         results = ld.mod["gene"].uns["differential_utr3"]["tables"]["results"]
         assert not results.empty, "Expected non-empty results"
 
-        # gene_A should be significant: group A favours tx_A2 → short UTR (~100)
-        #                                group B favours tx_A1 → long UTR (~500)
+        # gene_A should be significant: group A favours tx_A2 → longer UTR
+        #                                group B favours tx_A1 → shorter UTR
         gene_a = results.xs("gene_A", level="gene_id")
         assert gene_a["significant"].iloc[0], (
             f"gene_A should be significant; p_adj={gene_a['p_adj'].iloc[0]:.4f}, "
             f"delta={gene_a['delta_utr3'].iloc[0]:.1f}"
         )
-        # Group A (favours tx_A2 with UTR=100) should have shorter UTR than B
-        assert gene_a["delta_utr3"].iloc[0] < 0, (
-            f"Expected group A to have shorter UTR3 (negative delta); "
+        # Group A (favours the distal tx_A2) has the LONGER UTR → delta > 0.
+        assert gene_a["delta_utr3"].iloc[0] > 0, (
+            f"Expected group A to have longer UTR3 (positive delta); "
             f"got {gene_a['delta_utr3'].iloc[0]:.1f}"
         )
 

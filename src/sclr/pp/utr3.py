@@ -1,10 +1,19 @@
 """3' UTR length quantification for long-read single-cell data.
 
-Long reads span full transcripts, giving direct access to the distance
-between the stop codon and the polyA site — the 3' UTR length. This
-module computes per-transcript UTR lengths from a
-:class:`~lrdata.TranscriptCatalog`, then aggregates them to a per-cell,
-per-gene weighted-average matrix for downstream analysis.
+Long reads span full transcripts, giving direct access to each
+isoform's 3' terminus (polyA site). Absent CDS / stop-codon coordinates
+in the catalog, a *true* 3' UTR length (stop codon → polyA) cannot be
+computed, so this module reports a **direction-correct proxy**: the
+genomic distance from the gene's 5'-most bound to the isoform's 3'
+terminus. This proxy grows as the isoform uses a more distal polyA (a
+longer 3' UTR) and shrinks with proximal-polyA (3'-UTR-shortening)
+usage. Because the 5' anchor is a per-gene constant, it cancels in the
+between-group differences computed downstream, so the *delta* reported
+by :func:`sclr.tl.differential_utr3_length` equals the shift in
+weighted-average polyA position (positive = lengthening).
+
+Per-transcript proxies are aggregated to a per-cell, per-gene
+weighted-average matrix for downstream analysis.
 """
 
 from __future__ import annotations
@@ -13,9 +22,10 @@ from typing import Optional
 
 import numpy as np
 import pandas as pd
-import scipy.sparse as sp
 
 from lrdata import LongData
+
+from sclr._resolvers import resolve_counts_matrix
 
 
 __all__ = ["utr3_lengths", "utr3_length_matrix"]
@@ -32,14 +42,18 @@ def utr3_lengths(
     key_added: str = "utr3_length",
     copy: bool = False,
 ) -> Optional[LongData]:
-    """Compute per-transcript 3' UTR length from the catalog.
+    """Compute a per-transcript 3' UTR length proxy from the catalog.
 
-    Requires ``ldata.catalog`` to be set.  For each transcript in the
-    transcript modality, the 3' UTR length is the genomic distance
-    between the transcript end and the gene end (on the + strand) or
-    the gene start and the transcript start (on the − strand).  This
-    is the *gene-terminal distance* — the best available proxy when
-    CDS boundaries are absent.
+    Requires ``ldata.catalog`` to be set. For each transcript the proxy
+    is the genomic distance from the gene's 5'-most bound to the
+    isoform's 3' terminus — ``tx_end − gene_start`` on the + strand,
+    ``gene_end − tx_start`` on the − strand. This is a
+    **direction-correct** proxy: it increases with distal-polyA (longer
+    3' UTR) usage. It is *not* a true CDS-anchored 3' UTR length
+    (the catalog carries no stop codon) and, being a genomic distance,
+    includes introns; but for a fixed gene the 5' anchor is constant, so
+    it differs from the true 3' UTR length only by a per-gene offset that
+    cancels in the downstream between-group difference.
 
     The result is stored in ``ldata.mod["transcript"].var[key_added]``
     as a float column (NaN for transcripts whose annotation is missing).
@@ -78,10 +92,12 @@ def utr3_lengths(
         if gene_id not in gene_coords.index:
             continue
         g_row = gene_coords.loc[gene_id]
+        # Distance from the gene's 5'-most bound to the isoform's 3'
+        # terminus — increases with distal-polyA (longer 3' UTR) usage.
         if strand == "+":
-            utr3_len = float(g_row["end"]) - float(row["end"])
+            utr3_len = float(row["end"]) - float(g_row["start"])
         elif strand == "-":
-            utr3_len = float(row["start"]) - float(g_row["start"])
+            utr3_len = float(g_row["end"]) - float(row["start"])
         else:
             continue
         utr3_len = max(0.0, utr3_len)
@@ -94,7 +110,10 @@ def utr3_lengths(
 
     if "utr3_source" not in tx_ad.uns:
         tx_ad.uns["utr3_source"] = {}
-    tx_ad.uns["utr3_source"][key_added] = "catalog: gene-terminal distance"
+    tx_ad.uns["utr3_source"][key_added] = (
+        "catalog: gene-5'-anchored 3'-terminus distance "
+        "(proxy; larger = more distal polyA / longer 3' UTR)"
+    )
 
     return ldata if copy else None
 
@@ -168,7 +187,10 @@ def utr3_length_matrix(
         )
 
     # Resolve counts (accept fractional — EM-estimated counts are common).
-    X = _resolve_tx_counts(tx_ad, layer)
+    X = resolve_counts_matrix(
+        tx_ad, layer, caller="pp.utr3_length_matrix",
+        require_nonnegative_int=False,
+    )
     utr3 = tx_ad.var[utr3_col].to_numpy(dtype=np.float64)
     gene_ids = tx_ad.var["gene_id"].astype(str).to_numpy()
     gene_var_names = gene_ad.var_names.astype(str)
@@ -219,18 +241,3 @@ def _check_catalog(ldata: LongData) -> None:
             "TranscriptCatalog.from_gtf(...)` or pass "
             "build_catalog=True to the reader."
         )
-
-
-def _resolve_tx_counts(tx_ad, layer: Optional[str]) -> np.ndarray:
-    """Resolve transcript counts (accept fractional EM estimates)."""
-    if layer is None:
-        X = tx_ad.X
-    else:
-        if layer not in tx_ad.layers:
-            raise ValueError(
-                f"pp.utr3_length_matrix: layer {layer!r} not in "
-                f"transcript.layers."
-            )
-        X = tx_ad.layers[layer]
-    arr = X.toarray() if sp.issparse(X) else np.asarray(X)
-    return arr.astype(np.float64, copy=False)

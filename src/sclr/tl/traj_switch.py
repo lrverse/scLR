@@ -51,6 +51,7 @@ function does not accept ``obsm`` matrices in v0.2.
 
 from __future__ import annotations
 
+import hashlib
 import warnings
 from typing import Literal, Optional
 
@@ -85,13 +86,14 @@ def traj_switch(
     layer: Optional[str] = None,
     early_quantile: float = 0.3,
     late_quantile: float = 0.3,
-    min_cells_per_gene_per_lineage: int = 30,
+    min_cells_per_gene_per_lineage: int = 40,
     min_gene_total_per_cell: int = 1,
     n_pseudotime_bins: int = 20,
     smoothing: SmoothingMethod = "savgol",
     smoothing_window: int = 7,
     smoothing_polyorder: int = 2,
     fdr_threshold: float = 0.05,
+    random_state: int = 0,
     key_added: str = "traj_switch",
     copy: bool = False,
 ) -> Optional[LongData]:
@@ -134,9 +136,10 @@ def traj_switch(
         Per-(gene, lineage) cell-count floor. After filtering to cells
         with ``gene_total ≥ min_gene_total_per_cell`` (see next), the
         gene is skipped on that lineage if fewer than this many cells
-        survive. The early / late subset sizes must each be ``≥ 5``
-        — derived from this floor and ``early_quantile`` /
-        ``late_quantile``.
+        survive. Split-half selection halves each side, so each half of
+        the early / late subset must be ``≥ 5`` cells; the floor is
+        validated to be ``≥ ceil(10 / min(early_quantile, late_quantile))``
+        at config time.
     min_gene_total_per_cell
         A per-cell-per-gene filter applied *before* dominance pair
         selection. Cells with fewer than this many summed transcript
@@ -162,6 +165,11 @@ def traj_switch(
         BH-FDR threshold for the ``significant`` flag. BH is applied
         **per lineage stratum** (so each lineage gets honest local FDR
         rather than mixing strata).
+    random_state
+        Seed for the split-half partition that separates pair selection
+        from the BB-LRT. Each (gene, lineage) derives a distinct but
+        deterministic split from this seed, so results are fully
+        reproducible across runs. Default ``0``.
     key_added
         Key written into ``ldata.mod['gene'].uns[key_added]``.
     copy
@@ -240,7 +248,7 @@ def traj_switch(
         ``early_quantile + late_quantile > 1``;
         any quantile not in ``(0, 1]``;
         ``min_cells_per_gene_per_lineage`` below
-        ``ceil(5 / min(early_quantile, late_quantile))``;
+        ``ceil(10 / min(early_quantile, late_quantile))``;
         ``min_gene_total_per_cell < 1``;
         ``smoothing_window`` ≤ ``smoothing_polyorder`` or not odd;
         ``n_pseudotime_bins < 3``;
@@ -327,6 +335,7 @@ def traj_switch(
                 smoothing=smoothing,
                 smoothing_window=smoothing_window,
                 smoothing_polyorder=smoothing_polyorder,
+                random_state=random_state,
             )
             if row is None:
                 continue
@@ -359,6 +368,7 @@ def traj_switch(
             "smoothing_window": int(smoothing_window),
             "smoothing_polyorder": int(smoothing_polyorder),
             "fdr_threshold": float(fdr_threshold),
+            "random_state": int(random_state),
         },
         tables={"results": results_df},
         source_modality=modality,
@@ -459,19 +469,21 @@ def _validate_inputs(
             "≤ 1 (default 0.3 + 0.3 = 0.6 with a 40 % middle exclusion "
             "zone gives the sharpest contrast)."
         )
-    # Per-gene check inside the loop hard-requires ≥ 5 cells on each side
-    # of the BB-LRT. Use that to derive a sensible minimum here so the
-    # user discovers the constraint at config time, not silently per-gene.
+    # Split-half halves each side, and the per-gene guard hard-requires
+    # ≥ 5 cells in each *half* (so ≥ 10 cells per side). Derive the
+    # minimum here so the user discovers the constraint at config time,
+    # not silently per-gene.
     smaller_q = min(early_quantile, late_quantile)
-    required_min = int(np.ceil(5.0 / smaller_q))
+    required_min = int(np.ceil(10.0 / smaller_q))
     if min_cells_per_gene_per_lineage < required_min:
         raise ValueError(
             f"tl.traj_switch: min_cells_per_gene_per_lineage="
             f"{min_cells_per_gene_per_lineage} is too small for "
             f"early_quantile={early_quantile} / late_quantile="
-            f"{late_quantile}. Each side of the BB-LRT needs ≥ 5 cells, so "
+            f"{late_quantile}. Split-half needs ≥ 5 cells in each half of "
+            f"each side (≥ 10 cells per side), so "
             f"min_cells_per_gene_per_lineage must be ≥ {required_min} "
-            "(= ceil(5 / min(early, late))). Either raise the cell-count "
+            "(= ceil(10 / min(early, late))). Either raise the cell-count "
             "floor or widen the quantile fractions."
         )
     if min_gene_total_per_cell < 1:
@@ -642,6 +654,7 @@ def _test_one_gene(
     smoothing: str,
     smoothing_window: int,
     smoothing_polyorder: int,
+    random_state: int,
 ) -> Optional[dict]:
     """Run the BB-LRT + switch-point localisation for one (gene, lineage).
 
@@ -665,9 +678,9 @@ def _test_one_gene(
     # boolean mask preserves that order — pt_v is still ascending.
 
     # Subset sizes — input validation in _validate_inputs guarantees
-    # that n_valid (≥ min_cells_per_gene_per_lineage ≥ ceil(5/min(q))) is
-    # large enough that both halves end up with ≥ 5 cells, so the LRT
-    # has informative power.
+    # that n_valid (≥ min_cells_per_gene_per_lineage ≥ ceil(10/min(q))) is
+    # large enough that both split-half sides end up with ≥ 5 cells, so
+    # the LRT retains informative power.
     n_early = max(1, int(round(n_valid * early_quantile)))
     n_late = max(1, int(round(n_valid * late_quantile)))
     # Defensive clamp against pathological rounding (e.g. early+late = 1
@@ -681,9 +694,15 @@ def _test_one_gene(
 
     # Split-half to avoid post-selection bias: use one random half to
     # pick the (incumbent, challenger) pair and the other to test it.
-    rng_split = np.random.default_rng(
-        hash(gene_id + str(lineage)) & 0xFFFF_FFFF
-    )
+    # Seed from a stable digest (Python's builtin hash() is salted per
+    # process, so it would make the split — and thus the p-value —
+    # non-reproducible across runs); XOR with random_state so each gene
+    # gets a distinct-but-deterministic split.
+    _digest = hashlib.blake2b(
+        f"{gene_id}\x00{lineage}".encode(), digest_size=8
+    ).digest()
+    _seed = (int(random_state) ^ int.from_bytes(_digest, "little")) & 0xFFFF_FFFF
+    rng_split = np.random.default_rng(_seed)
     early_idx = rng_split.permutation(n_early)
     late_idx = rng_split.permutation(n_late)
     half_early = n_early // 2

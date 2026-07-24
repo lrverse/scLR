@@ -28,11 +28,13 @@ Methods
     LR statistic, χ² df = ``K·(n_groups-1)``.
 
 ``"pseudobulk_glm"``
-    Aggregate counts to one pseudobulk per cell-group, fit
-    a per-transcript Poisson GLM with the gene total as an offset, test the
-    group coefficient. Robust to read-depth variation; needs replication
-    to be principled (we run it even on a single cell pool, with the
-    obvious caveat).
+    Aggregate counts to one pseudobulk per (sample, group), fit a
+    per-transcript Poisson GLM with the per-sample gene total as an
+    offset, and test the group coefficient. Requires ``sample=`` (real
+    biological replicates); it raises rather than fitting a single
+    saturated 2-point model (Squair 2021, "cells are not replicates").
+    Poisson does not model overdispersion between replicate pseudobulks,
+    so it is mildly anti-conservative — treat borderline hits with care.
 """
 
 from __future__ import annotations
@@ -374,8 +376,10 @@ def _dtu_dirichlet_multinomial(
     Returns a dict with ``statistic``, ``p_value``, ``effect_size``
     (TU_diff at the most-shifted isoform), ``p_transcript_min`` (the
     smallest per-transcript p-value across non-``other`` isoforms,
-    BH-correctable downstream), and ``alpha_a`` / ``alpha_b`` for
-    inspection. ``None`` if either group fails the read floor.
+    already Bonferroni-adjusted for the ``K-1`` within-gene tests so it
+    is BH-correctable across genes downstream), and ``alpha_a`` /
+    ``alpha_b`` for inspection. ``None`` if either group fails the read
+    floor.
 
     Uses the Minka fitter in ``sclr._stats._dm``; SCOTCH uses
     L-BFGS-B. The fitters disagree in convergence speed but agree to

@@ -34,6 +34,7 @@ quantification refit verbatim (whether or not it became ``.X``).
 
 from __future__ import annotations
 
+import warnings
 from typing import Iterable, Literal, Optional
 
 import numpy as np
@@ -175,8 +176,7 @@ def refit_quantification(
         t for t in tx_ad.var_names if t not in catalog_tx_kept
     ]
     if zeroed and mode == "replace":
-        import warnings as _warnings
-        _warnings.warn(
+        warnings.warn(
             f"pp.refit_quantification: {len(zeroed)} transcripts in the "
             f"catalog were not quantified by the refit model and will be "
             f"set to 0 in .X (mode='replace'). First few: {zeroed[:5]!r}. "

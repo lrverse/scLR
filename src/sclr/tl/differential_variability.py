@@ -155,8 +155,10 @@ def differential_variability(
         cb = c_all[valid_b]
         if ca.shape[0] < min_cells_per_group or cb.shape[0] < min_cells_per_group:
             continue
-        ra = rho_only(ca, min_cells=min_cells_per_group)
-        rb = rho_only(cb, min_cells=min_cells_per_group)
+        # max_iter must match the null replicates below (200) so the
+        # observed and permuted ρ estimators are identically converged.
+        ra = rho_only(ca, min_cells=min_cells_per_group, max_iter=200)
+        rb = rho_only(cb, min_cells=min_cells_per_group, max_iter=200)
         if ra is None or rb is None:
             continue
         delta_obs = rb - ra

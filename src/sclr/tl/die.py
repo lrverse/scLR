@@ -757,7 +757,8 @@ def _dpi_top2_winning_sum(
 ) -> tuple[float, Optional[str], Optional[str]]:
     """scisorseqr ``deltaPI``: ±max(top-2 positive Δ sum, |top-2 negative Δ sum|).
 
-    Faithful port of ``IsoformTest.R`` lines 73-85. Returns
+    Adapted from ``IsoformTest.R`` lines 73-85 (see the note below for
+    the one deliberate deviation from its literal output). Returns
     ``(signed_dpi, contributor_1, contributor_2)``. Contributors are
     reported in Δ ascending order — matching the R behavior where
     ``filter(delta %in% x) %>% select(IsoID)`` follows the parent

@@ -11,10 +11,10 @@ cell. This captures cross-gene isoform covariation — isoforms from
 different genes that are used together (e.g. isoforms from the same
 pathway, or cell-state-specific isoform programs).
 
-The default pipeline uses **hierarchical clustering** (pure scipy, zero
-extra dependencies). When the ``[coordination]`` extras are installed,
-``detect_modules="leiden"`` uses igraph+leidenalg community detection
-for comparison.
+Module detection uses **hierarchical clustering** on ``1 - TOM`` (pure
+scipy, zero extra dependencies), cut to a fixed ``≈ sqrt(n)`` clusters —
+a deliberately simplified stand-in for WGCNA's average-linkage +
+dynamic-tree-cut.
 
 Storage: results land in ``ldata.mod[modality].uns[key_added]``.
 When the feature axis is a subset of ``mod.var_names``, the adjacency
@@ -23,11 +23,10 @@ is also written to ``mod.varp[key_added]``.
 
 from __future__ import annotations
 
-from typing import Literal, Optional, Sequence
+from typing import Optional
 
 import numpy as np
 import pandas as pd
-import scipy.sparse as sp
 from scipy.cluster.hierarchy import fcluster, linkage
 
 from lrdata import LongData
@@ -86,9 +85,12 @@ def isoform_coexpression(
         Minimum number of non-NaN cells a pair must share for its
         correlation to be kept.
     soft_power
-        WGCNA soft-threshold power :math:`\\beta`. The adjacency is
-        :math:`a_{ij} = |r_{ij}|^\\beta`. Set to ``None`` for hard
-        thresholding (uses ``min_corr`` directly). Default 6.
+        WGCNA soft-threshold power :math:`\\beta` (fixed, not chosen by a
+        scale-free-topology fit). The adjacency is
+        :math:`a_{ij} = |r_{ij}|^\\beta` for pairs with
+        :math:`|r_{ij}| \\ge` ``min_corr`` (a hard pre-filter that keeps
+        the network sparse), and 0 otherwise. Set to ``None`` to use the
+        raw :math:`|r_{ij}|` as the weight instead. Default 6.
     min_module_size
         Minimum number of isoforms per module. Smaller clusters are
         dissolved (labelled ``-1``).
@@ -152,16 +154,31 @@ def isoform_coexpression(
     )
     gene_groups = resolve_gene_groups(tx_ad)
 
+    # Canonical param record — reused for both the empty and full payloads
+    # (never pass locals(): it would serialize the AnnData and count matrix
+    # into uns).
+    params = {
+        "modality": modality,
+        "layer": layer,
+        "min_cells": min_cells,
+        "min_total_count": min_total_count,
+        "min_shared_cells": min_shared_cells,
+        "soft_power": soft_power,
+        "min_corr": min_corr,
+        "min_module_size": min_module_size,
+        "max_isoforms": max_isoforms,
+    }
+
     # --- build isoform proportion matrix ----------------------------------
     prop_df = _build_isoform_proportion_matrix(
-        counts, gene_groups, tx_ad.var_names,
+        counts, gene_groups, tx_ad.var_names, tx_ad.obs_names,
         min_cells=min_cells, min_total_count=min_total_count,
         max_isoforms=max_isoforms,
     )
 
     n_iso = prop_df.shape[1]
     if n_iso < 4:
-        _write_empty(tx_ad, key_added, params=locals(), n_isoforms=n_iso)
+        _write_empty(tx_ad, key_added, params=params, n_isoforms=n_iso)
         return ldata if copy else None
 
     # --- all-pairs Spearman -----------------------------------------------
@@ -170,7 +187,7 @@ def isoform_coexpression(
     )
 
     if corr_df.empty:
-        _write_empty(tx_ad, key_added, params=locals(), n_isoforms=n_iso)
+        _write_empty(tx_ad, key_added, params=params, n_isoforms=n_iso)
         return ldata if copy else None
 
     # --- build isoform → gene lookup from var ----------------------------
@@ -187,12 +204,11 @@ def isoform_coexpression(
     )
 
     if edge_df.empty:
-        _write_empty(tx_ad, key_added, params=locals(), n_isoforms=n_iso)
+        _write_empty(tx_ad, key_added, params=params, n_isoforms=n_iso)
         return ldata if copy else None
 
     # --- TOM --------------------------------------------------------------
     isoform_list = list(prop_df.columns)
-    idx_map = {tx_id: i for i, tx_id in enumerate(isoform_list)}
     tom = _compute_tom(adj)
 
     # --- module detection -------------------------------------------------
@@ -206,28 +222,21 @@ def isoform_coexpression(
     module_stats_rows = []
     for mid in sorted(modules):
         members = modules[mid]
+        within = edge_df.loc[
+            edge_df["feature1"].isin(members) & edge_df["feature2"].isin(members),
+            "weight",
+        ]
         module_stats_rows.append({
             "module": int(mid),
             "n_isoforms": len(members),
             "isoforms": ",".join(members),
-            "mean_degree": float(
-                np.mean([
-                    float(edge_df.loc[
-                        (edge_df["feature1"].isin(members))
-                        & (edge_df["feature2"].isin(members)),
-                        "weight",
-                    ].mean()) if not edge_df.loc[
-                        (edge_df["feature1"].isin(members))
-                        & (edge_df["feature2"].isin(members)),
-                    ].empty else 0.0
-                ])
-            ),
+            "mean_edge_weight": float(within.mean()) if not within.empty else 0.0,
         })
     if module_stats_rows:
         module_stats = pd.DataFrame(module_stats_rows).set_index("module")
     else:
         module_stats = pd.DataFrame(
-            columns=["n_isoforms", "isoforms", "mean_degree"],
+            columns=["n_isoforms", "isoforms", "mean_edge_weight"],
             index=pd.Index([], name="module"),
         )
 
@@ -247,18 +256,6 @@ def isoform_coexpression(
         "n_modules": len(modules),
     }
 
-    params = {
-        "modality": modality,
-        "layer": layer,
-        "min_cells": min_cells,
-        "min_total_count": min_total_count,
-        "min_shared_cells": min_shared_cells,
-        "soft_power": soft_power,
-        "min_corr": min_corr,
-        "min_module_size": min_module_size,
-        "max_isoforms": max_isoforms,
-    }
-
     tables = {
         "edges": edge_df,
         "modules": modules_df,
@@ -276,18 +273,17 @@ def isoform_coexpression(
     )
 
     # --- write varp (subset of var_names) ---------------------------------
+    # All isoforms are guaranteed to be in var_names (the guard below), so
+    # edge_table_to_varp cannot fail on unknown features; let any other
+    # error surface rather than silently dropping the varp.
     if not edge_df.empty and set(isoform_list).issubset(set(tx_ad.var_names)):
-        try:
-            edge_table_to_varp(
-                tx_ad, edges=edge_df,
-                key=key_added,
-                feature_id_cols=("feature1", "feature2"),
-                weight_col="weight",
-                symmetric=True,
-            )
-        except ValueError:
-            # Some edges reference isoforms outside var_names — skip varp.
-            pass
+        edge_table_to_varp(
+            tx_ad, edges=edge_df,
+            key=key_added,
+            feature_id_cols=("feature1", "feature2"),
+            weight_col="weight",
+            symmetric=True,
+        )
 
     return ldata if copy else None
 
@@ -301,6 +297,7 @@ def _build_isoform_proportion_matrix(
     counts: np.ndarray,
     gene_groups: dict[str, np.ndarray],
     var_names,
+    obs_names,
     *,
     min_cells: int,
     min_total_count: float,
@@ -308,14 +305,15 @@ def _build_isoform_proportion_matrix(
 ) -> pd.DataFrame:
     """Compute per-cell isoform proportions within each gene.
 
-    Returns a (cells × isoforms) DataFrame where each value is
-    ``count / total_for_gene``, NaN where the gene total is below
-    ``min_total_count``. Isoforms are filtered to those detected in
+    Returns a (cells × isoforms) DataFrame indexed by ``obs_names`` where
+    each value is ``count / total_for_gene``, NaN where the gene total is
+    below ``min_total_count``. Isoforms are filtered to those detected in
     ≥ ``min_cells`` cells, then truncated to ``max_isoforms`` by
     detection rate.
     """
     n_cells = counts.shape[0]
     var_names = list(var_names)
+    obs_index = pd.Index(obs_names)
 
     # Detection filter
     detected = (counts > 0).sum(axis=0)
@@ -329,7 +327,7 @@ def _build_isoform_proportion_matrix(
         n_pass = len(keep_indices)
 
     if n_pass == 0:
-        return pd.DataFrame(index=range(n_cells))
+        return pd.DataFrame(index=obs_index)
 
     # Build gene-group lookup for kept isoforms
     tx_to_gene = {}
@@ -361,7 +359,7 @@ def _build_isoform_proportion_matrix(
         valid = total >= min_total_count
         prop_arr[valid, j] = counts[valid, ci_int] / np.maximum(total[valid], 1.0)
 
-    return pd.DataFrame(prop_arr, columns=kept_isoform_names)
+    return pd.DataFrame(prop_arr, columns=kept_isoform_names, index=obs_index)
 
 
 def _build_adjacency_and_edges(
@@ -447,25 +445,14 @@ def _compute_tom(adj: np.ndarray) -> np.ndarray:
     if n < 2:
         return adj.copy()
 
-    # L = \\sum_k a_{ik} a_{kj} for all (i, j)
-    L = adj @ adj  # (n, n) — matrix multiply gives pairwise overlap
-
-    tom = np.zeros_like(adj)
-    for i in range(n):
-        ki = k[i]
-        if ki == 0.0:
-            continue
-        for j in range(i + 1, n):
-            kj = k[j]
-            if kj == 0.0:
-                continue
-            num = adj[i, j] + L[i, j]
-            denom = min(ki, kj) + 1.0 - adj[i, j]
-            if denom > 0:
-                val = num / denom
-                tom[i, j] = val
-                tom[j, i] = val
-    # Diagonal = 1
+    # L[i, j] = Σ_u a_iu·a_uj. adj has a zero diagonal, so the u=i and u=j
+    # terms vanish automatically — L is exactly the WGCNA numerator sum.
+    L = adj @ adj
+    num = adj + L
+    # denom = min(k_i, k_j) + 1 − a_ij. Since a_ij ≤ min(k_i, k_j) (each
+    # degree includes the a_ij edge), denom ≥ 1 > 0 everywhere.
+    denom = np.minimum.outer(k, k) + 1.0 - adj
+    tom = num / denom
     np.fill_diagonal(tom, 1.0)
     return tom
 
@@ -475,28 +462,29 @@ def _detect_modules_hierarchical(
     isoform_list: list[str],
     min_module_size: int,
 ) -> dict[int, list[str]]:
-    """Detect modules via Ward hierarchical clustering.
+    """Detect modules via hierarchical clustering on ``1 - TOM``.
 
-    Uses ``scipy.cluster.hierarchy.linkage`` with Ward's method on the
-    distance ``1 - TOM``, then cuts the tree via ``fcluster`` with a
-    dynamic height chosen to produce moderate-sized modules.
+    This is a deliberately simplified take on WGCNA's module detection
+    (which uses average linkage + a dynamic tree cut). scLR instead cuts
+    the tree to a fixed ``≈ sqrt(n)`` clusters via
+    ``fcluster(criterion="maxclust")``; with that fixed cut, Ward linkage
+    yields better-separated modules than average linkage (which tends to
+    chain everything into one cluster when the height is not adaptive).
 
-    Clusters smaller than ``min_module_size`` are assigned to the
-    background (``-1``, discarded from the output).
+    Clusters smaller than ``min_module_size`` are dissolved (dropped
+    from the output).
     """
     n = len(isoform_list)
     if n < 2:
         return {}
 
-    # Distance: 1 - TOM (TOM ∈ [0, 1], so distance ∈ [0, 1])
+    # Dissimilarity: 1 - TOM (TOM ∈ [0, 1], so dissimilarity ∈ [0, 1])
     dist = 1.0 - tom
-    # Ward's method on condensed distance matrix
+    # Ward linkage on the condensed upper-triangle distance vector
     condensed = dist[np.triu_indices(n, k=1)]
     Z = linkage(condensed, method="ward")
 
-    # Cut height: aim for modules of roughly sqrt(n) on average.
-    # fcluster with criterion='maxclust' gives approximately that many
-    # clusters.
+    # Fixed maxclust cut: ≈ sqrt(n) clusters.
     target_clusters = max(2, int(np.sqrt(n)))
     labels = fcluster(Z, t=target_clusters, criterion="maxclust")
 
@@ -577,7 +565,7 @@ def _write_empty(
         ]),
         "modules": pd.DataFrame(columns=["feature_id", "module"]),
         "module_stats": pd.DataFrame(
-            columns=["n_isoforms", "isoforms", "mean_degree"],
+            columns=["n_isoforms", "isoforms", "mean_edge_weight"],
             index=pd.Index([], name="module"),
         ),
         "module_eigengenes": pd.DataFrame(index=pd.Index([], name="cell_id")),
@@ -587,13 +575,11 @@ def _write_empty(
         "n_edges": 0,
         "n_modules": 0,
     }
-    param_dict = {k: v for k, v in params.items()
-                  if k != "ldata" and not k.startswith("_")}
     write_uns_payload(
         tx_ad, key_added,
-        params=param_dict,
+        params=params,
         tables=tables,
-        source_modality=param_dict.get("modality", "transcript"),
+        source_modality=params.get("modality", "transcript"),
         feature_axis="transcript",
         summary=summary,
     )
