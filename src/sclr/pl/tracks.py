@@ -6,10 +6,11 @@ non-coding transcripts), introns as connecting lines with strand
 arrows. Transcripts are ranked by exonic length (longest on top).
 
 Coordinates are authored in **true genomic space**; intron compression
-is supplied by :func:`ggtracks.scale_x_genomic` (wrapping
-``lrdata`` ``GenomicMapper``), so the x axis shows genomic tick labels
-while long introns are compressed — without it, real genes >50 kb leave
-exons as sub-pixel slivers.
+is supplied by :func:`ggtracks.scale_x_genomic` over a
+:class:`ggtracks.GenomicMapper` built from the gene's exon union in the
+``lrdata`` catalog (via :func:`~sclr.pl._coords.mapper_from_gene`), so the
+x axis shows genomic tick labels while long introns are compressed —
+without it, real genes >50 kb leave exons as sub-pixel slivers.
 
 This is a Biobabel (ggplot2-python) figure: it returns a composable
 ``ggplot`` rather than a matplotlib ``Axes``. The per-transcript
@@ -39,7 +40,7 @@ from ggtracks import (
     to_intron,
     scale_x_genomic,
 )
-from ggtracks import finalize_gg
+from ggtracks import finalize_gg, natural_height
 from ggtracks import theme_tracks, PUB_BASE_SIZE
 
 
@@ -265,4 +266,4 @@ def tracks(
             data=lab_df, inherit_aes=False, hjust=0.0, size=2.6,
         )
 
-    return finalize_gg(p, show=show, save=save, height=0.24 * len(tx_ids) + 0.6)
+    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 0.24 * len(tx_ids))

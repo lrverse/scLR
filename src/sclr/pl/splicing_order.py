@@ -24,7 +24,7 @@ import ggplot2_py as gg
 from grid_py import arrow as _arrow, Unit as _Unit
 
 from lrdata import LongData
-from ggtracks import finalize_gg
+from ggtracks import finalize_gg, natural_height
 from ggtracks import theme_tracks, PUB_BASE_SIZE
 
 
@@ -180,7 +180,7 @@ def splicing_order_arrows(
         + gg.theme(axis_text_y=gg.element_blank(), axis_ticks_y=gg.element_blank(),
                    axis_text_x=gg.element_blank(), axis_ticks_x=gg.element_blank())
     )
-    return finalize_gg(p, show=show, save=save, height=max(1.6, 0.2 * n_lanes + 0.8))
+    return finalize_gg(p, show=show, save=save, height=natural_height(p) + max(1.1, 0.2 * n_lanes + 0.3))
 
 
 def _extract_results(payload) -> pd.DataFrame:

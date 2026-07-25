@@ -33,7 +33,7 @@ from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from ggtracks import scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
-from ggtracks import finalize_gg
+from ggtracks import finalize_gg, natural_height
 from sclr.pl._utils import (
     ordered_categories,
     require_catalog,
@@ -179,7 +179,7 @@ def tss_arch(
             + gg.guides(colour=gg.guide_legend(ncol=ncol, override_aes={"size": 1.5}))
         )
         extra_h = 0.16 * nrow + 0.2
-    return finalize_gg(p, show=show, save=save, height=2.0 + extra_h)
+    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 1.5 + extra_h)
 
 
 def _fmt_count(v: float, normalize: str) -> str:

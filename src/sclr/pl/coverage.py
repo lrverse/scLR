@@ -31,7 +31,7 @@ from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr.pl._utils import require_catalog
 from ggtracks import scale_x_genomic, theme_tracks, PUB_BASE_SIZE
-from ggtracks import finalize_gg
+from ggtracks import finalize_gg, natural_height
 
 
 Normalize = Optional[Literal["cpm", "max"]]
@@ -212,7 +212,7 @@ def coverage(
     )
     if fill_values:
         p = p + gg.scale_fill_manual(values=fill_values)
-    return finalize_gg(p, show=show, save=save, height=0.5 * n_panels + 0.4)
+    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 0.5 * n_panels)
 
 
 def _resolve_clusters(

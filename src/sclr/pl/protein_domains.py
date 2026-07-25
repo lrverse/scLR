@@ -25,7 +25,7 @@ from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import require_catalog
 from ggtracks import geom_range, track_palettes, theme_tracks, PUB_BASE_SIZE
-from ggtracks import finalize_gg
+from ggtracks import finalize_gg, natural_height
 
 
 def protein_domains(
@@ -124,7 +124,7 @@ def protein_domains(
     )
     if not show_aa_ticks:
         p = p + gg.theme(axis_text_x=gg.element_blank(), axis_ticks_x=gg.element_blank())
-    return finalize_gg(p, show=show, save=save, height=0.26 * len(transcripts) + 0.5)
+    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 0.26 * len(transcripts))
 
 
 def _cds_aa_lengths(catalog, transcripts: Sequence[str]) -> dict[str, int]:

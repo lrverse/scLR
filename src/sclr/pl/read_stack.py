@@ -40,7 +40,7 @@ from ggtracks import (
     geom_range, geom_intron, scale_x_genomic, track_palettes,
     theme_tracks, PUB_BASE_SIZE,
 )
-from ggtracks import finalize_gg
+from ggtracks import finalize_gg, natural_height
 
 
 ClusterBy = Literal["intron_chain", "tss", "polya", "none"]
@@ -222,7 +222,7 @@ def _assemble_read_stack(
         + theme_tracks(base_size)
         + gg.theme(axis_text_y=gg.element_blank(), axis_ticks_y=gg.element_blank())
     )
-    return finalize_gg(p, show=show, save=save, height=sum(panel_heights) + 0.4)
+    return finalize_gg(p, show=show, save=save, height=natural_height(p) + sum(panel_heights))
 
 
 # ---------------------------------------------------------------------------

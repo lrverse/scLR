@@ -31,7 +31,7 @@ from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr.pl._utils import get_groupby_values, ordered_categories, require_catalog
 from ggtracks import geom_junction, scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
-from ggtracks import finalize_gg
+from ggtracks import finalize_gg, natural_height
 
 _REGION_RE = re.compile(r"^(?P<chrom>[^:]+):(?P<start>[\d,]+)-(?P<end>[\d,]+)$")
 
@@ -143,7 +143,7 @@ def _sashimi_plot(df, group_labels, mapper, *, title, palette, annotate_counts,
         lab = _dodge_count_labels(lab, mapper)
         p = p + gg.geom_text(gg.aes(x="xmid", y="ymid", label="label"),
                              data=lab, inherit_aes=False, size=1.85)
-    return finalize_gg(p, show=show, save=save, height=0.72 * len(cats) + 0.5)
+    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 0.72 * len(cats))
 
 
 def sashimi(

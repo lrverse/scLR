@@ -27,7 +27,7 @@ def mapper_from_gene(
     intron_scale: float = 0.15,
     target_gap_width: int = 100,
     intron_min: int = 20,
-    exon_scale: float | Literal["none"] = 1.0,
+    exon_scale: float = 1.0,
     collapse_introns: bool = True,
     pad: int = 0,
 ) -> GenomicMapper:

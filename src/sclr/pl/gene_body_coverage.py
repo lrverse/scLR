@@ -28,7 +28,7 @@ import ggplot2_py as gg
 
 from lrdata import LongData
 from ggtracks import track_palettes, theme_tracks, PUB_BASE_SIZE
-from ggtracks import finalize_gg
+from ggtracks import finalize_gg, natural_height
 
 
 def gene_body_coverage(
@@ -122,4 +122,4 @@ def gene_body_coverage(
                   x="Position along transcript (5' → 3')", y=ylab)
         + theme_tracks(base_size)
     )
-    return finalize_gg(p, show=show, save=save, height=2.0)
+    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 1.5)

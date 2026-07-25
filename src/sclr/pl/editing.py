@@ -49,7 +49,7 @@ from sclr.pl._utils import (
     require_catalog,
 )
 from ggtracks import scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
-from ggtracks import finalize_gg
+from ggtracks import finalize_gg, natural_height
 
 __all__ = ["editing_pie", "editing_track"]
 
@@ -198,7 +198,7 @@ def editing_track(
                   y="mean editing ratio")
         + theme_tracks(base_size)
     )
-    return finalize_gg(p, show=show, save=save, height=1.7)
+    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 1.2)
 
 
 def editing_pie(
