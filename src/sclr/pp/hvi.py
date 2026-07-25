@@ -16,6 +16,7 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 
 
 def highly_variable_isoforms(
@@ -66,7 +67,7 @@ def highly_variable_isoforms(
 
             raise ValueError("pp.highly_variable_isoforms" + f" requires modality {modality!r}.")
         adata = data.mod[modality]
-        gene_modality_for_filter = data.mod["gene"] if min_mean_gene_count > 0 else None
+        gene_modality_for_filter = gene_modality(data) if min_mean_gene_count > 0 else None
     else:
         raise TypeError(
             f"highly_variable_isoforms: expected AnnData or LongData, got "

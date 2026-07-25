@@ -18,7 +18,7 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr import LongData, attach_gene_sr, read_scalpel, read_visium_sr
-from sclr.core.io import VAR_GENE_SR_COLS
+from sclr.core.readers import VAR_GENE_SR_COLS
 from sclr.bam.apa import VAR_APA_COLS
 
 

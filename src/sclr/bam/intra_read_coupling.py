@@ -70,6 +70,8 @@ from scipy.stats import chi2_contingency, fisher_exact
 
 from sclr._stats._testing import bh_fdr
 from sclr.bam._resolve import resolve_bam_context
+from sclr.bam._bc import build_bam_bc_to_cell_from_obs
+from sclr.bam._resolve import resolve_bam_slices
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam.junction import _iter_introns
@@ -702,3 +704,113 @@ def _write_payload(
         "summary": summary,
     }
     ldata.uns[key_added] = payload
+
+
+def collect_read_event_matrix(
+    *,
+    ldata: LongData,
+    gene_id: str,
+    events: list[str],
+    sample_col: str,
+    payload_params: dict,
+) -> tuple[np.ndarray, list[str]]:
+    """Per-molecule inclusion/exclusion vector for one gene's events.
+
+    Walks the BAM(s) once over ``gene_id`` and scores every molecule
+    against ``events`` with the same specs and filters
+    :func:`intra_read_coupling` uses — it is the same measurement, kept
+    here rather than in the plotting layer so the two cannot drift.
+    :func:`sclr.pl.intra_read_coupling_heatmap` renders the result.
+
+    Returns
+    -------
+    (matrix, event_ids) : tuple
+        ``matrix`` is ``(n_molecules, len(event_ids))`` encoded 1.0
+        (inclusion), 0.0 (exclusion) or NaN (not observable, or the
+        molecule supported both sides). ``event_ids`` gives the column
+        order, matching the requested ``events``.
+    """
+    from sclr.bam.junction import _iter_introns
+
+    cat = ldata.catalog
+    if cat.events is None:
+        raise ValueError(
+            "intra_read_coupling_heatmap: catalog has no events table."
+        )
+    events_sub = cat.events.loc[cat.events.index.isin(events)]
+    # Preserve the same event order as the heatmap (so columns match).
+    events_sub = events_sub.reindex(events)
+
+    coord_to_jid = {
+        (str(c), int(s), int(e)): str(jid)
+        for jid, c, s, e in zip(
+            cat.junctions.index.astype(str),
+            cat.junctions["chrom"], cat.junctions["start"], cat.junctions["end"],
+        )
+    }
+
+    chrom_user = str(cat.genes.loc[gene_id, "chrom"])
+    gene_start_1b = int(cat.genes.loc[gene_id, "start"])
+    gene_end_1b = int(cat.genes.loc[gene_id, "end"])
+
+    cb_tag = payload_params.get("cb_tag", "CB")
+    ub_tag = payload_params.get("ub_tag", "UB")
+    min_mapq = int(payload_params.get("min_mapq", 0))
+    min_intron_size = int(payload_params.get("min_intron_size", 30))
+
+    slices = resolve_bam_slices(ldata, sample_col=sample_col)
+    rows: list[np.ndarray] = []
+    for _slc in slices:
+        bam_bc_to_cell = build_bam_bc_to_cell_from_obs(
+            ldata.obs, cells=_slc.cells,
+        )
+        with open_bam(_slc.path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
+            bam_chrom = bh.chrom_map({chrom_user}).get(chrom_user)
+            if bam_chrom is None:
+                continue
+            specs = _build_event_specs(events_sub, chrom_user, coord_to_jid)
+            seen_umi: set[tuple[str, str]] = set()
+            af = bh.af
+            for read in af.fetch(
+                bam_chrom, max(0, gene_start_1b - 1), gene_end_1b,
+            ):
+                if read.is_unmapped or read.is_secondary or read.is_supplementary:
+                    continue
+                if read.mapping_quality < min_mapq:
+                    continue
+                try:
+                    bc_raw = read.get_tag(cb_tag)
+                except KeyError:
+                    continue
+                cell = bam_bc_to_cell.get(bc_raw)
+                if cell is None:
+                    continue
+                try:
+                    umi = read.get_tag(ub_tag)
+                except KeyError:
+                    umi = ""
+                if umi:
+                    key = (cell, umi)
+                    if key in seen_umi:
+                        continue
+                    seen_umi.add(key)
+
+                read_introns_1b: set[tuple[int, int]] = set()
+                for s_0b, e_0b_excl, _ in _iter_introns(read, min_intron_size):
+                    read_introns_1b.add((s_0b + 1, e_0b_excl))
+                blocks = read.get_blocks() or []
+
+                vec = np.full(len(specs), np.nan, dtype=np.float64)
+                for k, spec in enumerate(specs):
+                    s = _score_event(spec, read_introns_1b, blocks)
+                    if s == _STATUS_INCL:
+                        vec[k] = 1.0
+                    elif s == _STATUS_EXCL:
+                        vec[k] = 0.0
+                    # NA / CONFLICT → stays NaN
+                if np.any(~np.isnan(vec)):
+                    rows.append(vec)
+
+    if not rows:
+        return np.zeros((0, len(events)), dtype=np.float64), events
+    return np.vstack(rows), events

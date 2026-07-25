@@ -38,6 +38,7 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pp._utils import n_nonzero_per_row, sum_per_row
 
 
@@ -83,7 +84,7 @@ def compute_qc(
     if copy:
         ldata = ldata.copy()
 
-    gene = ldata.mod["gene"]
+    gene = gene_modality(ldata)
     gene.obs["n_genes"] = n_nonzero_per_row(gene.X).astype(np.int64)
     gene.obs["total_counts_gene"] = sum_per_row(gene.X).astype(np.float64)
 

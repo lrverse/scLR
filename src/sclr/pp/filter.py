@@ -17,6 +17,7 @@ import pandas as pd
 from anndata import AnnData
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pp._utils import n_nonzero_per_col, n_nonzero_per_row, sum_per_col, sum_per_row
 
 
@@ -88,7 +89,7 @@ def filter_cells(
     if copy:
         ldata = ldata.copy()
 
-    gene = ldata.mod["gene"]
+    gene = gene_modality(ldata)
     keep = np.ones(gene.n_obs, dtype=bool)
 
     if min_genes is not None:
@@ -240,7 +241,7 @@ def filter_genes(
     """
     if copy:
         ldata = ldata.copy()
-    ad = ldata.mod["gene"]
+    ad = gene_modality(ldata)
     keep_var = np.ones(ad.n_vars, dtype=bool)
     keep_var &= n_nonzero_per_col(ad.X) >= min_cells
     keep_var &= sum_per_col(ad.X) >= min_counts

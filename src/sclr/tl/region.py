@@ -33,6 +33,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 
 
 # ---------------------------------------------------------------------------
@@ -95,7 +96,7 @@ def celltype_isoform_matrix(
             f"celltype_isoform_matrix: modality {modality!r} not in ldata.mod."
         )
     ad = ldata.mod[modality]
-    gene_obs = ldata.mod["gene"].obs
+    gene_obs = gene_modality(ldata).obs
     for key in (celltype_key, region_key):
         if key is not None and key not in gene_obs.columns:
             raise ValueError(
@@ -110,7 +111,7 @@ def celltype_isoform_matrix(
             f"celltype_isoform_matrix: agg='mean_psi' needs "
             f"var[{gene_id_col!r}] on the modality."
         )
-    if not ad.obs_names.equals(ldata.mod["gene"].obs_names):
+    if not ad.obs_names.equals(gene_modality(ldata).obs_names):
         raise ValueError(
             "celltype_isoform_matrix: obs_names of modality and gene "
             "disagree. Run pp.sync first."
@@ -256,7 +257,7 @@ def region_isoform_marker(
         raise ValueError(
             f"region_isoform_marker: modality {modality!r} not in ldata.mod."
         )
-    if groupby not in ldata.mod["gene"].obs.columns:
+    if groupby not in gene_modality(ldata).obs.columns:
         raise ValueError(
             f"region_isoform_marker: gene.obs has no column {groupby!r}."
         )
@@ -272,12 +273,12 @@ def region_isoform_marker(
                 "region_isoform_marker: restrict_to_celltype requires "
                 "celltype_key= (cannot infer)."
             )
-        if celltype_key not in ldata.mod["gene"].obs.columns:
+        if celltype_key not in gene_modality(ldata).obs.columns:
             raise ValueError(
                 f"region_isoform_marker: gene.obs has no column "
                 f"{celltype_key!r}."
             )
-        labels = ldata.mod["gene"].obs[celltype_key].astype(str)
+        labels = gene_modality(ldata).obs[celltype_key].astype(str)
         if restrict_to_celltype not in set(labels):
             raise ValueError(
                 f"region_isoform_marker: celltype "
@@ -304,14 +305,14 @@ def region_isoform_marker(
         # Lift the payload from there to the caller's gene modality so
         # the side-object's result is preserved on the original LongData.
         if target is not ldata:
-            target.mod["gene"].uns[key_added] = ldata.mod["gene"].uns[key_added]
+            gene_modality(target).uns[key_added] = gene_modality(ldata).uns[key_added]
     else:
         import scanpy as sc
 
         # Run rank_genes_groups on the modality directly (it's an
         # AnnData) using the obs column carried over to it.
         ad = ldata.mod[modality].copy()
-        ad.obs[groupby] = ldata.mod["gene"].obs[groupby].values
+        ad.obs[groupby] = gene_modality(ldata).obs[groupby].values
         sc.tl.rank_genes_groups(
             ad, groupby=groupby, method=method,
             key_added=key_added,

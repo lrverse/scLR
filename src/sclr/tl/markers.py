@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from typing import Optional
 
-import scanpy as sc
 
 from sclr._resolvers import resolve_modality
 from lrdata import LongData
@@ -69,6 +68,7 @@ def markers(
         ``modality`` absent from ``ldata.mod``; ``groupby`` not a
         column of ``ldata.mod['gene'].obs``.
     """
+    import scanpy as sc
     if copy:
         ldata = ldata.copy()
 

@@ -19,6 +19,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 
 # `gene` first because gene IDs are what most users type; `event` last
 # because event IDs are long SUPPA2 strings that won't collide with a
@@ -133,12 +134,12 @@ def get_obs_column(
     ``kwarg_name`` is the name of the user-facing kwarg this column was
     passed through; surfaced in the error so the user sees which kwarg to fix.
     """
-    if column not in ldata.mod["gene"].obs.columns:
+    if column not in gene_modality(ldata).obs.columns:
         raise ValueError(
             f"{kwarg_name}={column!r} not in ldata.mod['gene'].obs.columns; "
-            f"available: {list(ldata.mod['gene'].obs.columns)[:8]}..."
+            f"available: {list(gene_modality(ldata).obs.columns)[:8]}..."
         )
-    return ldata.mod["gene"].obs[column]
+    return gene_modality(ldata).obs[column]
 
 
 def get_groupby_values(ldata: LongData, groupby: str) -> pd.Series:
@@ -204,7 +205,7 @@ def dispatch_value_to_modality(
             f"the modality_override kwarg to search other modalities."
         )
 
-    if obs_first and value in ldata.mod["gene"].obs.columns:
+    if obs_first and value in gene_modality(ldata).obs.columns:
         return None, "obs"
 
     for mod_name in preference_order:
@@ -213,7 +214,7 @@ def dispatch_value_to_modality(
         if value in ldata.mod[mod_name].var_names:
             return mod_name, "var"
 
-    if not obs_first and value in ldata.mod["gene"].obs.columns:
+    if not obs_first and value in gene_modality(ldata).obs.columns:
         return None, "obs"
 
     raise ValueError(

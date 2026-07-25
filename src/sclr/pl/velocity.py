@@ -29,6 +29,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._utils import _finalize_ax, _finalize_fig
 
 
@@ -313,7 +314,7 @@ def _resolve_modality(
             raise ValueError(
                 f"{caller}: mod[{'gene'!r}] not present on ldata."
             )
-        return ldata.mod["gene"]
+        return gene_modality(ldata)
     if level == "transcript":
         if "transcript" not in ldata.mod:
             raise ValueError(

@@ -63,6 +63,7 @@ from scipy.signal import savgol_filter
 from scipy.stats import chi2
 
 from sclr._resolvers import (
+    gene_modality,
     resolve_gene_groups,
     resolve_modality,
     write_uns_payload,
@@ -331,7 +332,7 @@ def traj_switch(
     )
 
     tx_ad = ldata.mod['transcript']
-    pt = ldata.mod['gene'].obs[pseudotime_key].to_numpy(dtype=np.float64)
+    pt = gene_modality(ldata).obs[pseudotime_key].to_numpy(dtype=np.float64)
     pt_finite_mask = np.isfinite(pt)
 
     counts_dense = _materialise_counts(tx_ad, layer)
@@ -413,7 +414,7 @@ def traj_switch(
         )
 
     write_uns_payload(
-        ldata.mod['gene'],
+        gene_modality(ldata),
         key_added,
         params={
             "pseudotime_key": pseudotime_key,
@@ -477,13 +478,13 @@ def _validate_inputs(
             "Attach a catalog (or set the column manually) so transcripts "
             "can be grouped per gene."
         )
-    if pseudotime_key not in ldata.mod['gene'].obs.columns:
+    if pseudotime_key not in gene_modality(ldata).obs.columns:
         raise ValueError(
             f"tl.traj_switch: pseudotime_key={pseudotime_key!r} not in "
             f"gene.obs.columns. Available (first 8): "
-            f"{list(ldata.mod['gene'].obs.columns)[:8]}..."
+            f"{list(gene_modality(ldata).obs.columns)[:8]}..."
         )
-    pt_col = ldata.mod['gene'].obs[pseudotime_key]
+    pt_col = gene_modality(ldata).obs[pseudotime_key]
     if not pd.api.types.is_numeric_dtype(pt_col):
         raise ValueError(
             f"tl.traj_switch: pseudotime_key={pseudotime_key!r} is dtype "
@@ -491,13 +492,13 @@ def _validate_inputs(
             "column. For categorical sub-group switches use tl.switch."
         )
     if lineage_key is not None:
-        if lineage_key not in ldata.mod['gene'].obs.columns:
+        if lineage_key not in gene_modality(ldata).obs.columns:
             raise ValueError(
                 f"tl.traj_switch: lineage_key={lineage_key!r} not in "
                 "gene.obs.columns. Available (first 8): "
-                f"{list(ldata.mod['gene'].obs.columns)[:8]}..."
+                f"{list(gene_modality(ldata).obs.columns)[:8]}..."
             )
-        lin_col = ldata.mod['gene'].obs[lineage_key]
+        lin_col = gene_modality(ldata).obs[lineage_key]
         if pd.api.types.is_numeric_dtype(lin_col):
             raise ValueError(
                 f"tl.traj_switch: lineage_key={lineage_key!r} is numeric "
@@ -634,7 +635,7 @@ def _resolve_lineages(
             return [], {}, {"all": n_cells_in_lineage}
         return ["all"], {"all": pt_finite_mask.copy()}, {}
 
-    lin_col = ldata.mod['gene'].obs[lineage_key]
+    lin_col = gene_modality(ldata).obs[lineage_key]
     lin_present = lin_col.notna().to_numpy()
     lin_str = lin_col.astype(str).to_numpy()
     if isinstance(lin_col.dtype, pd.CategoricalDtype):

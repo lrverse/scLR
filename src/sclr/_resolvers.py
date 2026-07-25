@@ -40,10 +40,17 @@ Resolvers
 :func:`dense_subframe`
     Modality + column subset → dense ``float64`` DataFrame, selected on
     the source matrix so a wide modality is never densified whole.
+:func:`mirror_obsm`
+    Copy one ``obsm`` entry from the gene modality onto every other,
+    so per-modality consumers can read it.
 :func:`resolve_rbp_list`
     Built-in RBP list name (or list) → list of gene symbols.
 :func:`write_uns_payload`
     Write the canonical addon §2.7 payload at ``adata.uns[key_added]``.
+:func:`read_uns_payload`
+    Read one back — the only supported access path, so a renamed
+    table fails naming what is available instead of KeyError-ing
+    inside a plot.
 :func:`mirror_feature_summary`
     Mirror selected summary columns to a target modality's ``var``.
 :func:`edge_table_to_varp`
@@ -53,6 +60,7 @@ Resolvers
 from __future__ import annotations
 
 from itertools import combinations
+from collections.abc import Mapping
 from typing import Any, Iterable, Literal, Optional, Sequence, Union
 
 import numpy as np
@@ -75,8 +83,10 @@ __all__ = [
     "dense_subframe",
     "resolve_rbp_list",
     "write_uns_payload",
+    "read_uns_payload",
     "mirror_feature_summary",
     "edge_table_to_varp",
+    "mirror_obsm",
 ]
 
 
@@ -98,6 +108,20 @@ def resolve_modality(ldata: LongData, on: str) -> AnnData:
             f"{sorted(ldata.mod.keys())})."
         )
     return ldata.mod[on]
+
+
+def gene_modality(ldata: LongData) -> AnnData:
+    """The ``gene`` modality, or a :class:`ValueError` naming what is present.
+
+    scLR assumes a ``gene`` modality nearly everywhere — QC metrics,
+    ``obs`` group labels, and most result payloads live on it — but
+    :class:`~lrdata.LongData` does not require one, so a container built
+    by hand or subset down to ``transcript`` only would otherwise fail
+    with a bare ``KeyError`` from whichever line happened to touch it
+    first. This is the single place that assumption is stated and
+    checked.
+    """
+    return resolve_modality(ldata, "gene")
 
 
 def resolve_counts_matrix(
@@ -337,6 +361,29 @@ def dense_subframe(
         index=ad.obs_names, columns=wanted,
     )
 
+def mirror_obsm(ldata: LongData, key: str = "spatial") -> None:
+    """Replicate ``ldata.mod["gene"].obsm[key]`` onto every other modality, in place.
+
+    Spatial coordinates are attached to a single modality (``gene``) by the
+    reader, but per-modality spatial plots read each modality's own
+    ``obsm``. This propagates the coords so plots / analyses on the
+    ``transcript`` / ``junction`` / … modalities can position cells too.
+
+    Silently no-ops when ``gene`` is absent or ``key`` is not on
+    ``gene.obsm`` — chained pipelines call this after a coordinate-attach
+    step but should not fail when coords are not present yet.
+    """
+    if "gene" not in ldata.mod:
+        return
+    gene = ldata.mod["gene"]
+    if key not in gene.obsm:
+        return
+    coords = gene.obsm[key]
+    for name, adata in ldata.mod.items():
+        if name == "gene":
+            continue
+        adata.obsm[key] = coords.copy() if hasattr(coords, "copy") else coords
+
 # ---------------------------------------------------------------------------
 # Group pairs
 # ---------------------------------------------------------------------------
@@ -517,6 +564,82 @@ def write_uns_payload(
         if tname not in payload:
             payload[tname] = df
     adata.uns[key_added] = payload
+
+
+def read_uns_payload(
+    ldata: LongData,
+    key: str,
+    *,
+    caller: str,
+    modality: Optional[str] = "gene",
+    table: str = "results",
+    require: bool = True,
+    hint: str = "Run the sclr function that writes it first.",
+) -> Optional[tuple[Mapping[str, Any], pd.DataFrame]]:
+    """Read back a payload written by :func:`write_uns_payload`.
+
+    The counterpart to the writer, and the only supported way to reach a
+    ``tl`` result. Without it each consumer re-derives the access path,
+    and a table or column rename on the writing side surfaces as a
+    ``KeyError`` in a plot instead of an error naming what is available.
+
+    Parameters
+    ----------
+    ldata, key, modality
+        Locate ``ldata.mod[modality].uns[key]``, or the container-level
+        ``ldata.uns[key]`` when ``modality`` is ``None`` — where the
+        ``bam`` derivations and ``tl.rbp_association`` write.
+    caller
+        Public function name to prefix errors with.
+    table
+        Which entry of ``payload["tables"]`` to return. The top-level
+        mirror the writer also sets is accepted, and a payload that is
+        itself a bare DataFrame is treated as that table (hand-built
+        results predate the contract).
+    require
+        ``False`` returns ``None`` when ``key`` is absent instead of
+        raising — for plots that degrade to a partial figure. A payload
+        that *is* present but malformed always raises.
+    hint
+        Appended to the missing-key error; name the producing function
+        so the message stays actionable.
+
+    Returns
+    -------
+    (payload, table) or None
+    """
+    uns = ldata.uns if modality is None else resolve_modality(ldata, modality).uns
+    where = "uns" if modality is None else f"mod[{modality!r}].uns"
+    if key not in uns:
+        if not require:
+            return None
+        raise ValueError(
+            f"{caller}: {where}[{key!r}] not found (have: "
+            f"{sorted(map(str, uns))}). {hint}"
+        )
+    payload = uns[key]
+    if isinstance(payload, pd.DataFrame):
+        return {}, payload
+    if not isinstance(payload, Mapping):
+        raise ValueError(
+            f"{caller}: mod[{modality!r}].uns[{key!r}] is a "
+            f"{type(payload).__name__}; expected the dict written by "
+            "sclr.tl (or a bare DataFrame)."
+        )
+    tables = payload.get("tables")
+    tables = tables if isinstance(tables, Mapping) else {}
+    for source in (tables, payload):
+        found = source.get(table)
+        if isinstance(found, pd.DataFrame):
+            return payload, found
+    available = sorted(
+        {str(t) for t in tables}
+        | {str(k) for k, v in payload.items() if isinstance(v, pd.DataFrame)}
+    )
+    raise ValueError(
+        f"{caller}: mod[{modality!r}].uns[{key!r}] has no table {table!r} "
+        f"(have: {available})."
+    )
 
 
 # ---------------------------------------------------------------------------

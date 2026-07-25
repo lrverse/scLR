@@ -33,6 +33,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -588,7 +589,7 @@ def _build_labels(
     if label_col is None:
         names: list[str] = [str(g) for g in gene_ids]
     else:
-        var = ldata.mod['gene'].var
+        var = gene_modality(ldata).var
         if label_col not in var.columns:
             raise ValueError(
                 f"pl.apa_volcano: label_col={label_col!r} not in "

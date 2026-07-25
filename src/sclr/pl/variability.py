@@ -12,14 +12,14 @@ from pathlib import Path
 from typing import Optional, Union
 
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 import seaborn as sns
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from lrdata import LongData
-from sclr.pl._utils import _finalize_ax, _finalize_fig, clean_axis, prepare_ax
+from sclr._resolvers import gene_modality
+from sclr.pl._utils import _finalize_ax, _finalize_fig, clean_axis
 
 
 __all__ = ["splicing_variability_landscape", "variability_heatmap"]
@@ -34,11 +34,11 @@ _CLASS_COLORS = {
 
 
 def _fetch_variability(ldata: LongData, key: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    if key not in ldata.mod['gene'].uns:
+    if key not in gene_modality(ldata).uns:
         raise ValueError(
             f"ldata.mod['gene'].uns has no key {key!r}; run sclr.tl.splicing_variability first."
         )
-    payload = ldata.mod['gene'].uns[key]
+    payload = gene_modality(ldata).uns[key]
     return (
         payload["tables"]["feature_classification"].copy(),
         payload["tables"]["per_feature_group"].copy(),

@@ -17,6 +17,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._utils import _finalize_ax, _finalize_fig, clean_axis, place_labels
 from sclr.pl.coordination import _spring_layout
 
@@ -39,11 +40,11 @@ def differential_variability_volcano(
     save: Union[str, Path, None] = None,
 ) -> Axes:
     """Δρ vs −log10(p_adj) volcano. Significant genes coloured by direction."""
-    if key not in ldata.mod["gene"].uns:
+    if key not in gene_modality(ldata).uns:
         raise ValueError(
             f"differential_variability_volcano: gene.uns has no key {key!r}."
         )
-    payload = ldata.mod["gene"].uns[key]
+    payload = gene_modality(ldata).uns[key]
     df = payload["tables"]["per_feature"]
     if df.empty:
         raise ValueError(
@@ -109,11 +110,11 @@ def differential_coordination_networks(
     Both panels share node positions (from the union node set) so visual
     comparison is meaningful.
     """
-    if key not in ldata.mod["gene"].uns:
+    if key not in gene_modality(ldata).uns:
         raise ValueError(
             f"differential_coordination_networks: gene.uns has no key {key!r}."
         )
-    payload = ldata.mod["gene"].uns[key]
+    payload = gene_modality(ldata).uns[key]
     edge_class = payload["tables"]["edge_class"]
     if edge_class.empty:
         raise ValueError(

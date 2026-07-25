@@ -15,7 +15,6 @@ from __future__ import annotations
 from typing import Literal, Mapping, Optional, Sequence, Union
 
 import numpy as np
-import scanpy as sc
 import scipy.sparse as sp
 from scipy.sparse.linalg import eigsh
 
@@ -94,6 +93,7 @@ def _compute_pca(
     ad, modality: str, *, n_components_hint: int, random_state: int,
 ) -> None:
     """Compute ``obsm['X_pca']`` on ``ad`` via :func:`scanpy.pp.pca`."""
+    import scanpy as sc
     n_pcs = min(int(n_components_hint), ad.n_vars - 1, ad.n_obs - 1)
     if n_pcs < 2:
         raise ValueError(

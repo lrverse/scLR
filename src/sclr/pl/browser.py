@@ -21,7 +21,7 @@ pass them one shared ``GenomicMapper`` to align them yourself, or use
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal, Optional, Sequence, Union
+from typing import Literal, Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
@@ -113,7 +113,7 @@ def _sashimi_track(ldata, gene, groupby, *, min_junction_reads, arc_height_max=0
 def _coverage_track(ldata, gene, groupby, mapper, *, n_bins, normalize, cb_tag, ub_tag, min_mapq):
     """Per-group coverage-area layers (reuses the coverage compute pipeline)."""
     from sclr.pl.coverage import _resolve_clusters, _compute_coverage_single_bam
-    from sclr.bam._bc import build_bam_bc_to_cell_from_obs
+    from sclr.bam import build_bam_bc_to_cell_from_obs
     cat = ldata.catalog
     bam_label_to_path, cells_per_label = _resolve_clusters(ldata, sample_col="sample_name", groupby=groupby)
     labels = list(bam_label_to_path)

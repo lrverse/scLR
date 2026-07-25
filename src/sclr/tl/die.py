@@ -101,6 +101,7 @@ import pandas as pd
 from scipy.stats import chi2
 
 from sclr._resolvers import (
+    gene_modality,
     resolve_counts_matrix,
     resolve_gene_groups,
     resolve_group_labels,
@@ -781,7 +782,7 @@ def die(
     )
 
     write_uns_payload(
-        ldata.mod["gene"],
+        gene_modality(ldata),
         key_added,
         params={
             "groupby": groupby,
@@ -836,7 +837,7 @@ def _validate_args(
     stratify_by: Optional[str],
     hierarchy_depth_multiplier: int,
 ) -> None:
-    if groupby not in ldata.mod["gene"].obs.columns:
+    if groupby not in gene_modality(ldata).obs.columns:
         raise ValueError(
             f"tl.die: groupby={groupby!r} not in gene.obs.columns."
         )
@@ -875,7 +876,7 @@ def _validate_args(
         raise ValueError(
             f"tl.die: unknown rank_by={rank_by!r} (expected 'global' / 'per_pair')."
         )
-    if stratify_by is not None and stratify_by not in ldata.mod["gene"].obs.columns:
+    if stratify_by is not None and stratify_by not in gene_modality(ldata).obs.columns:
         raise ValueError(
             f"tl.die: stratify_by={stratify_by!r} not in gene.obs.columns."
         )

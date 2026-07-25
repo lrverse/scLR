@@ -19,7 +19,8 @@ import seaborn as sns
 from matplotlib.axes import Axes
 
 from lrdata import LongData
-from sclr.pl._utils import _finalize_ax, clean_axis
+from sclr._resolvers import gene_modality
+from sclr.pl._utils import _finalize_ax
 
 
 __all__ = ["coordinated_splicing_network", "module_activity"]
@@ -95,11 +96,11 @@ def coordinated_splicing_network(
     proportional to ``|z_score|``. Nodes colour by module id, size
     proportional to degree.
     """
-    if key not in ldata.mod["gene"].uns:
+    if key not in gene_modality(ldata).uns:
         raise ValueError(
             f"coordinated_splicing_network: gene.uns has no key {key!r}."
         )
-    payload = ldata.mod["gene"].uns[key]
+    payload = gene_modality(ldata).uns[key]
     edges = payload["tables"]["edges"]
     modules = payload["tables"]["modules"]
     if edges.empty:
@@ -170,11 +171,11 @@ def module_activity(
     save: Union[str, Path, None] = None,
 ) -> Axes:
     """Modules × clusters heatmap of mean module activity (NaN-tolerant)."""
-    if key not in ldata.mod["gene"].uns:
+    if key not in gene_modality(ldata).uns:
         raise ValueError(
             f"module_activity: gene.uns has no key {key!r}."
         )
-    mat = ldata.mod["gene"].uns[key]["tables"]["module_activity"]
+    mat = gene_modality(ldata).uns[key]["tables"]["module_activity"]
     if mat.empty:
         raise ValueError(
             "module_activity: no module activity rows — either no modules "

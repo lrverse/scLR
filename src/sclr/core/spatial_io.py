@@ -26,14 +26,14 @@ barcodes first.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping
 
 import numpy as np
 import pandas as pd
 
 from lrdata import LongData, TranscriptCatalog
-from sclr.core.io import attach_gene_sr
-from sclr.pp.spatial import mirror_obsm
+from sclr.core.readers import attach_gene_sr
+from sclr._resolvers import gene_modality, mirror_obsm
 
 
 # ---------------------------------------------------------------------------
@@ -118,7 +118,7 @@ def _attach_spatial(
         only cells with coords; remaining cells dropped from LongData).
     """
     coords_by_bc = dict(zip(coords_df["barcode"], zip(coords_df["x"], coords_df["y"])))
-    cells = list(ldata.mod["gene"].obs_names)
+    cells = list(gene_modality(ldata).obs_names)
     missing = [c for c in cells if c not in coords_by_bc]
     if missing:
         if require_all:
@@ -137,9 +137,9 @@ def _attach_spatial(
         ldata = _intersect_cells(ldata, keep)
 
     arr = np.asarray(
-        [coords_by_bc[c] for c in ldata.mod["gene"].obs_names], dtype=np.float64
+        [coords_by_bc[c] for c in gene_modality(ldata).obs_names], dtype=np.float64
     )
-    ldata.mod["gene"].obsm["spatial"] = arr
+    gene_modality(ldata).obsm["spatial"] = arr
     mirror_obsm(ldata, "spatial")
     if spatial_uns is not None:
         ldata.uns["spatial"] = spatial_uns

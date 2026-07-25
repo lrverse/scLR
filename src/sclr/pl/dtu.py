@@ -16,12 +16,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Optional, Sequence, Union
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._palettes import PaletteSpec
 from sclr.pl._utils import _finalize_ax, place_labels, prepare_ax
 from sclr.pl._volcano import (
@@ -218,7 +218,7 @@ def dtu_volcano(
 
 def _fetch_results(ldata: LongData, key: str) -> pd.DataFrame:
     """Fetch and validate ``ldata.mod['gene'].uns[key]['results']`` for plotting."""
-    gene_ad = ldata.mod['gene']
+    gene_ad = gene_modality(ldata)
     if key not in gene_ad.uns:
         raise ValueError(
             f"pl.dtu_volcano: ldata.mod['gene'].uns has no key {key!r}; available: "
@@ -311,7 +311,7 @@ def _resolve_label_text(
     """
     if label_col is None:
         return [str(g) for g in gene_ids]
-    var = ldata.mod['gene'].var
+    var = gene_modality(ldata).var
     if label_col not in var.columns:
         raise ValueError(
             f"pl.dtu_volcano: label_col={label_col!r} not in ldata.mod['gene'].var "

@@ -22,6 +22,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 
 
 def scisox_bridge(
@@ -89,7 +90,7 @@ def scisox_bridge(
     df_counts.to_csv(counts_path, sep="\t", compression="gzip")
 
     # ---- metadata: per-cell obs ----
-    obs = ldata.mod["gene"].obs.copy()
+    obs = gene_modality(ldata).obs.copy()
     if obs_cols is not None:
         missing = [c for c in obs_cols if c not in obs.columns]
         if missing:

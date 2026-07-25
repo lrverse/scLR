@@ -10,12 +10,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Optional, Sequence, Union
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._palettes import PaletteSpec
 from sclr.pl._utils import _finalize_ax, place_labels, prepare_ax
 from sclr.pl._volcano import (
@@ -227,7 +227,7 @@ def utr3_distribution(
 
     from sclr._resolvers import resolve_obs_groups
 
-    gene_ad = ldata.mod["gene"]
+    gene_ad = gene_modality(ldata)
     if layer not in gene_ad.layers:
         raise ValueError(
             f"utr3_distribution: layer {layer!r} not in gene.layers. "
@@ -333,7 +333,7 @@ def _get_results(
     """Extract results DataFrame for the requested comparison pair."""
     if "gene" not in ldata.mod:
         raise ValueError("utr3_volcano: LongData has no 'gene' modality.")
-    uns = ldata.mod["gene"].uns
+    uns = gene_modality(ldata).uns
     if key not in uns:
         raise ValueError(
             f"utr3_volcano: gene.uns has no key {key!r}. "
@@ -373,7 +373,7 @@ def _resolve_label_text(
     """Map gene IDs to label strings."""
     if label_col is None:
         return [str(g) for g in gene_ids]
-    var = ldata.mod["gene"].var
+    var = gene_modality(ldata).var
     if label_col not in var.columns:
         raise ValueError(
             f"utr3_volcano: label_col={label_col!r} not in "

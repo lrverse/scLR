@@ -15,6 +15,7 @@ from typing import Literal, Optional, Sequence
 import numpy as np
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.bam._bc import build_bam_bc_to_cell
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
@@ -172,11 +173,11 @@ def _resolve_clusters(
     if groupby is None:
         return {"all": resolve_bam_slices(ldata, sample_col=sample_col)}
 
-    cells = list(ldata.mod["gene"].obs_names)
+    cells = list(gene_modality(ldata).obs_names)
     if groupby in ldata.obs.columns:
         groups = ldata.obs.loc[cells, groupby].astype(str)
-    elif groupby in ldata.mod["gene"].obs.columns:
-        groups = ldata.mod["gene"].obs.loc[cells, groupby].astype(str)
+    elif groupby in gene_modality(ldata).obs.columns:
+        groups = gene_modality(ldata).obs.loc[cells, groupby].astype(str)
     else:
         raise ValueError(
             f"export_ucsc: groupby={groupby!r} not in ldata.obs or "

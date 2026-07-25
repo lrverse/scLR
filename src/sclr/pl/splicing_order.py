@@ -15,7 +15,7 @@ gene are spliced first?".
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional, Union
+from typing import Union
 
 import numpy as np
 import pandas as pd
@@ -24,6 +24,7 @@ import ggplot2_py as gg
 from grid_py import arrow as _arrow, Unit as _Unit
 
 from lrdata import LongData
+from sclr._resolvers import read_uns_payload
 from ggtracks import finalize_gg, natural_height
 from ggtracks import theme_tracks, PUB_BASE_SIZE
 
@@ -88,13 +89,10 @@ def splicing_order_arrows(
         raise ValueError(f"splicing_order_arrows: p_threshold={p_threshold!r}; expected (0, 1].")
     if not (0.0 <= min_asymmetry <= 1.0):
         raise ValueError(f"splicing_order_arrows: min_asymmetry={min_asymmetry!r}; expected [0, 1].")
-    payload = ldata.uns.get(key)
-    if payload is None:
-        raise ValueError(
-            f"splicing_order_arrows: ldata.uns[{key!r}] not found. Run "
-            "`sclr.bam.splicing_order(ldata)` first."
-        )
-    df = _extract_results(payload)
+    _, df = read_uns_payload(
+        ldata, key, caller="splicing_order_arrows", modality=None,
+        hint="Run sclr.bam.splicing_order(ldata) first.",
+    )
     if "gene_id" not in (df.index.names or []):
         raise ValueError(
             f"splicing_order_arrows: results index names {df.index.names!r}; "
@@ -183,21 +181,3 @@ def splicing_order_arrows(
     return finalize_gg(p, show=show, save=save, height=natural_height(p) + max(1.1, 0.2 * n_lanes + 0.3))
 
 
-def _extract_results(payload) -> pd.DataFrame:
-    if isinstance(payload, pd.DataFrame):
-        return payload
-    if not isinstance(payload, dict):
-        raise ValueError(
-            f"splicing_order_arrows: ldata.uns payload type "
-            f"{type(payload).__name__}; expected dict or DataFrame."
-        )
-    if "results" in payload and isinstance(payload["results"], pd.DataFrame):
-        return payload["results"]
-    tables = payload.get("tables", {})
-    if isinstance(tables, dict) and isinstance(
-        tables.get("results"), pd.DataFrame,
-    ):
-        return tables["results"]
-    raise ValueError(
-        "splicing_order_arrows: payload has no 'results' DataFrame."
-    )

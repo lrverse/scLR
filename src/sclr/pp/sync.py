@@ -7,6 +7,7 @@ from typing import Iterable, Optional
 import mudata
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 
 
 def sync(
@@ -50,7 +51,7 @@ def sync(
         this is a genuine data problem (not just an ordering issue) and
         we can't fix it silently.
     """
-    ref = list(ldata.mod["gene"].obs_names)
+    ref = list(gene_modality(ldata).obs_names)
     ref_set = set(ref)
 
     with mudata.set_options(pull_on_update=False):
@@ -70,16 +71,16 @@ def sync(
 
         if obs_keys is not None:
             for key in obs_keys:
-                if key not in ldata.mod["gene"].obs.columns:
+                if key not in gene_modality(ldata).obs.columns:
                     continue
-                col = ldata.mod["gene"].obs[key]
+                col = gene_modality(ldata).obs[key]
                 for name, ad in ldata.mod.items():
                     if name == "gene":
                         continue
                     ad.obs[key] = col.reindex(ad.obs_names).to_numpy()
 
         if var_align:
-            gene_set = set(ldata.mod["gene"].var_names)
+            gene_set = set(gene_modality(ldata).var_names)
             for name, ad in list(ldata.mod.items()):
                 if name == "gene":
                     continue

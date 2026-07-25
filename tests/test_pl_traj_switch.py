@@ -226,7 +226,7 @@ class TestCurvesBehaviour:
 class TestCurvesValidation:
     def test_missing_payload(self, ldata_after_traj_switch):
         del ldata_after_traj_switch.mod["gene"].uns["traj_switch"]
-        with pytest.raises(ValueError, match="no key"):
+        with pytest.raises(ValueError, match="not found"):
             pl.traj_switch_curves(
                 ldata_after_traj_switch, gene="G_mid", show=False,
             )
@@ -347,7 +347,7 @@ class TestHeatmapBehaviour:
 class TestHeatmapValidation:
     def test_missing_payload(self, ldata_after_traj_switch):
         del ldata_after_traj_switch.mod["gene"].uns["traj_switch"]
-        with pytest.raises(ValueError, match="no key"):
+        with pytest.raises(ValueError, match="not found"):
             pl.traj_switch_heatmap(ldata_after_traj_switch, show=False)
 
     def test_unknown_lineage(self, ldata_after_traj_switch):

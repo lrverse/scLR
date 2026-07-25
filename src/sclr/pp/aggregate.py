@@ -10,6 +10,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 
 
 def aggregate_tx_to_gene(
@@ -70,7 +71,7 @@ def aggregate_tx_to_gene(
         raise ValueError(
             f"pp.aggregate_tx_to_gene requires modality {'transcript'!r}."
         )
-    gene = ldata.mod["gene"]
+    gene = gene_modality(ldata)
     tx = ldata.mod["transcript"]
 
     if layer_in is None:

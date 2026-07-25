@@ -17,9 +17,8 @@ multi-panel browser.
 
 from __future__ import annotations
 
-from collections import defaultdict
 from pathlib import Path
-from typing import Literal, Optional, Sequence, Union
+from typing import Literal, Optional, Union
 
 import numpy as np
 import pandas as pd
@@ -31,7 +30,7 @@ from grid_py import Unit
 from ggtracks import GenomicMapper
 from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
-from sclr.pl._palettes import PaletteSpec, resolve_palette
+from sclr._resolvers import gene_modality
 from ggtracks import scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
 from ggtracks import finalize_gg, natural_height
 from sclr.pl._utils import (
@@ -79,7 +78,7 @@ def tss_arch(
         raise ValueError(f"pl.tss_arch: gene={gene!r} not in catalog.genes.")
     if modality not in ldata.mod:
         raise ValueError(f"pl.tss_arch: ldata.mod[{modality!r}] not present.")
-    if groupby is not None and groupby not in ldata.mod["gene"].obs.columns:
+    if groupby is not None and groupby not in gene_modality(ldata).obs.columns:
         raise ValueError(f"pl.tss_arch: groupby={groupby!r} not in ldata.mod['gene'].obs.columns.")
     mod = ldata.mod[modality]
     pos_col = "tss_position" if modality == "tss" else "tes_position"
@@ -111,8 +110,8 @@ def tss_arch(
         for j, pp in enumerate(positions):
             rows.append({"pos": int(pp), "y0": 0.0, "height": float(tot[j]), "group": modality})
     else:
-        groups = ldata.mod["gene"].obs[groupby].astype(str).to_numpy()
-        labels = [str(g) for g in ordered_categories(ldata.mod["gene"].obs[groupby])]
+        groups = gene_modality(ldata).obs[groupby].astype(str).to_numpy()
+        labels = [str(g) for g in ordered_categories(gene_modality(ldata).obs[groupby])]
         per = np.zeros((len(labels), counts.shape[1]))
         for i, g in enumerate(labels):
             m = (groups == g)

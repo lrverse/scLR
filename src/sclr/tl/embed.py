@@ -29,7 +29,6 @@ import warnings
 from typing import Literal, Mapping, Optional, Sequence, Union
 
 import numpy as np
-import scanpy as sc
 import scipy.sparse as sp
 
 from sclr._resolvers import resolve_modality
@@ -198,6 +197,7 @@ def _concat_pca(
     layer: Optional[str],
     key_added: str,
 ) -> np.ndarray:
+    import scanpy as sc
     blocks = []
     n_missing = 0
     for m in modalities:

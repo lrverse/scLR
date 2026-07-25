@@ -17,7 +17,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal, Optional, Sequence, Union
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
@@ -25,6 +24,7 @@ from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 
 from lrdata import LongData
+from sclr._resolvers import read_uns_payload
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -32,7 +32,6 @@ from sclr.pl._utils import (
     get_obs_column,
     is_categorical,
     ordered_categories,
-    place_labels,
     prepare_ax,
     resolve_transcripts_for_gene,
 )
@@ -287,25 +286,16 @@ def _fetch_switch_payload(ldata: LongData, key: str) -> tuple[dict, pd.DataFrame
     This is intentional — see :func:`switch_plot`'s ``Notes`` section.
     When ``key`` IS present but malformed, a ``ValueError`` is raised.
     """
-    payload = ldata.mod['gene'].uns.get(key)
-    if payload is None:
+    found = read_uns_payload(
+        ldata, key, caller="pl.switch_plot", require=False,
+    )
+    if found is None:
         return {}, pd.DataFrame(
             columns=["dominant_tx_id", "delta_pi_max", "ref_pi", "alt_pi",
                      "statistic", "p_value", "p_adj"]
         )
-    if not isinstance(payload, Mapping) or "results" not in payload:
-        raise ValueError(
-            f"pl.switch_plot: ldata.mod['gene'].uns[{key!r}] does not contain a "
-            f"'results' DataFrame (got {type(payload).__name__})."
-        )
-    params = dict(payload.get("params") or {})
-    results = payload["results"]
-    if not isinstance(results, pd.DataFrame):
-        raise ValueError(
-            f"pl.switch_plot: ldata.mod['gene'].uns[{key!r}]['results'] must be a "
-            f"DataFrame, got {type(results).__name__}."
-        )
-    return params, results
+    payload, results = found
+    return dict(payload.get("params") or {}), results
 
 
 def _resolve_along(along: Optional[str], params: Mapping) -> str:

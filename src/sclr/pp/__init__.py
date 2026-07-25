@@ -33,7 +33,7 @@ from sclr.pp.normalize import (
 from sclr.pp.psi import compute_psi
 from sclr.pp.qc import compute_qc
 from sclr.pp.refit import refit_quantification
-from sclr.pp.spatial import mirror_obsm
+from sclr._resolvers import mirror_obsm
 from sclr.pp.sync import sync
 from sclr.pp.utr3 import utr3_length_matrix, utr3_lengths
 

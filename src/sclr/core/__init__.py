@@ -1,5 +1,5 @@
 from lrdata import TranscriptCatalog
-from sclr.core.io import (
+from sclr.core.readers import (
     attach_gene_sr,
     read_flames,
     read_isoquant,

@@ -17,7 +17,7 @@ from anndata import AnnData
 
 from sclr import LongData
 import sclr
-from sclr.core.io import VAR_GENE_SR_COLS
+from sclr.core.readers import VAR_GENE_SR_COLS
 from sclr.bam.editing import VAR_EDITING_COLS
 
 

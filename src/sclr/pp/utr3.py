@@ -25,7 +25,7 @@ import pandas as pd
 
 from lrdata import LongData
 
-from sclr._resolvers import resolve_counts_matrix
+from sclr._resolvers import gene_modality, resolve_counts_matrix
 
 
 __all__ = ["utr3_lengths", "utr3_length_matrix"]
@@ -173,7 +173,7 @@ def utr3_length_matrix(
         ldata = ldata.copy()
 
     tx_ad = ldata.mod["transcript"]
-    gene_ad = ldata.mod["gene"]
+    gene_ad = gene_modality(ldata)
 
     if utr3_col not in tx_ad.var.columns:
         raise ValueError(

@@ -18,6 +18,7 @@ from typing import NamedTuple
 import pandas as pd
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 
 
 class BamSlice(NamedTuple):
@@ -184,7 +185,7 @@ def resolve_bam_context(
     """
     slices = resolve_bam_slices(ldata, sample_col=sample_col, cells=cells)
     paths = [s.path for s in slices]
-    cell_list = list(ldata.mod["gene"].obs_names) if cells is None else list(cells)
+    cell_list = list(gene_modality(ldata).obs_names) if cells is None else list(cells)
     from sclr.bam._bc import build_bam_bc_to_cell_from_obs
     bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cell_list)
     return BamContext(

@@ -17,6 +17,7 @@ import pandas as pd
 from matplotlib.axes import Axes
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._utils import _finalize_ax
 
 
@@ -193,7 +194,7 @@ def _resolve_switch_df(
             "pl.switch_grid: pass either `ldata` (with tx.uns[key]) or "
             "`switch_df`."
         )
-    gene_ad = ldata.mod['gene']
+    gene_ad = gene_modality(ldata)
     if key not in gene_ad.uns:
         raise ValueError(
             f"pl.switch_grid: ldata.mod['gene'].uns[{key!r}] not found. "

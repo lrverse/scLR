@@ -37,6 +37,7 @@ from matplotlib.figure import Figure
 from scipy.signal import savgol_filter
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality, read_uns_payload
 from sclr.pl._palettes import PaletteSpec, resolve_cmap, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -174,7 +175,11 @@ def traj_switch_curves(
         gene's transcript modality view is empty; n_bins request is
         invalid.
     """
-    params, results = _fetch_payload(ldata, key=key, caller="traj_switch_curves")
+    payload, results = read_uns_payload(
+        ldata, key, caller="pl.traj_switch_curves",
+        hint="Run sclr.tl.traj_switch(...) first.",
+    )
+    params = payload.get("params", {})
     row = _select_gene_lineage_row(results, gene=gene, lineage=lineage,
                                    caller="traj_switch_curves")
 
@@ -226,7 +231,7 @@ def traj_switch_curves(
             f"reference gene {gene!r}."
         )
 
-    pt_all = ldata.mod['gene'].obs[pseudotime_key].to_numpy(dtype=np.float64)
+    pt_all = gene_modality(ldata).obs[pseudotime_key].to_numpy(dtype=np.float64)
     counts_block = _dense_block(tx_ad, tx_in_gene, layer=layer)
 
     pt_cells = pt_all[cell_mask]
@@ -435,7 +440,11 @@ def traj_switch_heatmap(
         Payload missing; lineage absent; ``rank_by`` column absent;
         no surviving rows after filtering.
     """
-    params, results = _fetch_payload(ldata, key=key, caller="traj_switch_heatmap")
+    payload, results = read_uns_payload(
+        ldata, key, caller="pl.traj_switch_heatmap",
+        hint="Run sclr.tl.traj_switch(...) first.",
+    )
+    params = payload.get("params", {})
     modality = params.get("modality", "transcript")
     if modality != "transcript":
         raise ValueError(
@@ -497,7 +506,7 @@ def traj_switch_heatmap(
             "pl.traj_switch_heatmap: transcript modality lacks var['gene_id']."
         )
     var_gene = tx_ad.var["gene_id"].astype(str).to_numpy()
-    pt_all = ldata.mod['gene'].obs[pseudotime_key].to_numpy(dtype=np.float64)
+    pt_all = gene_modality(ldata).obs[pseudotime_key].to_numpy(dtype=np.float64)
 
     pt_cells = pt_all[cell_mask]
     order = np.argsort(pt_cells, kind="stable")
@@ -628,34 +637,6 @@ def traj_switch_heatmap(
 # ---------------------------------------------------------------------------
 
 
-def _fetch_payload(
-    ldata: LongData, *, key: str, caller: str,
-) -> tuple[Mapping, pd.DataFrame]:
-    """Pull ``(params, results)`` from ``ldata.mod['gene'].uns[key]``."""
-    if key not in ldata.mod['gene'].uns:
-        raise ValueError(
-            f"pl.{caller}: ldata.mod['gene'].uns has no key {key!r}; available: "
-            f"{sorted(ldata.mod['gene'].uns)}. Run sclr.tl.traj_switch(...) first."
-        )
-    payload = ldata.mod['gene'].uns[key]
-    if not isinstance(payload, Mapping):
-        raise ValueError(
-            f"pl.{caller}: ldata.mod['gene'].uns[{key!r}] is "
-            f"{type(payload).__name__}, expected dict-like."
-        )
-    params = payload.get("params", {})
-    if "results" not in payload:
-        raise ValueError(
-            f"pl.{caller}: ldata.mod['gene'].uns[{key!r}] has no 'results' table."
-        )
-    results = payload["results"]
-    if not isinstance(results, pd.DataFrame):
-        raise ValueError(
-            f"pl.{caller}: results must be a DataFrame, got "
-            f"{type(results).__name__}."
-        )
-    return params, results
-
 
 def _select_gene_lineage_row(
     results: pd.DataFrame, *, gene: str, lineage: str, caller: str,
@@ -755,7 +736,7 @@ def _resolve_lineage_cells(
     pseudotime_key: str,
 ) -> np.ndarray:
     """Boolean mask of cells in the requested lineage with finite pseudotime."""
-    pt = ldata.mod['gene'].obs[pseudotime_key].to_numpy(dtype=np.float64)
+    pt = gene_modality(ldata).obs[pseudotime_key].to_numpy(dtype=np.float64)
     pt_ok = np.isfinite(pt)
     if lineage_key is None:
         if lineage != "all":
@@ -764,13 +745,13 @@ def _resolve_lineage_cells(
                 f"mode); lineage must be 'all', got {lineage!r}."
             )
         return pt_ok
-    if lineage_key not in ldata.mod['gene'].obs.columns:
+    if lineage_key not in gene_modality(ldata).obs.columns:
         raise ValueError(
             f"pl.traj_switch_*: lineage_key={lineage_key!r} from payload not "
             "in current ldata.mod['gene'].obs. Did you mutate obs after running "
             "tl.traj_switch?"
         )
-    lin_col = ldata.mod['gene'].obs[lineage_key].astype(object)
+    lin_col = gene_modality(ldata).obs[lineage_key].astype(object)
     lin_str = np.where(
         lin_col.isna().to_numpy(), "", lin_col.astype(str).to_numpy(),
     )
@@ -944,7 +925,7 @@ def _resolve_row_labels(
             f"pl.traj_switch_heatmap: label_with={label_with!r}; expected "
             "'gene_id' or 'gene_name'."
         )
-    var = ldata.mod['gene'].var
+    var = gene_modality(ldata).var
     if "gene_name" not in var.columns:
         return list(gene_ids)
     out: list[str] = []

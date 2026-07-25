@@ -27,7 +27,7 @@ Helpers are organised by panel family:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterable, Literal, Optional, Sequence
+from typing import Literal, Optional, Sequence
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -38,6 +38,7 @@ from matplotlib.patches import Rectangle
 
 from ggtracks import GenomicMapper
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._utils import ordered_categories
 
 
@@ -69,7 +70,7 @@ def compute_side_bar_matrix(
         raise ValueError(
             "_compute_side_bar_matrix: ldata has no transcript modality."
         )
-    if groupby not in ldata.mod['gene'].obs.columns:
+    if groupby not in gene_modality(ldata).obs.columns:
         raise ValueError(
             f"_compute_side_bar_matrix: groupby={groupby!r} not in "
             f"ldata.mod['gene'].obs.columns."
@@ -101,7 +102,7 @@ def compute_side_bar_matrix(
     # Preserve group order from ldata.mod['gene'].obs[groupby] categorical
     # ordering if available (else lexicographic by default).
     group_order = [
-        str(g) for g in ordered_categories(ldata.mod['gene'].obs[groupby])
+        str(g) for g in ordered_categories(gene_modality(ldata).obs[groupby])
         if str(g) in out.index.astype(str).tolist()
     ]
     if group_order:
@@ -393,8 +394,8 @@ def draw_coverage_panel(
     density math is identical, but renders all curves on a single
     axes (rather than the per-cluster panel stack ``pl.coverage`` makes).
     """
-    from sclr.bam._resolve import resolve_bam_slices
-    from sclr.bam._bc import build_bam_bc_to_cell_from_obs
+    from sclr.bam import resolve_bam_slices
+    from sclr.bam import build_bam_bc_to_cell_from_obs
     from sclr.pl.coverage import _compute_coverage_single_bam
 
     cat = ldata.catalog
@@ -411,7 +412,7 @@ def draw_coverage_panel(
 
     # Partition cells into labelled clusters. Without groupby a single
     # "all" cluster collects every cell in ldata.mod['gene'].
-    gene_obs = ldata.mod["gene"].obs
+    gene_obs = gene_modality(ldata).obs
     if groupby is None:
         cells_per_label: dict[str, list[str]] = {
             "all": list(gene_obs.index)

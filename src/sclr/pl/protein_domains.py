@@ -14,15 +14,13 @@ I/O" principle.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Sequence
 
-import numpy as np
 import pandas as pd
 
 import ggplot2_py as gg
 
 from lrdata import LongData
-from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import require_catalog
 from ggtracks import geom_range, track_palettes, theme_tracks, PUB_BASE_SIZE
 from ggtracks import finalize_gg, natural_height

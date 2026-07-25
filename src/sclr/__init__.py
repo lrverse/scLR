@@ -7,12 +7,18 @@ analysis layer — readers, ``pp`` / ``tl`` / ``pl`` / ``bam`` / ``ext``
 functions, plus the multi-sample :func:`sclr.concat`.
 """
 
-from lrdata import LongData, TranscriptCatalog
+from lrdata import (
+    LongData,
+    TranscriptCatalog,
+    read_h5lr,
+    read_zarr,
+    write_h5lr,
+    write_zarr,
+)
 
 from sclr._version import __version__
 from sclr.concat import concat
-from sclr.io import read_h5lr, read_zarr, write_h5lr, write_zarr
-from sclr.core.io import (
+from sclr.core.readers import (
     attach_gene_sr,
     read_flames,
     read_isoquant,
@@ -31,12 +37,27 @@ from sclr.core.spatial_io import (
     read_visium_lr,
 )
 
-# Import subpackages so `import sclr as lr; lr.pp.compute_qc(...)` works.
-# ``resources`` belongs here too: every other reference to it is a
-# call-time import (to keep the package import light), so without this
-# line ``sclr.resources`` is bound only once some code path happens to
-# have run — which made access to it depend on what ran first.
-from sclr import bam, ext, pl, pp, resources, tl  # noqa: E402
+#: Subpackages reachable as ``sclr.<name>``, imported on first access.
+#: Importing them eagerly pulled matplotlib, seaborn, ggtracks and scanpy
+#: into every ``import sclr`` — a batch job that only calls ``tl`` paid
+#: for the whole plotting stack. PEP 562 keeps ``sclr.pl.tracks(...)``
+#: and ``import sclr.pl`` working unchanged while deferring the cost to
+#: whoever actually needs it.
+_SUBPACKAGES = ("bam", "ext", "pl", "pp", "resources", "tl")
+
+
+def __getattr__(name: str):
+    if name in _SUBPACKAGES:
+        import importlib
+
+        module = importlib.import_module(f"sclr.{name}")
+        globals()[name] = module
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_SUBPACKAGES))
 
 __all__ = [
     "LongData",

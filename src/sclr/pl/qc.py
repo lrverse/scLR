@@ -21,6 +21,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._palettes import NAMED_PALETTES, PaletteSpec, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax, _finalize_fig, clean_axis, draw_threshold_lines,
@@ -37,12 +38,12 @@ _EXTRA_METRICS = ("n_transcripts", "total_counts_transcript",
 
 
 def _available_metrics(ldata):
-    obs = ldata.mod["gene"].obs
+    obs = gene_modality(ldata).obs
     return [c for c in list(_CORE_METRICS) + list(_EXTRA_METRICS) if c in obs.columns]
 
 
 def _resolve_metrics(ldata, metrics):
-    obs = ldata.mod["gene"].obs
+    obs = gene_modality(ldata).obs
     if metrics is not None:
         chosen = list(metrics)
         missing = [m for m in chosen if m not in obs.columns]
@@ -91,7 +92,7 @@ def qc_violin(
     """
     chosen = _resolve_metrics(ldata, metrics)
     n_metrics = len(chosen)
-    obs = ldata.mod["gene"].obs
+    obs = gene_modality(ldata).obs
 
     groups = get_groupby_values(ldata, groupby) if groupby else None
     cats = list(pd.unique(groups.dropna())) if groups is not None else []
@@ -183,7 +184,7 @@ def qc_scatter(
     The primary "filter gate" view: ``total_counts_gene`` vs ``n_genes``
     coloured by ``pct_mito``, with optional threshold lines.
     """
-    obs = ldata.mod["gene"].obs
+    obs = gene_modality(ldata).obs
     for col in (x, y):
         if col not in obs.columns:
             raise ValueError(f"{col!r} not in obs.columns.")
@@ -254,7 +255,7 @@ def qc_metrics_bar(
     nm, ng = len(chosen), len(cats)
     if figsize is None:
         figsize = (max(3.5, 0.32 * ng * nm), 2.6)
-    obs = ldata.mod["gene"].obs
+    obs = gene_modality(ldata).obs
     bar_colors = [resolve_palette(cats, palette)[c] for c in cats]
     fig, axes = plt.subplots(1, nm, figsize=figsize, squeeze=False)
     flat = list(axes[0])
@@ -310,7 +311,7 @@ def qc_read_length(
                     title=title or "Read length distribution",
                     xlabel="Read length (bp)", ylabel="Count")
     for ri, (_, row) in enumerate(bams.iterrows()):
-        from sclr.bam._io import open_bam
+        from sclr.bam import open_bam
         lengths = []
         with open_bam(str(row["path"]), cb_tag=cb_tag, ub_tag=ub_tag) as bh:
             for read in bh.af:
@@ -361,10 +362,10 @@ def qc_summary(
     chosen = _resolve_metrics(ldata, metrics)
     top = [m for m in _CORE_METRICS if m in chosen] or chosen[:2]
     has_bam = ldata.bams is not None and len(ldata.bams) > 0
-    has_gb = groupby is not None and groupby in ldata.mod["gene"].obs.columns
+    has_gb = groupby is not None and groupby in gene_modality(ldata).obs.columns
 
     fig = plt.figure(figsize=figsize)
-    obs = ldata.mod["gene"].obs
+    obs = gene_modality(ldata).obs
 
     # top-left: violin
     ax0 = fig.add_subplot(2, 2, 1)
@@ -418,7 +419,7 @@ def qc_summary(
 
 
 def _violin_on_axes(ldata, metrics, *, groupby, palette, axes):
-    obs = ldata.mod["gene"].obs
+    obs = gene_modality(ldata).obs
     groups = get_groupby_values(ldata, groupby) if groupby else None
     cats = list(pd.unique(groups.dropna())) if groups is not None else []
     plist = [resolve_palette(cats, palette)[c] for c in cats] if cats else None
@@ -450,7 +451,7 @@ def _violin_on_axes(ldata, metrics, *, groupby, palette, axes):
 
 
 def _bar_on_axes(ldata, metrics, *, groupby, palette, axes):
-    obs = ldata.mod["gene"].obs
+    obs = gene_modality(ldata).obs
     groups = get_groupby_values(ldata, groupby)
     cats = list(pd.unique(groups.dropna()))
     if not cats:

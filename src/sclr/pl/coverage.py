@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Iterable, Literal, Optional, Sequence
+from typing import Literal, Optional
 
 import numpy as np
 import pandas as pd
@@ -21,14 +21,15 @@ import pandas as pd
 import ggplot2_py as gg
 import ggh4x
 
-from sclr.bam._bc import build_bam_bc_to_cell_from_obs
-from sclr.bam._io import open_bam
-from sclr.bam._blocks import aligned_blocks
-from sclr.bam._pysam import require_pysam
-from sclr.bam._resolve import resolve_bam_slices
+from sclr.bam import build_bam_bc_to_cell_from_obs
+from sclr.bam import open_bam
+from sclr.bam import aligned_blocks
+from sclr.bam import require_pysam
+from sclr.bam import resolve_bam_slices
 from ggtracks import GenomicMapper
 from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._utils import require_catalog
 from ggtracks import scale_x_genomic, theme_tracks, PUB_BASE_SIZE
 from ggtracks import finalize_gg, natural_height
@@ -240,7 +241,7 @@ def _resolve_clusters(
             {slc.sample_name: Path(slc.path) for slc in slices},
             {slc.sample_name: list(slc.cells) for slc in slices},
         )
-    if groupby not in ldata.mod["gene"].obs.columns:
+    if groupby not in gene_modality(ldata).obs.columns:
         raise ValueError(
             f"pl.coverage: groupby={groupby!r} not in gene.obs.columns."
         )
@@ -250,10 +251,10 @@ def _resolve_clusters(
         sample_to_path[slc.sample_name] = slc.path
         for c in slc.cells:
             cell_to_sample[c] = slc.sample_name
-    groups = ldata.mod["gene"].obs[groupby].astype(str)
+    groups = gene_modality(ldata).obs[groupby].astype(str)
     by_label: dict[str, list[str]] = defaultdict(list)
     label_to_sample: dict[str, str] = {}
-    for cell, lab in zip(ldata.mod["gene"].obs_names, groups):
+    for cell, lab in zip(gene_modality(ldata).obs_names, groups):
         sample = cell_to_sample.get(cell)
         if sample is None:
             continue  # cell has no sample tag → silently skip

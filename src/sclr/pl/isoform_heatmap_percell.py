@@ -25,6 +25,7 @@ from matplotlib.lines import Line2D
 from scipy.cluster.hierarchy import leaves_list, linkage
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import _finalize_fig, ordered_categories, truncate_labels
 
@@ -102,7 +103,7 @@ def isoform_heatmap_percell(
         raise ValueError(
             f"pl.isoform_heatmap_percell: modality {modality!r} not in ldata.mod."
         )
-    if groupby not in ldata.mod["gene"].obs.columns:
+    if groupby not in gene_modality(ldata).obs.columns:
         raise ValueError(
             f"pl.isoform_heatmap_percell: gene.obs has no column {groupby!r}."
         )
@@ -133,10 +134,10 @@ def isoform_heatmap_percell(
             f"expected 'psi' or 'counts'."
         )
 
-    group_series = ldata.mod["gene"].obs[groupby]
+    group_series = gene_modality(ldata).obs[groupby]
     group_order = [str(g) for g in ordered_categories(group_series)]
     labels = group_series.astype(object).astype(str).to_numpy()
-    cells = np.asarray(ldata.mod["gene"].obs_names)
+    cells = np.asarray(gene_modality(ldata).obs_names)
     ordered_col_idx, ordered_group_labels = _order_columns(
         M=M, labels=labels,
         group_order=group_order,

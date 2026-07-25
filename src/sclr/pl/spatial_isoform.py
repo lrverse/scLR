@@ -30,8 +30,9 @@ from matplotlib.figure import Figure
 from matplotlib.patches import Wedge
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._palettes import PaletteSpec, resolve_palette
-from sclr.pl._utils import _finalize_ax, _finalize_fig, require_catalog
+from sclr.pl._utils import _finalize_ax, _finalize_fig
 
 
 Normalize = Literal["counts", "psi"]
@@ -414,12 +415,12 @@ def _panel_definitions(
             for i, tx in enumerate(tx_ids)
         ]
     if facet == "section":
-        if section_key not in ldata.mod["gene"].obs.columns:
+        if section_key not in gene_modality(ldata).obs.columns:
             raise ValueError(
                 f"pl.spatial_isoform: facet='section' needs "
                 f"gene.obs[{section_key!r}]."
             )
-        labels = ldata.mod["gene"].obs[section_key].astype(str).to_numpy()
+        labels = gene_modality(ldata).obs[section_key].astype(str).to_numpy()
         total = values_per_iso.sum(axis=1)
         out = []
         for lab in pd.unique(labels):
@@ -427,12 +428,12 @@ def _panel_definitions(
             out.append((f"{lab}", mask, total[mask]))
         return out
     if facet == "region":
-        if region_key not in ldata.mod["gene"].obs.columns:
+        if region_key not in gene_modality(ldata).obs.columns:
             raise ValueError(
                 f"pl.spatial_isoform: facet='region' needs "
                 f"gene.obs[{region_key!r}]."
             )
-        labels = ldata.mod["gene"].obs[region_key].astype(str).to_numpy()
+        labels = gene_modality(ldata).obs[region_key].astype(str).to_numpy()
         total = values_per_iso.sum(axis=1)
         return [
             (f"{lab}", (labels == lab), total[(labels == lab)])

@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from math import ceil
 from pathlib import Path
-from typing import Literal, Optional, Sequence, Union
+from typing import Optional, Sequence, Union
 
 import matplotlib.pyplot as plt
 import numpy as np

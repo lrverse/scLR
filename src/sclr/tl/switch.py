@@ -48,6 +48,7 @@ from scipy.special import stdtr
 
 from sclr._exceptions import StatisticalError
 from sclr._resolvers import (
+    gene_modality,
     resolve_counts_matrix,
     resolve_gene_groups,
     resolve_modality,
@@ -579,12 +580,12 @@ def switch(
         raise ValueError(
             "tl.switch requires var['gene_id'] on the transcript modality."
         )
-    if along not in ldata.mod['gene'].obs.columns:
+    if along not in gene_modality(ldata).obs.columns:
         raise ValueError(
             f"tl.switch: along={along!r} not in gene.obs.columns."
         )
 
-    col = ldata.mod['gene'].obs[along]
+    col = gene_modality(ldata).obs[along]
     if pd.api.types.is_numeric_dtype(col):
         raise ValueError(
             f"tl.switch: along={along!r} is numeric. tl.switch only "
@@ -684,7 +685,7 @@ def switch(
         )
 
     write_uns_payload(
-        ldata.mod['gene'],
+        gene_modality(ldata),
         key_added,
         params={
             "along": along,

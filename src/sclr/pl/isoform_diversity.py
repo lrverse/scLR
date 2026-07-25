@@ -14,7 +14,7 @@ Two complementary views:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional, Sequence, Union
+from typing import Optional, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -22,6 +22,7 @@ import pandas as pd
 from matplotlib.axes import Axes
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import _finalize_ax, ordered_categories
 
@@ -70,38 +71,38 @@ def isoform_diversity_violin(
     -------
     matplotlib.axes.Axes
     """
-    if groupby not in ldata.mod['gene'].obs.columns:
+    if groupby not in gene_modality(ldata).obs.columns:
         raise ValueError(
             f"isoform_diversity_violin: groupby={groupby!r} not in "
             "ldata.mod['gene'].obs.columns."
         )
 
     if gene is None:
-        if obs_col not in ldata.mod['gene'].obs.columns:
+        if obs_col not in gene_modality(ldata).obs.columns:
             raise ValueError(
                 f"isoform_diversity_violin: obs[{obs_col!r}] missing; "
                 "run tl.isoform_diversity first."
             )
-        values = ldata.mod['gene'].obs[obs_col].to_numpy(dtype=float)
+        values = gene_modality(ldata).obs[obs_col].to_numpy(dtype=float)
         title_suffix = "(mean across genes)"
     else:
-        if layer not in ldata.mod['gene'].layers:
+        if layer not in gene_modality(ldata).layers:
             raise ValueError(
                 f"isoform_diversity_violin: gene.layers[{layer!r}] missing; "
                 "run tl.isoform_diversity first."
             )
-        if gene not in ldata.mod['gene'].var_names:
+        if gene not in gene_modality(ldata).var_names:
             raise ValueError(
                 f"isoform_diversity_violin: gene={gene!r} not in "
                 "ldata.mod['gene'].var_names."
             )
-        g_idx = ldata.mod['gene'].var_names.get_loc(gene)
-        values = np.asarray(ldata.mod['gene'].layers[layer][:, g_idx]).ravel()
+        g_idx = gene_modality(ldata).var_names.get_loc(gene)
+        values = np.asarray(gene_modality(ldata).layers[layer][:, g_idx]).ravel()
         title_suffix = gene
 
-    groups = ldata.mod['gene'].obs[groupby].astype(str).to_numpy()
+    groups = gene_modality(ldata).obs[groupby].astype(str).to_numpy()
     group_labels = [
-        str(g) for g in ordered_categories(ldata.mod['gene'].obs[groupby])
+        str(g) for g in ordered_categories(gene_modality(ldata).obs[groupby])
     ]
     per_group = []
     plot_labels = []
@@ -168,7 +169,7 @@ def isoform_diversity_volcano(
     AND ``|delta| >= delta_threshold``) are coloured; the top
     ``label_top_n`` are annotated.
     """
-    payload = ldata.mod['gene'].uns.get(key)
+    payload = gene_modality(ldata).uns.get(key)
     if payload is None:
         raise ValueError(
             f"isoform_diversity_volcano: gene.uns[{key!r}] not found. "

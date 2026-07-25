@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Literal, Optional, Sequence, Union
+from typing import Any, Optional, Sequence, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -28,6 +28,7 @@ from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._palettes import CmapSpec, PaletteSpec, resolve_cmap, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -224,7 +225,7 @@ def spatial(
 
 
 def _get_spatial_coords(ldata: LongData, spatial_key: str) -> np.ndarray:
-    gene = ldata.mod["gene"]
+    gene = gene_modality(ldata)
     if spatial_key not in gene.obsm:
         raise ValueError(
             f"pl.spatial: ldata.mod['gene'].obsm has no key {spatial_key!r}; "
@@ -251,7 +252,7 @@ def _extract_values(
 ) -> tuple[Union[np.ndarray, pd.Series], bool]:
     """Return ``(values, is_cat)``."""
     if source == "obs":
-        col = ldata.mod["gene"].obs[value]
+        col = gene_modality(ldata).obs[value]
         return col.copy(), is_categorical(col)
 
     assert mod_name is not None
@@ -325,7 +326,7 @@ def _delegate_to_squidpy(
     import squidpy as sq
 
     if source == "obs":
-        adata = ldata.mod["gene"]
+        adata = gene_modality(ldata)
     else:
         assert mod_name is not None
         adata = ldata.mod[mod_name]

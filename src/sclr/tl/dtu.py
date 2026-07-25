@@ -54,6 +54,7 @@ from statsmodels.api import GLM, families
 from statsmodels.tools.sm_exceptions import PerfectSeparationError
 
 from sclr._resolvers import (
+    gene_modality,
     resolve_counts_matrix,
     resolve_gene_groups,
     resolve_group_labels,
@@ -165,7 +166,7 @@ def dtu(
         raise ValueError("tl.dtu requires modality 'transcript'.")
     tx_ad = ldata.mod["transcript"]
 
-    if groupby not in ldata.mod["gene"].obs.columns:
+    if groupby not in gene_modality(ldata).obs.columns:
         raise ValueError(
             f"tl.dtu: groupby={groupby!r} not in gene.obs.columns."
         )
@@ -203,7 +204,7 @@ def dtu(
 
     sample_labels: Optional[np.ndarray] = None
     if method == "pseudobulk_glm":
-        if sample not in ldata.mod["gene"].obs.columns:
+        if sample not in gene_modality(ldata).obs.columns:
             raise ValueError(
                 f"tl.dtu: sample={sample!r} not in gene.obs.columns."
             )
@@ -271,7 +272,7 @@ def dtu(
         )
 
     write_uns_payload(
-        ldata.mod["gene"],
+        gene_modality(ldata),
         key_added,
         params={
             "method": method,

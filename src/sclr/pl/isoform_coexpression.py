@@ -19,6 +19,7 @@ import seaborn as sns
 from matplotlib.axes import Axes
 
 from lrdata import LongData
+from sclr._resolvers import read_uns_payload
 from sclr.pl._utils import _finalize_ax
 
 
@@ -140,9 +141,11 @@ def isoform_coexpression_network(
     -------
     Axes
     """
-    _check_payload(ldata, modality, key)
-    payload = ldata.mod[modality].uns[key]
-    edges = payload["tables"]["edges"]
+    payload, edges = read_uns_payload(
+        ldata, key, caller="isoform_coexpression_network",
+        modality=modality, table="edges",
+        hint="Run sclr.tl.isoform_coexpression(...) first.",
+    )
     modules = payload["tables"]["modules"]
 
     if edges.empty:
@@ -264,8 +267,11 @@ def isoform_coexpression_heatmap(
     -------
     Axes
     """
-    _check_payload(ldata, modality, key)
-    payload = ldata.mod[modality].uns[key]
+    payload, _ = read_uns_payload(
+        ldata, key, caller="isoform_coexpression_heatmap",
+        modality=modality, table="edges",
+        hint="Run sclr.tl.isoform_coexpression(...) first.",
+    )
 
     if kind == "eigengene":
         me_df = payload["tables"]["module_eigengenes"]
@@ -346,14 +352,3 @@ def isoform_coexpression_heatmap(
 # ---------------------------------------------------------------------------
 
 
-def _check_payload(ldata: LongData, modality: str, key: str) -> None:
-    if modality not in ldata.mod:
-        raise ValueError(
-            f"isoform_coexpression: modality {modality!r} not in "
-            f"ldata.mod (have: {sorted(ldata.mod.keys())})."
-        )
-    if key not in ldata.mod[modality].uns:
-        raise ValueError(
-            f"isoform_coexpression: {modality}.uns has no key {key!r}. "
-            f"Run sclr.tl.isoform_coexpression(..., key_added={key!r}) first."
-        )

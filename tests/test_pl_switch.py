@@ -325,10 +325,13 @@ class TestErrors:
 
     def test_no_switch_results_still_plots(self, ldata_switch_continuous):
         # Wipe results — switch_plot should still draw (no significance star,
-        # no dominant trace, but the stack remains valid)
-        ldata_switch_continuous.mod["gene"].uns["switch"]["results"] = (
-            ldata_switch_continuous.mod["gene"].uns["switch"]["results"].iloc[0:0]
-        )
+        # no dominant trace, but the stack remains valid). Both handles have
+        # to go: write_uns_payload points them at one object, so clearing
+        # only the top-level mirror is a state it cannot produce.
+        payload = ldata_switch_continuous.mod["gene"].uns["switch"]
+        empty = payload["results"].iloc[0:0]
+        payload["results"] = empty
+        payload["tables"]["results"] = empty
         ax = pl.switch_plot(
             ldata_switch_continuous, gene="G0",
             show_dominant_trace=True, show=False,

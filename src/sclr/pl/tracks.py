@@ -24,7 +24,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal, Optional, Sequence, Union
 
-import numpy as np
 import pandas as pd
 
 import ggplot2_py as gg

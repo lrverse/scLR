@@ -36,6 +36,7 @@ from typing import Optional
 import numpy as np
 
 from sclr._resolvers import (
+    gene_modality,
     mirror_feature_summary,
     resolve_counts_matrix,
     resolve_gene_groups,
@@ -167,7 +168,7 @@ def isoform_state(
     )
 
     if layer_added is not None:
-        gene_ad = ldata.mod["gene"]
+        gene_ad = gene_modality(ldata)
         missing = [g for g in dominant_tx.index if g not in gene_ad.var_names]
         if missing:
             raise ValueError(
@@ -188,7 +189,7 @@ def isoform_state(
         gene_ad.layers[layer_added] = dfm.to_numpy(dtype=np.float32)
 
     if entropy_layer_added is not None:
-        gene_ad = ldata.mod["gene"]
+        gene_ad = gene_modality(ldata)
         ent = isoform_entropy_per_cell_gene(
             tx_ad,
             counts_layer=counts_layer,

@@ -29,15 +29,23 @@ payload to ``ldata.uns``.
 
 from __future__ import annotations
 
-from sclr.bam._bc import build_bam_bc_to_cell
+from sclr.bam._bc import build_bam_bc_to_cell, build_bam_bc_to_cell_from_obs
 from sclr.bam._blocks import aligned_blocks
 from sclr.bam._chrom import build_chrom_map
 from sclr.bam._io import BamHandle, iter_reads, open_bam
-from sclr.bam._resolve import BamContext, resolve_bam_context
+from sclr.bam._pysam import require_pysam
+from sclr.bam._resolve import (
+    BamContext,
+    resolve_bam_context,
+    resolve_bam_slices,
+)
 from sclr.bam._umi import UmiVoteResult, collect_umi_evidence, umi_majority_vote
 from sclr.bam.apa import recover_apa_from_bam
 from sclr.bam.editing import recover_editing_from_bam
-from sclr.bam.intra_read_coupling import intra_read_coupling
+from sclr.bam.intra_read_coupling import (
+    collect_read_event_matrix,
+    intra_read_coupling,
+)
 from sclr.bam.junction import derive_junction_matrix
 from sclr.bam.nascent_mature import classify_nascent_mature
 from sclr.bam.pileup import SitePileup, pileup
@@ -46,6 +54,10 @@ from sclr.bam.splicing_order import splicing_order
 from sclr.bam.tss_tes import recover_tss_tes_from_bam
 
 __all__ = [
+    "collect_read_event_matrix",
+    "resolve_bam_slices",
+    "require_pysam",
+    "build_bam_bc_to_cell_from_obs",
     "BamContext",
     "BamHandle",
     "SitePileup",

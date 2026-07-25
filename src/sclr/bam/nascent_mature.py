@@ -106,6 +106,7 @@ from sclr.bam._pysam import require_pysam
 from sclr.bam.junction import _iter_introns
 from sclr.bam.read_assignment import _build_per_gene_tx_intron_sets
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 
 
 __all__ = ["classify_nascent_mature"]
@@ -666,7 +667,7 @@ def _aggregate_to_gene(
             "classify_nascent_mature(aggregate_to_gene=True): transcript "
             "modality lacks var['gene_id']."
         )
-    gene_ad = ldata.mod["gene"]
+    gene_ad = gene_modality(ldata)
     gene_index = list(gene_ad.var_names.astype(str))
     gene_to_pos = {g: i for i, g in enumerate(gene_index)}
 

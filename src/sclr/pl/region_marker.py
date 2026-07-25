@@ -48,6 +48,7 @@ from matplotlib.colors import Normalize, TwoSlopeNorm
 from matplotlib.lines import Line2D
 
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._palettes import resolve_cmap
 from sclr.pl._utils import (
     _finalize_ax,
@@ -403,8 +404,8 @@ def _resolve_payload(
     back to scanpy's ``rank_genes_groups`` payload at
     ``ldata.mod[modality].uns[key]``.
     """
-    if key in ldata.mod['gene'].uns:
-        payload = ldata.mod['gene'].uns[key]
+    if key in gene_modality(ldata).uns:
+        payload = gene_modality(ldata).uns[key]
         if isinstance(payload, Mapping) and "results" in payload:
             df = payload["results"]
             if not isinstance(df, pd.DataFrame):
@@ -784,7 +785,7 @@ def _isoform_labels(
     if label_with == "gene_id":
         return gene_ids
     # gene_name
-    gene_ad = ldata.mod['gene']
+    gene_ad = gene_modality(ldata)
     if "gene_name" not in gene_ad.var.columns:
         return gene_ids
     out: list[str] = []

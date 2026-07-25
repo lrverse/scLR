@@ -43,33 +43,10 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=7", "pytest-cov>=4", "pysam>=0.22"]
 bam = ["pyranges>=0.1", "pysam>=0.22"]
-# Optional dependency family for sclr.tl.coordinated_splicing /
-# differential_coordination module-detection step. Without these the
-# call-time import raises ImportError pointing to this extra.
 coordination = ["igraph>=0.10", "leidenalg>=0.9"]
-# Optional dependency family for sclr.tl.spatial_isoform_test's HSIC
-# kernels — the published SPLISOSM implementation (Su et al. Nat
-# Biotech 2026). The Moran's-I path works without this extras group.
 spatial = ["splisosm>=0.1"]
-# Optional dependency for sclr.tl.joint_embedding(method='mofa') — the
-# Argelaguet et al. MOFA+ Bayesian group factor analysis. Without this
-# extras the call-time import raises ImportError pointing here.
 mofa = ["mofapy2>=0.7"]
-# Optional dependency family for sclr.tl.gene_velocity /
-# sclr.tl.isoform_velocity / pl.velocity_*. scVelo (Bergen et al.,
-# Nat Biotechnol 2020) supplies the kinetic model + transition graph;
-# scLR contributes the long-read-native unspliced/spliced layers via
-# bam.classify_nascent_mature. Without this extras the velocity entry
-# points raise ImportError pointing here.
 velocity = ["scvelo>=0.3"]
-# Optional dependency family for sclr.tl.score_motifs(method=
-# 'spliceai'). SpliceAI (Jaganathan et al. Cell 2019) provides a
-# deep-learning splice-site scorer with 10 kb of context. NOTE: the
-# pretrained SpliceAI model weights are CC BY-NC 4.0 (non-commercial)
-# and the SpliceAI source code is PolyForm Strict 1.0.0. By installing
-# this extras and running spliceai-backed scoring you accept those
-# terms. The default MaxEntScan path (sclr.tl.score_motifs(method=
-# 'maxent')) has no such restrictions and requires no extras.
 spliceai = ["spliceai>=1.3", "tensorflow>=2", "pyfaidx>=0.5", "pysam>=0.22"]
 
 [project.urls]

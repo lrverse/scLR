@@ -19,22 +19,22 @@ from __future__ import annotations
 
 from collections import defaultdict
 from pathlib import Path
-from typing import Literal, Optional, Sequence
+from typing import Literal, Optional
 
-import numpy as np
 import pandas as pd
 
 import ggplot2_py as gg
 import ggh4x
 
-from sclr.bam._bc import build_bam_bc_to_cell_from_obs
-from sclr.bam._io import open_bam
-from sclr.bam._blocks import aligned_blocks
-from sclr.bam._pysam import require_pysam
-from sclr.bam._resolve import resolve_bam_slices
+from sclr.bam import build_bam_bc_to_cell_from_obs
+from sclr.bam import open_bam
+from sclr.bam import aligned_blocks
+from sclr.bam import require_pysam
+from sclr.bam import resolve_bam_slices
 from ggtracks import GenomicMapper
 from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
+from sclr._resolvers import gene_modality
 from sclr.pl._utils import require_catalog
 from ggtracks import (
     geom_range, geom_intron, scale_x_genomic, track_palettes,
@@ -236,7 +236,7 @@ def _resolve_panels(ldata, *, sample_col, groupby):
     if groupby is None:
         return [{"label": slc.sample_name, "bam_to_cells": {slc.path: list(slc.cells)}}
                 for slc in slices]
-    obs = ldata.mod["gene"].obs
+    obs = gene_modality(ldata).obs
     if groupby not in obs.columns:
         raise ValueError(f"pl.read_stack: groupby={groupby!r} not in gene.obs.columns.")
     cell_to_path = {c: slc.path for slc in slices for c in slc.cells}
