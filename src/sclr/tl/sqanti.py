@@ -190,7 +190,7 @@ def classify_sqanti(
         df["RTS_stage"] = ""
         df["intra_priming_flag"] = False
     else:
-        from sclr.bam._pysam import require_pysam
+        from sclr.bam import require_pysam
 
         with require_pysam().FastaFile(str(fasta)) as fa:
             require_contigs(

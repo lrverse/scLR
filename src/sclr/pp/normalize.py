@@ -3,7 +3,7 @@
 Conventions
 -----------
 Verified against scanpy ``normalize_total`` / ``log1p`` and muon's
-``prot.pp.clr`` / ``atac.pp.tfidf``.
+``prot.pp.clr``.
 
 - :func:`normalize_total`, :func:`log1p`, :func:`normalize_clr` follow
   the scanpy / muon convention: default writes to ``.X``, a single
@@ -15,6 +15,9 @@ Verified against scanpy ``normalize_total`` / ``log1p`` and muon's
   different semantic objects — ``tl.dtu`` consumes counts and the
   atomic ``pl.isoform_*`` plots consume proportions, so they must
   coexist; we refuse to destroy ``.X``.
+- All four write ``float32``. :func:`normalize_total` and :func:`log1p`
+  keep the input's sparse/dense kind; :func:`normalize_clr` and
+  :func:`normalize_proportion` are documented dense-output transforms.
 - All four accept ``Union[AnnData, LongData]``. Plain
   :class:`mudata.MuData` is rejected (no scLR modality contract to
   dispatch on).
@@ -32,6 +35,8 @@ from anndata import AnnData
 from mudata import MuData
 
 from lrdata import LongData
+
+from sclr._resolvers import resolve_modality
 
 
 # ---------------------------------------------------------------------------
@@ -67,16 +72,22 @@ def normalize_total(
     layer
         Source AND destination. ``None`` (default) reads / writes ``.X``;
         a string reads / writes ``.layers[layer]`` (must exist).
+        Output is ``float32`` and keeps the input's sparse/dense kind.
     key_added
         If given, also write the per-cell size factor
         (``original_total / target_sum``) into ``ad.obs[key_added]``.
+        Ignored when ``inplace=False`` (scanpy parity) — the same vector
+        is returned as ``"norm_factor"`` in that mode.
     inplace
         ``False`` is only supported for :class:`AnnData` input
-        (matches scanpy: returns a dict of normalized matrices without
+        (matches scanpy: returns
+        ``{"X": normalized, "norm_factor": size_factors}`` without
         modifying the AnnData).
     copy
         Return a fresh copy of ``data`` with the modification, leaving
         the input untouched. Not compatible with ``inplace=False``.
+        With ``copy=False`` (default) the object is modified in place
+        and ``None`` is returned.
 
     Raises
     ------
@@ -84,7 +95,8 @@ def normalize_total(
         ``copy=True`` paired with ``inplace=False``;
         ``inplace=False`` with LongData input;
         ``target_sum=None`` and every cell has zero counts;
-        ``layer`` specified but missing.
+        ``layer`` specified but missing;
+        ``modality`` absent from the LongData.
     TypeError
         ``data`` is a plain :class:`MuData` (not :class:`LongData`) or
         something else entirely.
@@ -115,12 +127,9 @@ def normalize_total(
             )
         if copy:
             data = data.copy()
-        if modality not in data.mod:
-
-            raise ValueError("pp.normalize_total" + f" requires modality {modality!r}.")
         _normalize_total_inplace(
-            data.mod[modality], target_sum=target_sum, layer=layer,
-            key_added=key_added, inplace=True,
+            resolve_modality(data, modality), target_sum=target_sum,
+            layer=layer, key_added=key_added, inplace=True,
         )
         return data if copy else None
 
@@ -151,8 +160,19 @@ def log1p(
     """Element-wise :math:`\\log(1+x)`.
 
     Matches :func:`scanpy.pp.log1p`: default modifies ``.X``; ``layer=``
-    switches to a layer (read AND write). Sets ``ad.uns["log1p"] = {"base": base}``
-    after the transform to prevent accidental double-logging.
+    switches to a layer (read AND write). Output is ``float32`` and keeps
+    the input's sparse/dense kind.
+
+    ``ad.uns["log1p"] = {"base": base}`` is the "``.X`` is on a log
+    scale" marker, and is therefore written **only** when ``layer is
+    None`` — it carries no layer name, and
+    :func:`normalize_proportion` reads it to refuse log-scaled ``.X``.
+    Logging a layer leaves ``.X`` raw and so leaves the marker alone.
+
+    The marker is a **warning**, not a lock: calling ``log1p`` twice on
+    ``.X`` emits a :class:`UserWarning` and then logs again, giving
+    ``log(1 + log(1 + x))``. There is no way to undo it — treat the
+    warning as an error in a pipeline.
 
     Parameters
     ----------
@@ -161,6 +181,14 @@ def log1p(
     base
         Logarithm base. ``None`` (default) → natural log; pass e.g.
         ``base=2`` or ``base=10`` to rescale.
+
+    Raises
+    ------
+    ValueError
+        ``layer`` specified but missing; ``modality`` absent from the
+        LongData.
+    TypeError
+        ``data`` is a plain :class:`MuData` or something else entirely.
     """
     if isinstance(data, AnnData):
         if copy:
@@ -171,10 +199,7 @@ def log1p(
     if isinstance(data, LongData):
         if copy:
             data = data.copy()
-        if modality not in data.mod:
-
-            raise ValueError("pp.log1p" + f" requires modality {modality!r}.")
-        _log1p_inplace(data.mod[modality], layer=layer, base=base)
+        _log1p_inplace(resolve_modality(data, modality), layer=layer, base=base)
         return data if copy else None
 
     if isinstance(data, MuData):
@@ -208,8 +233,15 @@ def normalize_clr(
     :func:`muon.prot.pp.clr` (``flavor="stoeckius"`` semantics):
     **default writes to ``.X``**, no separate output layer.
 
+    The output is **always dense** ``float32``: :math:`\\log(0 + p)` is a
+    finite nonzero number, so CLR destroys sparsity by construction.
+    Peak memory is therefore ~12 bytes per matrix element.
+
     Parameters
     ----------
+    data
+        :class:`AnnData` or :class:`~sclr.LongData`. See
+        :func:`normalize_total`.
     modality
         Required for :class:`LongData` input (there is no useful default —
         which modality you normalize is biology-specific). Ignored for
@@ -222,14 +254,25 @@ def normalize_clr(
         included for parity.
     pseudocount
         Additive smoothing before log. Must be ``> 0`` if any input value
-        is non-positive (else ``log(0)`` would diverge). Default ``0.5``.
+        is zero (else ``log(0)`` would diverge). Default ``0.5``.
+    inplace
+        ``True`` (default) writes the result back. ``False`` returns the
+        dense CLR ndarray and leaves ``data`` untouched; LongData input
+        does not support it.
+    copy
+        Return a fresh copy of ``data``; ``None`` is returned otherwise.
+        Not compatible with ``inplace=False``.
 
     Raises
     ------
     ValueError
-        ``pseudocount`` leaves non-positive values in the input;
-        ``modality`` missing for LongData input;
-        ``copy=True`` with ``inplace=False``.
+        ``axis`` not in ``(0, 1)``;
+        non-positive or NaN values remain after adding ``pseudocount``;
+        ``modality`` missing (or absent) for LongData input;
+        ``copy=True`` with ``inplace=False``;
+        ``layer`` specified but missing.
+    TypeError
+        ``data`` is a plain :class:`MuData` or something else entirely.
     """
     if copy and not inplace:
         raise ValueError(
@@ -258,11 +301,8 @@ def normalize_clr(
             )
         if copy:
             data = data.copy()
-        if modality not in data.mod:
-
-            raise ValueError("pp.normalize_clr" + f" requires modality {modality!r}.")
         _clr_inplace(
-            data.mod[modality], layer=layer, axis=axis,
+            resolve_modality(data, modality), layer=layer, axis=axis,
             pseudocount=pseudocount, inplace=True,
         )
         return data if copy else None
@@ -298,7 +338,17 @@ def normalize_proportion(
                            / (Σ_{t' ∈ gene(t)} counts[c, t'] + p · n_tx(gene))
 
     where ``p = pseudocount`` and ``gene(t)`` is the gene that transcript
-    ``t`` belongs to. Empty (cell, gene) pairs (gene total = 0) become 0.
+    ``t`` belongs to, read from ``var["gene_id"]``.
+
+    **Unobserved (cell, gene) pairs are written as 0.0, not NaN.** With
+    the default ``pseudocount=0`` a cell with zero counts for a whole
+    gene has an undefined composition; this function writes ``0.0``, so
+    "this isoform is 0% of its gene" and "this gene was not detected in
+    this cell" are *indistinguishable* in the output layer. Consumers
+    that must tell them apart (e.g. averaging proportions across cells)
+    have to re-derive the per-gene totals from the counts matrix and
+    mask the empty cells themselves — ``tl.dtu`` / ``tl.switch`` read
+    counts, not this layer, for exactly that reason.
 
     **Intentional deviation from scanpy/muon convention.** Unlike
     :func:`normalize_total` / :func:`log1p` / :func:`normalize_clr` which
@@ -307,48 +357,54 @@ def normalize_proportion(
     :func:`tl.dtu` and other statistical tests must consume directly;
     proportions are a different semantic object and cannot replace counts.
 
-    Output is dense ``float32`` — the per-gene aggregation breaks
-    sparsity even on sparse input, so we don't pretend otherwise.
+    Output is dense ``float32``. With ``pseudocount=0`` the zeros of the
+    input are preserved exactly (a structural zero has a zero numerator),
+    but the layer is still materialized dense because every downstream
+    consumer indexes it as a dense block. With ``pseudocount > 0`` every
+    entry becomes nonzero, so density is unavoidable.
 
     Parameters
     ----------
     data
         :class:`AnnData` (must have ``var["gene_id"]``) or
-        :class:`~sclr.LongData` (catalog fallback for the gene_id mapping).
+        :class:`~sclr.LongData`.
+    modality
+        Which modality to normalize (LongData input only). Default
+        ``"transcript"``. The ``gene_id`` mapping comes from that
+        modality's ``var["gene_id"]``; the ``ldata.catalog`` fallback is
+        only available for ``modality="transcript"``.
     from_layer
-        Source. ``None`` (default) reads ``.X``; a string reads ``.layers[from_layer]``.
+        Source. ``None`` (default) reads ``.X``; a string reads
+        ``.layers[from_layer]``.
     to_layer
         Destination. Default ``"proportion"``. Always a layer — never ``.X``.
     pseudocount
-        Additive smoothing. Default 0 (raw fractions).
+        Additive smoothing, applied to both numerator and denominator.
+        Default 0 (raw fractions). Must be ``>= 0``.
+    copy
+        Return a fresh copy of ``data``; with ``copy=False`` (default)
+        the object is modified in place and ``None`` is returned.
 
     Raises
     ------
     ValueError
-        No gene_id mapping available; ``from_layer`` missing.
-    ValueError
-        ``modality`` not present (LongData input).
+        No ``gene_id`` mapping available; ``from_layer`` missing;
+        ``modality`` absent (LongData input); ``pseudocount < 0``;
+        ``from_layer=None`` while ``uns["log1p"]`` marks ``.X`` as
+        log-scaled; the source contains negative or NaN values.
+    TypeError
+        ``data`` is a plain :class:`MuData` or something else entirely.
     """
-    if isinstance(data, AnnData):
+    if isinstance(data, (AnnData, LongData)):
         if copy:
             data = data.copy()
-        tx_gene_map = _gene_mapping_for_anndata(data, caller="normalize_proportion")
-        _proportion_inplace(
-            data, tx_gene_map=tx_gene_map, from_layer=from_layer,
-            to_layer=to_layer, pseudocount=pseudocount,
+        adata = (
+            data if isinstance(data, AnnData)
+            else resolve_modality(data, modality)
         )
-        return data if copy else None
-
-    if isinstance(data, LongData):
-        if copy:
-            data = data.copy()
-        if modality not in data.mod:
-
-            raise ValueError("pp.normalize_proportion" + f" requires modality {modality!r}.")
-        from sclr.pp.aggregate import _resolve_tx_gene_mapping
-        tx_gene_map = _resolve_tx_gene_mapping(data)
         _proportion_inplace(
-            data.mod[modality], tx_gene_map=tx_gene_map,
+            adata,
+            tx_gene_map=_gene_id_mapping(data, adata, modality=modality),
             from_layer=from_layer, to_layer=to_layer, pseudocount=pseudocount,
         )
         return data if copy else None
@@ -392,10 +448,20 @@ def _normalize_total_inplace(
     with np.errstate(invalid="ignore", divide="ignore"):
         scale = np.where(cell_totals > 0, target_sum / cell_totals, 0.0)
 
+    # `out=` keeps the product in float64 and rounds once on store, so the
+    # result is bit-identical to scaling a float64 copy of the whole matrix.
     if sp.issparse(x):
-        x_new = sp.csr_matrix(sp.diags(scale) @ x).astype(np.float32)
+        x_new = x.tocsr(copy=True)
+        scaled = np.empty(x_new.data.shape, dtype=np.float32)
+        np.multiply(
+            x_new.data, np.repeat(scale, np.diff(x_new.indptr)),
+            out=scaled, casting="unsafe",
+        )
+        x_new.data = scaled
     else:
-        x_new = (np.asarray(x) * scale[:, None]).astype(np.float32)
+        arr = np.asarray(x)
+        x_new = np.empty(arr.shape, dtype=np.float32)
+        np.multiply(arr, scale[:, None], out=x_new, casting="unsafe")
 
     if not inplace:
         return {"X": x_new, "norm_factor": (cell_totals / target_sum).astype(np.float32)}
@@ -407,7 +473,7 @@ def _normalize_total_inplace(
 
 
 def _log1p_inplace(adata: AnnData, *, layer: Optional[str], base: Optional[float]) -> None:
-    if "log1p" in adata.uns:
+    if layer is None and "log1p" in adata.uns:
         warnings.warn(
             f"log1p: AnnData has uns['log1p']={adata.uns['log1p']!r} — "
             f"appears already log-transformed.",
@@ -422,12 +488,13 @@ def _log1p_inplace(adata: AnnData, *, layer: Optional[str], base: Optional[float
         if base is not None:
             out.data = (out.data / np.log(base)).astype(np.float32)
     else:
-        out = np.log1p(np.asarray(x, dtype=np.float64)).astype(np.float32)
+        out = np.log1p(np.asarray(x, dtype=np.float32))
         if base is not None:
-            out = (out / np.log(base)).astype(np.float32)
+            out /= np.float32(np.log(base))
 
     _write_xy(adata, out, layer=layer)
-    adata.uns["log1p"] = {"base": base}
+    if layer is None:
+        adata.uns["log1p"] = {"base": base}
 
 
 def _clr_inplace(
@@ -442,16 +509,18 @@ def _clr_inplace(
         raise ValueError(f"normalize_clr: axis must be 0 or 1, got {axis!r}.")
 
     x = _read_xy(adata, layer=layer, caller="normalize_clr")
+    # .astype always copies, so the in-place ufuncs below cannot touch the input.
     arr = (x.toarray() if sp.issparse(x) else np.asarray(x)).astype(np.float64)
-    arr = arr + pseudocount
-    if (arr <= 0).any():
+    arr += pseudocount
+    if not (arr > 0).all():
         raise ValueError(
-            "normalize_clr: non-positive values after adding pseudocount; "
-            "increase `pseudocount` or check for negative input."
+            "normalize_clr: non-positive or NaN values after adding "
+            "pseudocount; increase `pseudocount` or check for negative / "
+            "missing input."
         )
-    log_arr = np.log(arr)
-    log_geo_mean = log_arr.mean(axis=axis, keepdims=True)
-    clr = (log_arr - log_geo_mean).astype(np.float32)
+    np.log(arr, out=arr)
+    arr -= arr.mean(axis=axis, keepdims=True)
+    clr = arr.astype(np.float32)
 
     if not inplace:
         return clr
@@ -467,10 +536,13 @@ def _proportion_inplace(
     to_layer: str,
     pseudocount: float,
 ) -> None:
-    # A log1p transform is non-negative, so the negative-value check below
-    # cannot catch it — key off the uns['log1p'] flag that _log1p_inplace
-    # writes. (Only meaningful when reading .X, which is what that flag
-    # tracks.)
+    if pseudocount < 0:
+        raise ValueError(
+            f"normalize_proportion: pseudocount must be >= 0, got {pseudocount!r}."
+        )
+    # A log1p transform is non-negative, so the value check below cannot
+    # catch it — key off the uns['log1p'] flag, which _log1p_inplace writes
+    # only for .X.
     if from_layer is None and "log1p" in adata.uns:
         raise ValueError(
             "normalize_proportion: .X appears log1p-transformed "
@@ -480,36 +552,50 @@ def _proportion_inplace(
         )
 
     x = _read_xy(adata, layer=from_layer, caller="normalize_proportion")
-    X_dense = (x.toarray() if sp.issparse(x) else np.asarray(x)).astype(np.float64)
-
-    if (X_dense < 0).any():
+    is_sparse = sp.issparse(x)
+    counts = x.tocsr() if is_sparse else np.asarray(x, dtype=np.float64)
+    values = counts.data if is_sparse else counts
+    if values.size and not (values >= 0).all():
         raise ValueError(
-            "normalize_proportion: input contains negative values "
+            "normalize_proportion: input contains negative or NaN values "
             f"(from_layer={from_layer!r}). Proportions require non-negative "
             "count data. Check that .X (or the specified layer) has not "
             "already been log- or CLR-transformed."
         )
 
-    groups = pd.Index(tx_gene_map.values).unique()
-    group_to_idx = {g: i for i, g in enumerate(groups)}
-    feature_group_idx = np.fromiter(
-        (group_to_idx[g] for g in tx_gene_map.values),
-        dtype=np.int64,
-        count=adata.n_vars,
+    codes, genes = pd.factorize(tx_gene_map.to_numpy(), sort=False)
+    # One entry per column, so `counts @ incidence` is the per-gene sum.
+    incidence = sp.csr_matrix(
+        (np.ones(adata.n_vars), codes, np.arange(adata.n_vars + 1)),
+        shape=(adata.n_vars, len(genes)),
     )
-    n_groups = len(groups)
-    group_sums = np.zeros((adata.n_obs, n_groups), dtype=np.float64)
-    np.add.at(group_sums, (slice(None), feature_group_idx), X_dense)
-    n_tx_per_group = np.bincount(feature_group_idx, minlength=n_groups).astype(np.float64)
+    if is_sparse:
+        gene_totals = np.asarray((counts @ incidence).todense())
+    else:
+        gene_totals = np.ascontiguousarray((incidence.T @ counts.T).T)
+    if pseudocount:
+        gene_totals += pseudocount * np.bincount(codes, minlength=len(genes))
 
-    numer = X_dense + pseudocount
-    denom = (
-        group_sums[:, feature_group_idx]
-        + pseudocount * n_tx_per_group[feature_group_idx][None, :]
-    )
-    with np.errstate(invalid="ignore", divide="ignore"):
-        prop = np.where(denom > 0, numer / denom, 0.0)
-    adata.layers[to_layer] = prop.astype(np.float32)
+    # `where=denom > 0` leaves the skipped entries at their numerator, which
+    # is exactly the documented 0.0: a zero denominator needs pseudocount == 0
+    # and a whole gene of zeros, so the numerator there is 0 too.
+    if is_sparse and pseudocount == 0:
+        # p == 0 preserves the input's zeros, so only the stored entries can
+        # come out nonzero — divide those instead of a whole dense block.
+        rows = np.repeat(np.arange(adata.n_obs), np.diff(counts.indptr))
+        denom = gene_totals[rows, codes[counts.indices]]
+        stored = np.zeros(denom.shape, dtype=np.float64)
+        np.divide(counts.data, denom, out=stored, where=denom > 0)
+        prop = np.zeros(adata.shape, dtype=np.float32)
+        prop[rows, counts.indices] = stored
+    else:
+        numer = (counts.toarray() if is_sparse else counts).astype(np.float64)
+        numer += pseudocount
+        denom = gene_totals[:, codes]
+        np.divide(numer, denom, out=numer, where=denom > 0)
+        prop = numer.astype(np.float32)
+
+    adata.layers[to_layer] = prop
 
 
 # ---------------------------------------------------------------------------
@@ -541,10 +627,30 @@ def _sum_axis1(x) -> np.ndarray:
     return np.asarray(x).sum(axis=1)
 
 
-def _gene_mapping_for_anndata(adata: AnnData, *, caller: str) -> pd.Series:
-    if "gene_id" not in adata.var.columns:
+def _gene_id_mapping(
+    data: Union[AnnData, LongData], adata: AnnData, *, modality: str
+) -> pd.Series:
+    """``var_name -> gene_id`` for the modality being normalized.
+
+    Prefers ``adata.var['gene_id']``; falls back to the catalog, which
+    only knows the transcript axis.
+    """
+    if "gene_id" in adata.var.columns:
+        return adata.var["gene_id"].astype(str)
+    if isinstance(data, AnnData):
         raise ValueError(
-            f"pp.{caller}: AnnData input requires var['gene_id']. For LongData "
-            f"input, the catalog can be used as a fallback."
+            "pp.normalize_proportion: AnnData input requires var['gene_id']. "
+            "Pass a LongData with a TranscriptCatalog to use the catalog "
+            "fallback."
         )
-    return adata.var["gene_id"].astype(str)
+    if modality != "transcript":
+        raise ValueError(
+            f"pp.normalize_proportion: mod[{modality!r}] has no var['gene_id'], "
+            "and the catalog gene_id fallback only covers the 'transcript' "
+            "modality."
+        )
+    from sclr._resolvers import resolve_tx_gene_mapping
+
+    return resolve_tx_gene_mapping(
+                data, caller="pp.normalize_proportion"
+            )

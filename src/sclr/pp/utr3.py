@@ -7,13 +7,20 @@ computed, so this module reports a **direction-correct proxy**: the
 genomic distance from the gene's 5'-most bound to the isoform's 3'
 terminus. This proxy grows as the isoform uses a more distal polyA (a
 longer 3' UTR) and shrinks with proximal-polyA (3'-UTR-shortening)
-usage. Because the 5' anchor is a per-gene constant, it cancels in the
-between-group differences computed downstream, so the *delta* reported
-by :func:`sclr.tl.differential_utr3_length` equals the shift in
-weighted-average polyA position (positive = lengthening).
+usage.
 
-Per-transcript proxies are aggregated to a per-cell, per-gene
-weighted-average matrix for downstream analysis.
+The two steps are :func:`utr3_lengths` (per transcript, from the
+catalog) then :func:`utr3_length_matrix` (per cell and gene, a
+count-weighted mean over the gene's isoforms).
+
+The proxy differs from a true 3' UTR length by a **per-gene constant**
+(the arbitrary 5' anchor). That constant survives the weighted mean and
+then cancels in any within-gene between-group contrast — so
+``delta_utr3`` from :func:`sclr.tl.differential_utr3_length` (the
+between-group difference of the per-cell medians) is a genuine shift in
+polyA position, **positive = group A more distal = longer 3' UTR**,
+even though the absolute values are not lengths. Never compare the
+proxy across genes.
 """
 
 from __future__ import annotations
@@ -25,15 +32,15 @@ import pandas as pd
 
 from lrdata import LongData
 
-from sclr._resolvers import gene_modality, resolve_counts_matrix
+from sclr._resolvers import (
+    gene_modality,
+    resolve_counts_matrix,
+    resolve_gene_groups,
+    resolve_modality,
+)
 
 
 __all__ = ["utr3_lengths", "utr3_length_matrix"]
-
-
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 
 def utr3_lengths(
@@ -42,21 +49,36 @@ def utr3_lengths(
     key_added: str = "utr3_length",
     copy: bool = False,
 ) -> Optional[LongData]:
-    """Compute a per-transcript 3' UTR length proxy from the catalog.
+    """Compute a per-transcript 3' UTR length **proxy** from the catalog.
 
     Requires ``ldata.catalog`` to be set. For each transcript the proxy
     is the genomic distance from the gene's 5'-most bound to the
     isoform's 3' terminus — ``tx_end − gene_start`` on the + strand,
-    ``gene_end − tx_start`` on the − strand. This is a
-    **direction-correct** proxy: it increases with distal-polyA (longer
-    3' UTR) usage. It is *not* a true CDS-anchored 3' UTR length
-    (the catalog carries no stop codon) and, being a genomic distance,
-    includes introns; but for a fixed gene the 5' anchor is constant, so
-    it differs from the true 3' UTR length only by a per-gene offset that
-    cancels in the downstream between-group difference.
+    ``gene_end − tx_start`` on the − strand — clipped at 0.
 
-    The result is stored in ``ldata.mod["transcript"].var[key_added]``
-    as a float column (NaN for transcripts whose annotation is missing).
+    **Direction convention (load-bearing): larger = more distal polyA =
+    longer 3' UTR.** Every downstream consumer depends on it; in
+    particular :func:`sclr.tl.differential_utr3_length` reports
+    ``+delta`` as "group A has the longer 3' UTR".
+
+    This is deliberately *not* a true CDS-anchored 3' UTR length: the
+    catalog carries no stop codon, and being a genomic distance the
+    value includes introns. For a fixed gene the 5' anchor is a
+    constant, so the proxy differs from the true 3' UTR length by a
+    per-gene offset only — that offset cancels in the between-group
+    difference computed downstream, which is why the *delta* is
+    interpretable even though the absolute value is not a length in the
+    biological sense. Do not compare values across genes.
+
+    Writes
+    ------
+    - ``mod["transcript"].var[key_added]`` — float64 column; **NaN** for
+      transcripts absent from ``catalog.transcripts``, whose ``gene_id``
+      is absent from ``catalog.genes``, or whose strand is neither
+      ``"+"`` nor ``"-"``.
+    - ``mod["transcript"].uns["utr3_source"][key_added]`` — a provenance
+      string recording how the column was derived (this is a plain
+      breadcrumb, not a ``write_uns_payload`` result payload).
 
     Parameters
     ----------
@@ -74,43 +96,42 @@ def utr3_lengths(
     if copy:
         ldata = ldata.copy()
 
-    _check_catalog(ldata)
+    if ldata.catalog is None:
+        raise ValueError(
+            "pp.utr3_lengths: ldata.catalog is None. Attach a "
+            "TranscriptCatalog via `ldata.catalog = "
+            "TranscriptCatalog.from_gtf(...)` or pass "
+            "build_catalog=True to the reader."
+        )
     cat = ldata.catalog
 
-    tx_ad = ldata.mod["transcript"]
+    tx_ad = resolve_modality(ldata, "transcript")
     tx_ids = tx_ad.var_names.astype(str)
 
-    # Build per-transcript UTR length lookup from catalog.
-    tx_coords = cat.transcripts[["gene_id", "chrom", "start", "end", "strand"]]
-    gene_coords = cat.genes[["start", "end", "strand"]]
-    utr3_map: dict[str, float] = {}
+    tx_coords = cat.transcripts.loc[cat.transcripts.index.intersection(tx_ids)]
+    anchors = cat.genes[["start", "end"]].reindex(
+        tx_coords["gene_id"].astype(str).to_numpy()
+    )
+    strand = tx_coords["strand"].astype(str).to_numpy()
+    lengths = np.where(
+        strand == "+",
+        tx_coords["end"].to_numpy(np.float64) - anchors["start"].to_numpy(np.float64),
+        np.where(
+            strand == "-",
+            anchors["end"].to_numpy(np.float64)
+            - tx_coords["start"].to_numpy(np.float64),
+            np.nan,
+        ),
+    )
+    np.clip(lengths, 0.0, None, out=lengths)
 
-    for tx_id in tx_coords.index.intersection(tx_ids):
-        row = tx_coords.loc[tx_id]
-        gene_id = str(row["gene_id"])
-        strand = str(row["strand"])
-        if gene_id not in gene_coords.index:
-            continue
-        g_row = gene_coords.loc[gene_id]
-        # Distance from the gene's 5'-most bound to the isoform's 3'
-        # terminus — increases with distal-polyA (longer 3' UTR) usage.
-        if strand == "+":
-            utr3_len = float(row["end"]) - float(g_row["start"])
-        elif strand == "-":
-            utr3_len = float(g_row["end"]) - float(row["start"])
-        else:
-            continue
-        utr3_len = max(0.0, utr3_len)
-        utr3_map[tx_id] = utr3_len
-
-    tx_ad.var[key_added] = np.array(
-        [utr3_map.get(str(tid), np.nan) for tid in tx_ids],
-        dtype=np.float64,
+    tx_ad.var[key_added] = (
+        pd.Series(lengths, index=tx_coords.index)
+        .reindex(tx_ids)
+        .to_numpy(dtype=np.float64)
     )
 
-    if "utr3_source" not in tx_ad.uns:
-        tx_ad.uns["utr3_source"] = {}
-    tx_ad.uns["utr3_source"][key_added] = (
+    tx_ad.uns.setdefault("utr3_source", {})[key_added] = (
         "catalog: gene-5'-anchored 3'-terminus distance "
         "(proxy; larger = more distal polyA / longer 3' UTR)"
     )
@@ -127,10 +148,12 @@ def utr3_length_matrix(
     key_added: str = "utr3_length",
     copy: bool = False,
 ) -> Optional[LongData]:
-    """Aggregate per-transcript UTR lengths to a per-cell, per-gene matrix.
+    """Aggregate per-transcript UTR length proxies to a (cell × gene) matrix.
 
-    For each (cell, gene) pair, computes a counts-weighted average of
-    the UTR lengths of the gene's detected isoforms:
+    For each (cell, gene) pair, computes the **count-weighted mean** of
+    the proxies of that gene's isoforms — the weights are the raw
+    transcript counts, so an isoform contributes in proportion to how
+    often it was observed in that cell:
 
     .. math::
 
@@ -138,12 +161,22 @@ def utr3_length_matrix(
                                 {\\sum_{t \\in g} c_{ct}}
 
     where :math:`c_{ct}` is the count of transcript *t* in cell *c* and
-    :math:`L_t` is its 3' UTR length. Cells with total gene count below
-    ``min_total_count`` receive NaN.
+    :math:`L_t` its proxy from :func:`utr3_lengths` (larger = more
+    distal polyA / longer 3' UTR — the same direction carries through
+    the average). Isoforms with a NaN proxy are excluded from **both**
+    sums, so they neither shift the mean nor count toward the coverage
+    threshold.
 
-    The result is written to
-    ``ldata.mod["gene"].layers[key_added]`` as a dense (n_cells × n_genes)
-    float64 array.
+    Writes ``mod["gene"].layers[key_added]``, a dense
+    (n_cells × n_genes) float64 array. An entry is **NaN — never 0 —**
+    whenever the mean is undefined: total count over the gene's
+    usable isoforms ``< min_total_count`` (this is what makes a
+    low-coverage cell drop out of :func:`sclr.tl.differential_utr3_length`
+    rather than bias it toward zero), the gene has no isoform with a
+    known proxy, or the gene has no transcript at all in the transcript
+    modality. Transcripts whose ``gene_id`` is absent from
+    ``mod["gene"].var_names`` are silently skipped — the layer is
+    defined on the gene modality's axis.
 
     Requires :func:`utr3_lengths` to have been run first (or the
     ``utr3_col`` to exist in ``mod["transcript"].var``).
@@ -153,13 +186,14 @@ def utr3_length_matrix(
     ldata
         :class:`LongData` after :func:`utr3_lengths`.
     utr3_col
-        Column in ``mod["transcript"].var`` holding per-transcript UTR
-        lengths.
+        Column in ``mod["transcript"].var`` holding the per-transcript
+        proxies.
     layer
-        Transcript count layer. ``None`` reads ``.X``.
+        Transcript count layer. ``None`` reads ``.X``. Fractional
+        EM-estimated counts (oarfish, lr-kallisto) are accepted.
     min_total_count
-        Per-cell, per-gene minimum total count. Cells below this
-        threshold receive NaN for the gene.
+        Per-(cell, gene) minimum total count over the usable isoforms.
+        Below it the entry is NaN.
     key_added
         Layer name in ``mod["gene"].layers``.
     copy
@@ -172,7 +206,7 @@ def utr3_length_matrix(
     if copy:
         ldata = ldata.copy()
 
-    tx_ad = ldata.mod["transcript"]
+    tx_ad = resolve_modality(ldata, "transcript")
     gene_ad = gene_modality(ldata)
 
     if utr3_col not in tx_ad.var.columns:
@@ -180,64 +214,32 @@ def utr3_length_matrix(
             f"pp.utr3_length_matrix: {utr3_col!r} not in "
             f"transcript.var columns. Run pp.utr3_lengths() first."
         )
-    if "gene_id" not in tx_ad.var.columns:
-        raise ValueError(
-            "pp.utr3_length_matrix: transcript modality lacks "
-            "var['gene_id']."
-        )
 
-    # Resolve counts (accept fractional — EM-estimated counts are common).
+    gene_groups = resolve_gene_groups(tx_ad)
+    gene_pos = gene_ad.var_names.astype(str).get_indexer(list(gene_groups))
+    utr3 = tx_ad.var[utr3_col].to_numpy(dtype=np.float64)
+
+    # Fractional counts are legitimate here — EM quantifiers emit them.
     X = resolve_counts_matrix(
         tx_ad, layer, caller="pp.utr3_length_matrix",
         require_nonnegative_int=False,
     )
-    utr3 = tx_ad.var[utr3_col].to_numpy(dtype=np.float64)
-    gene_ids = tx_ad.var["gene_id"].astype(str).to_numpy()
-    gene_var_names = gene_ad.var_names.astype(str)
 
-    # Build gene → column-index groups (aligned to transcript modality)
-    tx_to_gene_idx: dict[str, int] = {}
-    gene_col_map: dict[int, list[int]] = {}  # gene_var_idx → [tx_col_indices]
-    for j, g in enumerate(gene_ids):
-        if g in gene_var_names:
-            gidx = gene_var_names.get_loc(g)
-            tx_to_gene_idx[g] = gidx
-            gene_col_map.setdefault(gidx, []).append(j)
-
-    n_cells = tx_ad.n_obs
-    n_genes = gene_ad.n_vars
-    utr3_mat = np.full((n_cells, n_genes), np.nan, dtype=np.float64)
-
-    for gidx, tx_cols in gene_col_map.items():
-        sub_counts = X[:, tx_cols]  # (n_cells, n_isoforms)
-        sub_utr3 = utr3[tx_cols]  # (n_isoforms,)
-        valid = ~np.isnan(sub_utr3)
-        if not valid.any():
+    utr3_mat = np.full((tx_ad.n_obs, gene_ad.n_vars), np.nan, dtype=np.float64)
+    for gidx, tx_cols in zip(gene_pos, gene_groups.values()):
+        if gidx < 0:
             continue
-        sub_counts = sub_counts[:, valid]
-        sub_utr3 = sub_utr3[valid]
-        total = sub_counts.sum(axis=1)
-        mask = total >= min_total_count
-        if not mask.any():
+        cols = tx_cols[~np.isnan(utr3[tx_cols])]
+        if cols.size == 0:
             continue
-        numerator = (sub_counts[mask] * sub_utr3[None, :]).sum(axis=1)
-        utr3_mat[mask, gidx] = numerator / total[mask]
+        counts = X[:, cols]
+        total = counts.sum(axis=1)
+        covered = total >= min_total_count
+        if not covered.any():
+            continue
+        numerator = (counts[covered] * utr3[cols]).sum(axis=1)
+        utr3_mat[covered, gidx] = numerator / total[covered]
 
     gene_ad.layers[key_added] = utr3_mat
 
     return ldata if copy else None
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _check_catalog(ldata: LongData) -> None:
-    if ldata.catalog is None:
-        raise ValueError(
-            "pp.utr3_lengths: ldata.catalog is None. Attach a "
-            "TranscriptCatalog via `ldata.catalog = "
-            "TranscriptCatalog.from_gtf(...)` or pass "
-            "build_catalog=True to the reader."
-        )

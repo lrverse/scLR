@@ -10,7 +10,9 @@ What is computed
 - ``n_genes``                  — number of genes with ``count > 0`` per cell
 - ``total_counts_gene``        — Σ gene counts per cell
 - ``pct_mito``                 — % of gene counts in mitochondrial genes
-  (gene name matched against ``mito_prefix``)
+  (gene name matched against ``mito_prefix``); ``NaN``, never 0, for a
+  cell with zero total counts — the fraction is undefined there, and
+  :func:`sclr.pp.filter_cells` fails NaN cells against ``max_pct_mito``
 - ``n_transcripts`` / ``total_counts_transcript``
                                — if the transcript modality is present
 - ``n_junctions``  / ``total_counts_junction``
@@ -25,6 +27,25 @@ columns: if the reader populated them on ``gene.obs`` they survive
 untouched, otherwise they stay absent. We do not synthesize them from
 counts because they require BAM-level information the matrix does not
 carry.
+
+Validity of the written columns
+-------------------------------
+Every column is a per-cell reduction over the *current* feature axis of
+the matrix it was computed from, so:
+
+- **Cell filtering keeps them valid.** :func:`sclr.pp.filter_cells` (and
+  any ``ldata[mask]`` subset) only drops rows; the surviving values are
+  unchanged and still correct.
+- **Feature filtering makes them stale.** After
+  :func:`sclr.pp.filter_genes` / :func:`sclr.pp.filter_transcripts` /
+  :func:`sclr.pp.filter_junctions` the counts no longer sum over the
+  features still present — re-run :func:`compute_qc`.
+- **Normalization makes them meaningless.** Run :func:`compute_qc` on raw
+  counts, before :func:`sclr.pp.normalize_total` / :func:`sclr.pp.log1p`;
+  re-running it afterwards would report normalized "counts".
+
+Nothing enforces this: the columns carry no provenance stamp, and a
+stale ``pct_mito`` will be used by ``filter_cells`` without complaint.
 """
 
 from __future__ import annotations
@@ -58,23 +79,34 @@ def compute_qc(
         Target :class:`LongData`. The ``"gene"`` modality must exist (it
         always does for a valid ``LongData``).
     mito_prefix
-        Single prefix or tuple of prefixes. A gene is considered
-        mitochondrial if its name starts with any of these. The function
-        looks at ``gene.var["gene_name"]`` first; if that column is absent,
-        falls back to ``gene.var_names``.
+        Single prefix or tuple of prefixes, matched **case-sensitively**
+        against the gene *name*. The default ``("MT-", "mt-")`` covers the
+        HGNC (human, ``MT-CO1``) and MGI (mouse, ``mt-Co1``) conventions;
+        other annotations need their own prefix (Ensembl-symbol zebrafish
+        ``mt-``, Flybase ``mt:``, or a bare ``"MT"`` for genomes whose
+        mito genes are named without a separator). The function looks at
+        ``gene.var["gene_name"]`` first; if that column is absent, falls
+        back to ``gene.var_names``.
     full_length_layer
         Name of the per-cell × per-transcript layer that holds full-length
         ratios on the transcript modality. If the layer is absent (or this
         argument is ``None``), the ``full_length_ratio`` column is not
         added. Default ``"full_length_ratio"``.
     strict_mito
-        If ``True`` (default), raise :class:`~sclr._exceptions.ValueError`
-        when no gene matches ``mito_prefix``. If ``False``, emit a
-        :class:`UserWarning` and leave ``pct_mito`` unset.
+        If ``True`` (default), raise :class:`ValueError` when no gene
+        matches ``mito_prefix`` — "no mitochondrial gene found" and "0 %
+        mitochondrial reads" are different facts and must not collapse
+        into the same column. If ``False``, emit a :class:`UserWarning`
+        and leave ``pct_mito`` unset (absent, not zero).
     copy
         ``False`` (default) mutates ``ldata`` in place and returns
         ``None``; ``True`` works on a deepcopy and returns the new
         :class:`LongData`.
+
+    Notes
+    -----
+    The written columns describe the matrices *as they are now*; see the
+    module docstring for which downstream operations invalidate them.
 
     Raises
     ------
@@ -103,26 +135,25 @@ def compute_qc(
     else:
         mito_counts = sum_per_row(gene.X[:, mito_mask.to_numpy()])
         total = gene.obs["total_counts_gene"].to_numpy()
-        with np.errstate(invalid="ignore", divide="ignore"):
-            pct = 100.0 * mito_counts / np.where(total > 0, total, 1.0)
-        pct[total == 0] = 0.0
-        gene.obs["pct_mito"] = pct.astype(np.float64)
+        # A cell with no counts has no mito fraction: NaN, not 0 — a 0
+        # here would sail through filter_cells(max_pct_mito=...).
+        pct = np.full(total.shape, np.nan, dtype=np.float64)
+        np.divide(100.0 * mito_counts, total, out=pct, where=total > 0)
+        gene.obs["pct_mito"] = pct
 
-    tx = ldata.mod["transcript"]
-    gene.obs["n_transcripts"] = n_nonzero_per_row(tx.X).astype(np.int64)
-    gene.obs["total_counts_transcript"] = sum_per_row(tx.X).astype(np.float64)
-    if full_length_layer and full_length_layer in tx.layers:
-        layer = tx.layers[full_length_layer]
-        if sp.issparse(layer):
-            layer_arr = np.asarray(layer.todense())
-        else:
-            layer_arr = np.asarray(layer)
-        with warnings.catch_warnings():
-            # all-NaN rows would emit "Mean of empty slice"; accept NaN
-            warnings.filterwarnings("ignore", category=RuntimeWarning)
-            gene.obs["full_length_ratio"] = np.nanmean(layer_arr, axis=1)
+    if "transcript" in ldata.mod:
+        tx = ldata.mod["transcript"]
+        gene.obs["n_transcripts"] = n_nonzero_per_row(tx.X).astype(np.int64)
+        gene.obs["total_counts_transcript"] = sum_per_row(tx.X).astype(np.float64)
+        if full_length_layer and full_length_layer in tx.layers:
+            layer = tx.layers[full_length_layer]
+            layer_arr = layer.toarray() if sp.issparse(layer) else np.asarray(layer)
+            with warnings.catch_warnings():
+                # all-NaN rows would emit "Mean of empty slice"; accept NaN
+                warnings.filterwarnings("ignore", category=RuntimeWarning)
+                gene.obs["full_length_ratio"] = np.nanmean(layer_arr, axis=1)
 
-    if ("junction" in ldata.mod):
+    if "junction" in ldata.mod:
         jc = ldata.mod["junction"]
         gene.obs["n_junctions"] = n_nonzero_per_row(jc.X).astype(np.int64)
         gene.obs["total_counts_junction"] = sum_per_row(jc.X).astype(np.float64)

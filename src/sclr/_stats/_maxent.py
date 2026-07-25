@@ -38,7 +38,7 @@ Non-ACGT bases (typically ``N`` from soft-masked / unresolved
 regions of the reference FASTA) cause the score to be ``NaN`` —
 the score is genuinely undefined for unknown bases. Length
 mismatches are programmer errors and raise
-:class:`~sclr._exceptions.ValueError` immediately.
+:class:`ValueError` immediately.
 """
 
 from __future__ import annotations

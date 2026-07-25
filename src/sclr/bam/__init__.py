@@ -36,6 +36,7 @@ from sclr.bam._io import BamHandle, iter_reads, open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam._resolve import (
     BamContext,
+    BamSlice,
     resolve_bam_context,
     resolve_bam_slices,
 )
@@ -54,6 +55,7 @@ from sclr.bam.splicing_order import splicing_order
 from sclr.bam.tss_tes import recover_tss_tes_from_bam
 
 __all__ = [
+    "BamSlice",
     "collect_read_event_matrix",
     "resolve_bam_slices",
     "require_pysam",

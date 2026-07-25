@@ -29,13 +29,15 @@ Modes
     preserved.
 
 After either mode, ``ldata.mod['transcript'].layers["em_counts"]`` carries the
-quantification refit verbatim (whether or not it became ``.X``).
+quantification refit verbatim (whether or not it became ``.X``), and
+``var["refit_quantified"]`` marks which catalog transcripts the EM
+actually covered.
 """
 
 from __future__ import annotations
 
 import warnings
-from typing import Iterable, Literal, Optional
+from typing import Literal, Optional
 
 import numpy as np
 import pandas as pd
@@ -43,6 +45,7 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from lrdata import LongData
+from sclr._resolvers import resolve_modality
 
 
 RefitMode = Literal["replace", "weighted_avg"]
@@ -61,6 +64,21 @@ def refit_quantification(
 ) -> Optional[LongData]:
     """Merge a quant-only refit (oarfish / lr_kallisto) into ``mod["transcript"]``.
 
+    Alignment
+    ---------
+    Both axes align **by name**, never by position: cells by
+    ``obs_names`` (the quant matrix may be in any cell order, but must
+    cover *every* cell of ``mod['transcript']``), transcripts by
+    ``var_names``.
+
+    Catalog transcripts the refit does not quantify keep
+    ``var["refit_quantified"] == False``. Read that column before
+    interpreting a zero — under ``mode="replace"`` those columns are
+    **zero-filled in ``.X``, meaning "the EM never saw this transcript",
+    not "the EM measured zero"** (a warning names the count).
+    ``mode="weighted_avg"`` instead leaves their detection counts
+    untouched.
+
     Parameters
     ----------
     ldata
@@ -69,167 +87,135 @@ def refit_quantification(
         The refit matrix in one of two forms:
 
         - :class:`anndata.AnnData` shape (cells × transcripts) — its
-          ``obs_names`` and ``var_names`` must overlap with
-          ``ldata.mod['transcript'].obs_names`` / ``var_names`` respectively.
-          Non-overlapping cells / transcripts are handled per
-          ``drop_unknown_tx``.
+          ``obs_names`` must cover ``ldata.mod['transcript'].obs_names``;
+          ``var_names`` must be a subset of the catalog's unless
+          ``drop_unknown_tx=True``.
         - :class:`pandas.DataFrame` shape (cells × transcripts) — same
           orientation; rows are cells, columns are transcript IDs.
+
+        Duplicate transcript IDs raise: which duplicate wins would
+        otherwise silently decide the counts.
     mode
         ``"replace"`` (default) — overwrite ``tx.X`` with the refit.
         ``"weighted_avg"`` — per (cell, tx) weighted average of
-        detection ``.X`` and refit; weights from ``infreps`` when
-        provided, else equal weights.
+        detection ``.X`` and refit over the quantified transcripts;
+        weights from ``infreps`` when provided, else equal weights.
     infreps
-        Optional inferential-replicate variance estimates (cells × tx).
-        Either a 2-D array of variance per (cell, tx), OR a 3-D array
-        of bootstrap samples shape ``(n_reps, n_cells, n_tx)`` from
-        which we compute variance internally. Used only by
-        ``mode="weighted_avg"``. When omitted, weighted_avg uses
-        equal 50/50 weights.
+        Optional inferential-replicate variance estimates. Either a 2-D
+        array of variance per (cell, tx), OR a 3-D array of bootstrap
+        samples shape ``(n_reps, n_cells, n_tx)`` from which the
+        variance is computed. Either way the shape must match
+        ``mod['transcript']``. Used as blend weights only by
+        ``mode="weighted_avg"``; in both modes the per-transcript mean
+        variance is written to ``varm["infreps"]`` and a 3-D input is
+        stashed verbatim in ``uns["infreps_3d"]``.
     drop_unknown_tx
         When True, transcripts present in ``quant`` but absent from
-        ``ldata.mod['transcript'].var_names`` are silently dropped (detection-catalog
-        decides which novel isoforms exist; oarfish output occasionally
-        contains synonyms or genes-as-transcripts). When False
-        (default), unknown transcripts raise so the caller decides.
+        ``ldata.mod['transcript'].var_names`` are dropped (the
+        detection catalog decides which novel isoforms exist; oarfish
+        output occasionally contains synonyms or genes-as-transcripts);
+        the number dropped is recorded in
+        ``uns["refit_quantification"]["n_unknown_tx_dropped"]``. When
+        False (default), unknown transcripts raise so the caller decides.
     layer_em, layer_detection
         Layer names to write the refit and the prior counts into.
         Defaults: ``"em_counts"`` for refit output, ``"counts_detection"``
         for the preserved detection-aware counts.
     copy
-        Standard semantics.
+        ``False`` (default) mutates ``ldata`` in place and returns
+        ``None``; ``True`` returns a modified copy.
+
+    Notes
+    -----
+    EM refits are **fractional** counts (oarfish emits values like
+    ``3.7``). ``layers["em_counts"]`` is therefore accepted by
+    ``tl.dtu(method="chi2")`` but currently **rejected** by the
+    integer-likelihood tests (``dirichlet_multinomial`` /
+    ``beta_binomial`` / ``pseudobulk_glm``), whose
+    ``resolve_counts_matrix(require_nonnegative_int=True)`` gate treats
+    ``3.7`` as non-integer. Round the layer yourself if you need those
+    methods.
 
     Raises
     ------
     ValueError
-        Quant matrix has no cell overlap with ``ldata.mod['transcript']``, or has
-        transcripts not in the detection catalog and
-        ``drop_unknown_tx=False``, or ``mode`` is unknown.
+        ``mode`` is unknown; ``mod['transcript']`` is absent; the quant
+        matrix has no cell overlap or covers only some cells; it repeats
+        a transcript ID; it carries transcripts outside the detection
+        catalog and ``drop_unknown_tx=False``; or ``infreps`` is neither
+        2-D nor 3-D / does not match ``mod['transcript'].shape``.
     """
     if copy:
         ldata = ldata.copy()
-    if "transcript" not in ldata.mod:
-
-        raise ValueError("pp.refit_quantification" + f" requires modality {'transcript'!r}.")
     if mode not in ("replace", "weighted_avg"):
         raise ValueError(
             f"pp.refit_quantification: mode={mode!r}; "
             f"expected 'replace' or 'weighted_avg'."
         )
 
-    tx_ad = ldata.mod['transcript']
+    tx_ad = resolve_modality(ldata, "transcript")
     quant_X, quant_cells, quant_tx = _coerce_quant(quant)
 
-    overlap_cells = [c for c in tx_ad.obs_names if c in set(quant_cells)]
-    if not overlap_cells:
-        raise ValueError(
-            "pp.refit_quantification: no cell overlap between "
-            "ldata.mod['transcript'].obs_names and the quant matrix. Harmonize barcodes "
-            "first (pp.harmonize_barcodes) or pass a matching reference."
-        )
-    if len(overlap_cells) != tx_ad.n_obs:
-        raise ValueError(
-            f"pp.refit_quantification: quant matrix covers "
-            f"{len(overlap_cells)} of {tx_ad.n_obs} cells. Subset "
-            f"ldata first, or harmonize barcodes."
-        )
-    cell_idx_in_quant = {c: i for i, c in enumerate(quant_cells)}
-    row_perm = np.asarray(
-        [cell_idx_in_quant[c] for c in tx_ad.obs_names], dtype=np.int64
+    row_perm = _align_cells(tx_ad, quant_cells)
+    scatter, target_col, n_unknown = _align_transcripts(
+        tx_ad, quant_tx, drop_unknown_tx=drop_unknown_tx,
     )
+    quantified = np.zeros(tx_ad.n_vars, dtype=bool)
+    quantified[target_col] = True
 
-    catalog_tx = set(tx_ad.var_names)
-    unknown = [t for t in quant_tx if t not in catalog_tx]
-    if unknown:
-        if not drop_unknown_tx:
-            raise ValueError(
-                f"pp.refit_quantification: {len(unknown)} transcripts in "
-                f"the quant matrix are NOT in ldata.mod['transcript'].var_names "
-                f"(first few: {unknown[:3]!r}). Set drop_unknown_tx=True "
-                f"to ignore them, or align catalogs."
-            )
-    tx_idx_in_catalog = {t: i for i, t in enumerate(tx_ad.var_names)}
-    quant_tx_kept = [t for t in quant_tx if t in catalog_tx]
-    if not quant_tx_kept:
-        raise ValueError(
-            "pp.refit_quantification: after dropping unknown transcripts "
-            "the quant matrix is empty."
-        )
-    quant_keep_col = np.asarray(
-        [i for i, t in enumerate(quant_tx) if t in catalog_tx],
-        dtype=np.int64,
-    )
-    target_col = np.asarray(
-        [tx_idx_in_catalog[t] for t in quant_tx_kept], dtype=np.int64,
-    )
+    # Everything that can raise happens before the first mutation, so a
+    # rejected call never leaves a half-merged modality behind.
+    infreps_var, infreps_3d = _resolve_infreps(infreps, tx_ad.shape)
 
-    # Build the refit matrix in catalog orientation (cells × catalog_tx).
-    refit_dense = np.zeros(tx_ad.shape, dtype=np.float64)
-    qmat = (
-        quant_X.toarray() if sp.issparse(quant_X) else np.asarray(quant_X)
-    ).astype(np.float64)
-    refit_dense[:, target_col] = qmat[row_perm][:, quant_keep_col]
+    # Scatter the quant columns into catalog order with a one-hot matmul:
+    # a sparse quant matrix stays sparse the whole way through instead of
+    # being materialised as a dense cells × catalog_tx float64 block.
+    refit = quant_X[row_perm] @ scatter
+    refit = (refit if sp.issparse(refit) else sp.csr_matrix(refit)).tocsr()
+    refit = refit.astype(np.float32)
 
-    catalog_tx_kept = set(quant_tx_kept)
-    zeroed = [
-        t for t in tx_ad.var_names if t not in catalog_tx_kept
-    ]
-    if zeroed and mode == "replace":
-        warnings.warn(
-            f"pp.refit_quantification: {len(zeroed)} transcripts in the "
-            f"catalog were not quantified by the refit model and will be "
-            f"set to 0 in .X (mode='replace'). First few: {zeroed[:5]!r}. "
-            f"Use mode='weighted_avg' to retain original values."
-        )
-
-    refit_sparse = sp.csr_matrix(refit_dense.astype(np.float32))
-
-    # Snapshot detection-aware counts before any overwrite.
     detection_X = tx_ad.X
-    detection_layer = (
+    detection = (
         detection_X.copy() if sp.issparse(detection_X)
         else np.asarray(detection_X).copy()
     )
 
-    tx_ad.layers[layer_em] = refit_sparse
-    tx_ad.layers[layer_detection] = detection_layer
-
-    if mode == "replace":
-        tx_ad.X = refit_sparse
-    else:
-        merged_dense = _weighted_average(
-            detection=detection_layer, refit=refit_dense, infreps=infreps,
+    n_unquantified = int((~quantified).sum())
+    if n_unquantified and mode == "replace":
+        warnings.warn(
+            f"pp.refit_quantification: {n_unquantified} transcript(s) in the "
+            f"catalog were not quantified by the refit model and are set to 0 "
+            f"in .X (mode='replace') — that is 'not measured', not 'measured "
+            f"zero'. var['refit_quantified'] flags which columns the EM "
+            f"covered. First few: {list(tx_ad.var_names[~quantified][:5])!r}. "
+            f"Use mode='weighted_avg' to keep their detection counts.",
+            UserWarning,
+            stacklevel=2,
         )
-        tx_ad.X = sp.csr_matrix(merged_dense.astype(np.float32))
+
+    tx_ad.layers[layer_em] = refit
+    tx_ad.layers[layer_detection] = detection
+    tx_ad.var["refit_quantified"] = quantified
+    tx_ad.X = refit if mode == "replace" else _blend(
+        detection=detection, refit=refit, var=infreps_var,
+        quantified=quantified,
+    )
+
+    if infreps_var is not None:
+        if infreps_3d is not None:
+            tx_ad.uns["infreps_3d"] = infreps_3d
+        tx_ad.varm["infreps"] = (
+            infreps_var.mean(axis=0).reshape(-1, 1).astype(np.float32)
+        )
 
     tx_ad.uns["refit_quantification"] = {
         "mode": mode,
-        "n_overlap_cells": int(len(overlap_cells)),
-        "n_unknown_tx_dropped": int(len(unknown)),
+        "n_overlap_cells": int(tx_ad.n_obs),
+        "n_unknown_tx_dropped": int(n_unknown),
+        "n_unquantified_tx": n_unquantified,
         "layer_em": layer_em,
         "layer_detection": layer_detection,
     }
-
-    # Upstream pipelines emit (n_reps, n_cells, n_tx). varm only takes
-    # per-var vectors, so we store the per-tx variance (averaged across
-    # cells) in varm["infreps"]; full 3-D bootstrap goes to
-    # uns["infreps_3d"] for callers that need it.
-    if infreps is not None:
-        infreps_arr = (
-            infreps.toarray() if sp.issparse(infreps) else np.asarray(infreps)
-        ).astype(np.float64)
-        if infreps_arr.ndim == 3:
-            per_tx_var = infreps_arr.var(axis=0).mean(axis=0)
-            tx_ad.uns["infreps_3d"] = infreps_arr.astype(np.float32)
-        elif infreps_arr.ndim == 2:
-            # 2-D input is already per-(cell, tx) variance.
-            per_tx_var = infreps_arr.mean(axis=0)
-        else:
-            per_tx_var = None
-        if per_tx_var is not None and per_tx_var.size == tx_ad.n_vars:
-            tx_ad.varm["infreps"] = per_tx_var.reshape(-1, 1).astype(np.float32)
-
     return ldata if copy else None
 
 
@@ -243,7 +229,12 @@ def _coerce_quant(
 ) -> tuple[sp.spmatrix | np.ndarray, list[str], list[str]]:
     """Pull (matrix, cell_names, tx_names) out of either input form."""
     if isinstance(quant, AnnData):
-        return quant.X, list(quant.obs_names), list(quant.var_names)
+        X = quant.X
+        return (
+            X if sp.issparse(X) else np.asarray(X),
+            list(quant.obs_names),
+            list(quant.var_names),
+        )
     if isinstance(quant, pd.DataFrame):
         return (
             quant.to_numpy(),
@@ -256,55 +247,139 @@ def _coerce_quant(
     )
 
 
-def _weighted_average(
+def _align_cells(tx_ad: AnnData, quant_cells: list[str]) -> np.ndarray:
+    """Row permutation taking the quant matrix into ``tx_ad.obs_names`` order."""
+    quant_pos = {c: i for i, c in enumerate(quant_cells)}
+    row_perm = np.fromiter(
+        (quant_pos.get(c, -1) for c in tx_ad.obs_names),
+        dtype=np.int64, count=tx_ad.n_obs,
+    )
+    n_covered = int((row_perm >= 0).sum())
+    if n_covered == 0:
+        raise ValueError(
+            "pp.refit_quantification: no cell overlap between "
+            "ldata.mod['transcript'].obs_names and the quant matrix. Harmonize barcodes "
+            "first (pp.harmonize_barcodes) or pass a matching reference."
+        )
+    if n_covered != tx_ad.n_obs:
+        raise ValueError(
+            f"pp.refit_quantification: quant matrix covers "
+            f"{n_covered} of {tx_ad.n_obs} cells. Subset "
+            f"ldata first, or harmonize barcodes."
+        )
+    return row_perm
+
+
+def _align_transcripts(
+    tx_ad: AnnData, quant_tx: list[str], *, drop_unknown_tx: bool,
+) -> tuple[sp.csr_matrix, np.ndarray, int]:
+    """Build the (n_quant_tx × n_catalog_tx) one-hot column scatter.
+
+    Returns the scatter matrix, the catalog column indices it fills, and
+    the number of quant transcripts dropped as unknown.
+    """
+    if len(set(quant_tx)) != len(quant_tx):
+        dup = pd.Index(quant_tx)
+        dup = list(dup[dup.duplicated()][:3])
+        raise ValueError(
+            f"pp.refit_quantification: the quant matrix repeats transcript "
+            f"id(s) (e.g. {dup!r}); which column wins would silently decide "
+            f"the merged counts. De-duplicate the quantifier output first."
+        )
+    catalog_pos = {t: i for i, t in enumerate(tx_ad.var_names)}
+    target = np.fromiter(
+        (catalog_pos.get(t, -1) for t in quant_tx),
+        dtype=np.int64, count=len(quant_tx),
+    )
+    known = target >= 0
+    n_unknown = int((~known).sum())
+    if n_unknown and not drop_unknown_tx:
+        first = [t for t, ok in zip(quant_tx, known) if not ok][:3]
+        raise ValueError(
+            f"pp.refit_quantification: {n_unknown} transcripts in "
+            f"the quant matrix are NOT in ldata.mod['transcript'].var_names "
+            f"(first few: {first!r}). Set drop_unknown_tx=True "
+            f"to ignore them, or align catalogs."
+        )
+    keep = np.flatnonzero(known)
+    if keep.size == 0:
+        raise ValueError(
+            "pp.refit_quantification: after dropping unknown transcripts "
+            "the quant matrix is empty."
+        )
+    target_col = target[keep]
+    scatter = sp.csr_matrix(
+        (np.ones(keep.size, dtype=np.float32), (keep, target_col)),
+        shape=(len(quant_tx), tx_ad.n_vars),
+    )
+    return scatter, target_col, n_unknown
+
+
+def _resolve_infreps(
+    infreps: Optional[np.ndarray | sp.spmatrix], shape: tuple[int, int],
+) -> tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    """Validate ``infreps`` → (per-(cell, tx) variance, raw 3-D or None)."""
+    if infreps is None:
+        return None, None
+    arr = (
+        infreps.toarray() if sp.issparse(infreps) else np.asarray(infreps)
+    ).astype(np.float64)
+    if arr.ndim == 3:
+        var, raw = arr.var(axis=0), arr.astype(np.float32)
+    elif arr.ndim == 2:
+        var, raw = arr, None
+    else:
+        raise ValueError(
+            f"pp.refit_quantification: infreps must be 2-D (per-(cell, tx) "
+            f"variance) or 3-D (n_reps, n_cells, n_tx); got shape {arr.shape}."
+        )
+    if var.shape != shape:
+        raise ValueError(
+            f"pp.refit_quantification: infreps variance shape {var.shape} "
+            f"does not match mod['transcript'] shape {shape}."
+        )
+    return var, raw
+
+
+def _blend(
     *,
     detection,
-    refit: np.ndarray,
-    infreps: Optional[np.ndarray | sp.spmatrix],
-) -> np.ndarray:
+    refit: sp.csr_matrix,
+    var: Optional[np.ndarray],
+    quantified: np.ndarray,
+) -> sp.csr_matrix:
     """Per-cell-per-tx weighted average of detection + refit.
 
     Weights:
 
-      - When ``infreps`` is supplied as 2-D variance:
-        ``w_refit = 1 / (var + eps)``, normalized vs equal-weight
-        detection. Cells with high refit variance get more weight on
-        detection.
-      - When ``infreps`` is supplied as 3-D bootstrap samples
-        ``(n_reps, n_cells, n_tx)``: compute per-(cell, tx) variance
-        across reps, then proceed as 2-D.
-      - When ``infreps`` is None: equal 50/50 blend.
-    """
-    det = (
-        detection.toarray() if sp.issparse(detection)
-        else np.asarray(detection)
-    ).astype(np.float64)
-    if infreps is None:
-        return 0.5 * det + 0.5 * refit
+      - ``var`` is ``None``: equal 50/50 blend.
+      - ``var`` is per-(cell, tx) refit variance: ``w_refit = 1/(var+eps)``
+        against a constant detection weight of ``median(w_refit)``, so
+        cells whose refit variance is huge fall back to detection rather
+        than to a noisy refit.
 
-    infreps_arr = (
-        infreps.toarray() if sp.issparse(infreps) else np.asarray(infreps)
+    Transcripts the refit never quantified keep their detection value
+    verbatim — blending them toward a refit of 0 would report a
+    fabricated halving of counts the EM never measured.
+    """
+    if var is None:
+        w_det = np.where(quantified, 0.5, 1.0)
+        if sp.issparse(detection):
+            merged = (detection @ sp.diags(w_det)) + refit * 0.5
+            return merged.tocsr().astype(np.float32)
+        merged = np.asarray(detection, dtype=np.float64) * w_det
+        merged += refit.toarray() * 0.5
+        return sp.csr_matrix(merged.astype(np.float32))
+
+    det = (
+        detection.toarray() if sp.issparse(detection) else np.asarray(detection)
     ).astype(np.float64)
-    if infreps_arr.ndim == 3:
-        var = infreps_arr.var(axis=0)
-    elif infreps_arr.ndim == 2:
-        var = infreps_arr
-    else:
-        raise ValueError(
-            f"pp.refit_quantification: infreps must be 2-D (var) or 3-D "
-            f"(bootstrap reps); got shape {infreps_arr.shape}."
-        )
-    if var.shape != refit.shape:
-        raise ValueError(
-            f"pp.refit_quantification: infreps variance shape "
-            f"{var.shape} does not match refit shape {refit.shape}."
-        )
     eps = 1e-9
     w_refit = 1.0 / (var + eps)
-    # Detection weight = median(refit weight) so cells with truly huge
-    # refit variance fall back to detection rather than a noisy refit.
     med = float(np.median(w_refit[np.isfinite(w_refit)]))
     w_det = np.full_like(w_refit, fill_value=med, dtype=np.float64)
     w_sum = w_refit + w_det
     w_sum[w_sum == 0] = 1.0
-    return (w_det * det + w_refit * refit) / w_sum
+    merged = (w_det * det + w_refit * refit.toarray()) / w_sum
+    merged[:, ~quantified] = det[:, ~quantified]
+    return sp.csr_matrix(merged.astype(np.float32))

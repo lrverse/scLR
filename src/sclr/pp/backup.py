@@ -43,9 +43,10 @@ def backup_counts(
         find it where they expect.
     overwrite
         If ``False`` (default), raise :class:`ValueError` when
-        ``layers[to_layer]`` already exists, to prevent silently
-        clobbering an existing backup with possibly-already-normalized
-        ``.X``. If ``True``, overwrite.
+        ``layers[to_layer]`` already exists. This is what makes a second
+        call after :func:`~sclr.pp.normalize_total` an error instead of
+        irreversibly replacing the raw counts with the normalized ``.X``.
+        ``True`` opts into that replacement.
     copy
         If ``True``, return a new object instead of mutating in place.
 
@@ -54,24 +55,26 @@ def backup_counts(
     AnnData | LongData | None
         ``None`` when ``copy=False`` (default); a new object otherwise.
 
+    Notes
+    -----
+    Everything is validated against the input before ``copy=True`` clones
+    it, so a rejected call neither mutates nor spends a deep copy.
+
     Raises
     ------
     ValueError
-        Unsupported ``data`` type, or layer collision with
-        ``overwrite=False``.
+        Unsupported ``data`` type, unknown ``modality``, empty ``.X``, or
+        a layer collision with ``overwrite=False``.
     """
-    if copy:
-        data = data.copy()
-
     if isinstance(data, LongData):
         if modality not in data.mod:
             raise ValueError(
                 f"backup_counts: modality {modality!r} not in ldata.mod "
                 f"(have: {sorted(data.mod)!r})."
             )
-        target = data.mod[modality]
+        where = f"mod[{modality!r}]"
     elif isinstance(data, AnnData):
-        target = data
+        where = "the AnnData"
     elif isinstance(data, MuData):
         # Plain MuData lacks the scLR modality contract that tells us
         # which key is "gene" / "transcript".
@@ -85,13 +88,24 @@ def backup_counts(
             f"{type(data).__name__}."
         )
 
+    def _target(obj):
+        return obj.mod[modality] if isinstance(obj, LongData) else obj
+
+    target = _target(data)
     if to_layer in target.layers and not overwrite:
         raise ValueError(
-            f"backup_counts: layer {to_layer!r} already exists on "
-            f"{'mod[' + repr(modality) + ']' if isinstance(data, LongData) else 'AnnData'}. "
-            f"Pass overwrite=True to replace it (this will discard the "
-            f"existing backup)."
+            f"backup_counts: layer {to_layer!r} already exists on {where}. "
+            f"Pass overwrite=True to replace it — but only if you know .X "
+            f"still holds raw counts, because overwriting a counts backup "
+            f"with a normalized .X cannot be undone."
+        )
+    if target.X is None:
+        raise ValueError(
+            f"backup_counts: {where} has no .X to back up."
         )
 
+    if copy:
+        data = data.copy()
+        target = _target(data)
     target.layers[to_layer] = target.X.copy()
     return data if copy else None

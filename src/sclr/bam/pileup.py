@@ -11,9 +11,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Iterable, Iterator
+from typing import Iterator
 
-import numpy as np
 import pandas as pd
 
 from sclr.bam._io import BamHandle, iter_reads

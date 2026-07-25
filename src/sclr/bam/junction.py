@@ -21,8 +21,7 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr.bam._resolve import resolve_bam_context
-from sclr.bam._io import BamHandle, iter_reads, open_bam
-from sclr.bam._umi import collect_umi_evidence, umi_majority_vote
+from sclr.bam._io import BamHandle, open_bam
 from lrdata import LongData
 
 

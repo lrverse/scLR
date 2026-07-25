@@ -16,10 +16,13 @@ import numpy as np
 
 from lrdata import LongData
 from sclr._resolvers import gene_modality
-from sclr.bam._bc import build_bam_bc_to_cell
-from sclr.bam._io import open_bam
-from sclr.bam._pysam import require_pysam
-from sclr.bam._resolve import BamSlice, resolve_bam_slices
+from sclr.bam import (
+    BamSlice,
+    build_bam_bc_to_cell,
+    open_bam,
+    require_pysam,
+    resolve_bam_slices,
+)
 
 
 CoverageFormat = Literal["bigwig", "bedgraph"]

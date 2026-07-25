@@ -47,7 +47,6 @@ from __future__ import annotations
 from typing import Literal, Optional, Union
 
 import numpy as np
-import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
@@ -137,8 +136,19 @@ def _knn_impute_one_iter_scasl(
     1. ``d[i, j] = ||psi_filled[i] - psi_filled[j]||₂`` for all cell pairs.
     2. ``knn_d[i] = sort(d[i])[1:k+1]`` (exclude self), with neighbour
        indices ``knn[i] = argsort(d[i])[1:k+1]``.
-    3. ``knn_d_inv = exp(-2 · knn_d / std(knn_d))`` (linear-distance
-       decay; bandwidth = std of *all* K-NN distances).
+    3. ``knn_d_inv = exp(-2 · (knn_d − min_j knn_d) / std(knn_d))``
+       (linear-distance decay; bandwidth = std of *all* K-NN distances).
+       SCASL writes the unshifted ``exp(-2 · knn_d / std)``. Subtracting
+       the per-row minimum is the standard log-sum-exp shift: it cancels
+       exactly against the denominator in step 4, so the normalised
+       weights are mathematically identical, but it pins each row's
+       largest weight at ``1.0`` instead of letting the whole row
+       underflow to ``0.0``. The unshifted form underflows as soon as a
+       row's *nearest* neighbour sits more than ``≈372 · std`` away —
+       reached by any dense PSI matrix with ≳2·10⁴ sites, where
+       Euclidean distances concentrate (measured: 300 cells × 20 000
+       sites, 30 % NaN → all 300 rows underflow), turning step 4 into
+       ``0/0`` and returning an all-NaN imputation.
     4. ``knn_weights[i] = knn_d_inv[i] / sum(knn_d_inv[i])``.
     5. ``knn_val[i] = weighted-mean(psi_filled[knn[i]],
        weights=knn_weights[i])``.
@@ -158,12 +168,16 @@ def _knn_impute_one_iter_scasl(
             f"Subset to ≤{max_cells} cells, or pass max_cells={n_cells} "
             f"to override this guard if you have sufficient RAM."
         )
-    # Vectorised Euclidean distance: ‖x_i - x_j‖² = ‖x_i‖² + ‖x_j‖² - 2 ⟨x_i, x_j⟩
+    # Vectorised Euclidean distance: ‖x_i - x_j‖² = ‖x_i‖² + ‖x_j‖² - 2 ⟨x_i, x_j⟩,
+    # accumulated in place so the n×n block max_cells budgets for is the peak.
     norms = (psi_filled ** 2).sum(axis=1)
-    d2 = norms[:, None] + norms[None, :] - 2.0 * (psi_filled @ psi_filled.T)
-    np.fill_diagonal(d2, np.inf)
-    d2 = np.clip(d2, 0.0, None)
-    d = np.sqrt(d2)
+    d = psi_filled @ psi_filled.T
+    d *= -2.0
+    d += norms[:, None]
+    d += norms[None, :]
+    np.clip(d, 0.0, None, out=d)
+    np.sqrt(d, out=d)
+    np.fill_diagonal(d, np.inf)
     knn_idx = np.argpartition(d, kth=k - 1, axis=1)[:, :k]
     # argpartition does not sort — re-sort the kept k by distance to
     # match SCASL's argsort-based neighbour ordering (weights are
@@ -178,7 +192,9 @@ def _knn_impute_one_iter_scasl(
         # weights instead of NaN-propagating through exp(0 / 0).
         knn_d_inv = np.ones_like(knn_d)
     else:
-        knn_d_inv = np.exp(-2.0 * knn_d / sd)
+        knn_d_inv = np.exp(
+            -2.0 * (knn_d - knn_d.min(axis=1, keepdims=True)) / sd
+        )
     knn_weights = knn_d_inv / knn_d_inv.sum(axis=1, keepdims=True)
 
     knn_val = np.zeros_like(psi_filled)
@@ -209,14 +225,47 @@ def knn_impute_psi(
     """Iteratively impute NaN PSI / junction proportions (SCASL).
 
     Faithful port of SCASL's ``normalize`` workflow adapted to
-    LongData. The imputed matrix lands in
-    ``mod[on].layers[layer_added]``; the original ``.X`` / source
-    layer is preserved. An optional companion indicator layer at
-    ``mod[on].layers[indicator_layer_added]`` records the
-    originally-NaN positions (``1.0`` where NaN, ``0.0`` where
-    observed) — :func:`sclr.tl.cluster_by_splicing` concatenates it
-    with the imputed values before PCA when ``use_indicator_features``
-    is True.
+    LongData.
+
+    Writes
+    ------
+    ``mod[on].layers[layer_added]``
+        The imputed matrix, dense ``float32``, **free of NaN**. The
+        original ``.X`` / source layer is never touched.
+    ``mod[on].layers[indicator_layer_added]``
+        Optional companion: ``1.0`` at originally-NaN positions,
+        ``0.0`` at observed ones. :func:`sclr.tl.cluster_by_splicing`
+        concatenates it with the imputed values before PCA when
+        ``use_indicator_features`` is True.
+    ``mod[on].uns["psi_imputation"]``
+        Flat provenance dict — the call's parameters plus
+        ``n_originally_nan`` and ``n_remaining_nan``. This is *not* a
+        ``write_uns_payload`` result table; it carries no DataFrame and
+        is not read by ``read_uns_payload``.
+
+    NaN semantics
+    -------------
+    A PSI matrix is NaN wherever coverage was insufficient, so "the
+    distance between two cells" is not well defined on the raw input.
+    This function resolves that by **filling first, then measuring**:
+    ``init_fill`` produces a fully dense matrix and every kNN distance
+    is a plain Euclidean distance over *all* ``n_sites`` coordinates,
+    with originally-missing entries standing in at their current
+    imputed value. Distances are **never** pairwise-complete (i.e. never
+    restricted to the sites both cells observed, and never rescaled by
+    the number of shared sites). That is the choice SCASL makes and it
+    is what makes the iteration self-consistent: round *t*'s neighbour
+    graph is defined by round *t−1*'s imputation, so the fixed point is
+    a matrix that predicts its own missing entries. The cost is that
+    the first neighbour graph inherits whatever bias ``init_fill``
+    injects — hence the row-mean-plus-noise default rather than zeros.
+
+    Observed entries are carried through verbatim by every iteration;
+    only ``original_nan`` positions are ever overwritten. The output
+    layer therefore contains no NaN, and ``uns['psi_imputation']
+    ['n_remaining_nan']`` is 0. (:func:`sclr.tl.cluster_by_splicing`
+    raises on residual NaN, so a nonzero count is a hard downstream
+    failure, not a soft one.)
 
     Parameters
     ----------
@@ -242,10 +291,13 @@ def knn_impute_psi(
           fill with ``noise_std`` × N(0,1) noise at NaN positions,
           clipped to ``[0, 1]``.
         - ``"zero"`` — NaN → 0 (a noiseless cheap alternative).
-        - ``"none"`` — no prefill (the first iteration's KNN
-          distances will be computed on a still-NaN-treated-as-0
-          matrix; this is the previous scLR draft's behaviour and
-          generally produces inferior imputations).
+        - ``"none"`` — **computationally identical to ``"zero"``**:
+          Euclidean distance has no missing-data mode, so NaN still
+          has to become 0 before the first iteration. The two differ
+          only in what ``uns['psi_imputation']['init_fill']`` records,
+          which is how the previous scLR draft's behaviour stays
+          distinguishable in provenance. Both generally produce
+          inferior imputations to ``"row_mean"``.
     n_neighbors
         ``k`` for the similarity graph. Default 5 matches
         ``configs/srr_demo.yaml`` (``impute.knn=5``).
@@ -259,14 +311,36 @@ def knn_impute_psi(
         Seed (int) or pre-built :class:`numpy.random.Generator`.
         SCASL itself is non-reproducible (un-seeded ``np.random``);
         seeding here gives us deterministic behaviour for tests
-        while leaving the algorithm intact.
+        while leaving the algorithm intact. This is the **only**
+        source of randomness in the function and it feeds exactly one
+        consumer — the ``init_fill="row_mean"`` prefill noise. The
+        global :mod:`numpy.random` state is never read or advanced,
+        and the KNN iterations are deterministic given their input
+        (neighbour selection, ordering and weighting involve no
+        sampling), so ``init_fill`` in ``{"zero", "none"}`` ignores
+        this argument entirely and is reproducible unconditionally.
     max_cells
-        Hard upper bound on cell count (default 15 000). Every
-        KNN iteration materialises an n×n distance matrix
-        (n² × 8 bytes); 15k cells → ~1.8 GB. Raise the limit
-        only if you have sufficient RAM.
+        Hard upper bound on cell count (default 15 000). Every KNN
+        iteration materialises an n×n float64 distance matrix
+        (n² × 8 bytes → ~1.8 GB at 15k cells). It is accumulated in
+        place, so exactly one such block is live at a time, on top of
+        the ``n_cells × n_sites`` working copies. Neighbour search is
+        brute-force: at ``n_sites`` in the thousands every spatial
+        index degrades to a full scan anyway, and an approximate one
+        would break SCASL parity. Raise the limit only if you have
+        sufficient RAM.
     copy
-        Standard scLR semantics.
+        ``False`` (default) mutates ``ldata`` in place and returns
+        ``None``; ``True`` deep-copies first and returns the new
+        :class:`~sclr.LongData`, leaving the input untouched.
+
+    Raises
+    ------
+    ValueError
+        ``on`` / ``init_fill`` / ``n_neighbors`` / ``n_iter`` invalid,
+        the source matrix is not 2-D, or it holds ``±inf``.
+    MemoryError
+        More than ``max_cells`` cells (see above).
     """
     if copy:
         ldata = ldata.copy()
@@ -284,6 +358,15 @@ def knn_impute_psi(
     if psi.ndim != 2:
         raise ValueError(
             f"pp.knn_impute_psi: source matrix must be 2-D; got {psi.shape}."
+        )
+    if np.isinf(psi).any():
+        raise ValueError(
+            f"pp.knn_impute_psi: source matrix "
+            f"({'X' if layer is None else layer!r} on modality {on!r}) holds "
+            f"{int(np.isinf(psi).sum())} infinite value(s). Euclidean "
+            "distances over them are undefined and the imputation would "
+            "silently come back NaN. NaN means 'not covered' and is handled; "
+            "±inf is a data error — fix the upstream layer."
         )
     n_cells = psi.shape[0]
     if n_neighbors <= 0 or n_neighbors >= n_cells:
@@ -305,12 +388,7 @@ def knn_impute_psi(
     original_nan_mask = np.isnan(psi)
     if init_fill == "row_mean":
         filled = _row_mean_prefill(psi, rng=rng, noise_std=noise_std)
-    elif init_fill == "zero":
-        filled = _zero_prefill(psi)
     else:
-        # "none": Euclidean distances cannot accept NaN, so we still
-        # substitute zero-fill internally; the difference from "zero"
-        # is preserved in uns['psi_imputation']['init_fill'] for tests.
         filled = _zero_prefill(psi)
 
     for _ in range(n_iter):

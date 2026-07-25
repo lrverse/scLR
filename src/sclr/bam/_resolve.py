@@ -133,7 +133,10 @@ def resolve_bam_slices(
         )
 
     out: list[BamSlice] = []
-    for sample_name, grp in sub.groupby(sample_col, sort=False):
+    # observed=True: a categorical sample column keeps every category after
+    # subsetting, and an unused one would otherwise arrive here as an empty
+    # group and be reported as cells with no matching ldata.bams row.
+    for sample_name, grp in sub.groupby(sample_col, sort=False, observed=True):
         if sample_name not in sample_to_path:
             raise ValueError(
                 f"{len(grp)} cell(s) carry sample_name={sample_name!r} "

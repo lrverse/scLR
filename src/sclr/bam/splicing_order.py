@@ -55,10 +55,8 @@ contains the catalog intron coords, **retained** otherwise.
 
 from __future__ import annotations
 
-import math
 from collections import defaultdict
-from pathlib import Path
-from typing import Iterable, Optional, Sequence
+from typing import Optional, Sequence
 
 import numpy as np
 import pandas as pd

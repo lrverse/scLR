@@ -9,7 +9,6 @@ the field cleanly; out-of-shape input raises rather than reshape.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -17,6 +16,7 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from lrdata import LongData
+from sclr._resolvers import resolve_modality
 
 
 # ---------------------------------------------------------------------------
@@ -32,6 +32,19 @@ def attach_tcc(
 ) -> None:
     """Attach an Isosceles transcript-compatibility-class matrix.
 
+    Writes ``ldata.mod['transcript'].layers[layer]`` in place and returns
+    ``None`` (no ``copy=`` — this is a setter, not a transform).
+
+    Alignment
+    ---------
+    Labelled inputs (AnnData / DataFrame) are checked **by name and
+    order** against ``mod['transcript']`` and raise on any difference —
+    they are never silently re-ordered or reindexed. Unlabelled inputs
+    (ndarray / scipy sparse) carry no names, so they can only be aligned
+    **positionally**; only their shape is checked, and it is on the
+    caller to have produced them in ``mod['transcript']`` axis order.
+    Prefer a labelled input whenever the upstream tool provides one.
+
     Parameters
     ----------
     ldata
@@ -45,16 +58,18 @@ def attach_tcc(
           must match ``ldata.mod['transcript']`` exactly.
         - :class:`pandas.DataFrame`: index = cells, columns = transcripts.
         - :class:`numpy.ndarray` / scipy sparse: positional alignment;
-          shape must equal ``ldata.mod['transcript'].shape``.
+          shape must equal ``ldata.mod['transcript'].shape``. A sparse
+          input is stored by reference, not copied.
     layer
         Layer name on the transcript modality. Default ``"tcc"``.
 
     Raises
     ------
     ValueError
-        Shape / axis labels don't match.
+        ``mod['transcript']`` is absent, ``tcc`` is an unsupported type,
+        or its shape / axis labels don't match.
     """
-    tx_ad = ldata.mod['transcript']
+    tx_ad = resolve_modality(ldata, "transcript")
     if isinstance(tcc, AnnData):
         if list(tcc.obs_names) != list(tx_ad.obs_names):
             raise ValueError(
@@ -121,69 +136,73 @@ def attach_junction_confidence(
         Per-junction confidence values. Accepted shapes:
 
         - :class:`pandas.Series` indexed by junction_id.
-        - :class:`pandas.DataFrame` with a junction-id column
-          (``junction_col``) and a confidence column (``confidence_col``).
+        - :class:`pandas.DataFrame` with a ``confidence_col`` column and
+          the junction id either in ``junction_col`` or on the index.
         - :class:`dict` ``{junction_id: float}``.
-        - :class:`str` / :class:`pathlib.Path` — TSV / CSV with at
-          least ``junction_col`` and ``confidence_col`` columns
-          (separator from ``sep`` kwarg).
+        - :class:`str` / :class:`pathlib.Path` — TSV / CSV with both
+          ``junction_col`` and ``confidence_col`` columns (separator from
+          ``sep``); a parsed file has no meaningful index, so the id
+          column is mandatory there.
+
+        Repeated ids resolve last-wins.
     junction_col, confidence_col
         Column names when input is DataFrame / file.
     sep
         Separator for the file path case.
     missing_fill
         Value for junctions that have no confidence entry. Default
-        ``NaN`` — keeps the "not measured" semantic.
+        ``NaN`` — keeps the "not measured" semantic, distinct from a
+        measured confidence of 0.
 
     Returns
     -------
     int
-        Number of junctions that got a non-NaN confidence value.
-    """
-    if "junction" not in ldata.mod:
-        if "junction" not in ldata.mod:
+        Number of junctions whose written value is finite — the number
+        matched, unless ``missing_fill`` is itself finite.
 
-            raise ValueError("attach_junction_confidence" + f" requires modality {'junction'!r}.")
-    jc_ad = ldata.mod['junction']
+    Notes
+    -----
+    Values join **by junction id**, never by position, and the column is
+    overwritten wholesale — junctions absent from ``confidence`` get
+    ``missing_fill`` rather than keeping a stale value. An input that
+    matches *no* junction id at all raises instead of writing an
+    all-NaN column, since that is always a wrong-file / wrong-id-
+    convention mistake rather than a real measurement gap.
+
+    Raises
+    ------
+    ValueError
+        ``mod['junction']`` is absent, ``confidence`` has an unsupported
+        type or lacks the required columns, or none of its ids match
+        ``mod['junction'].var_names``.
+    """
+    jc_ad = resolve_modality(ldata, "junction")
 
     if isinstance(confidence, (str, Path)):
-        df = pd.read_csv(str(confidence), sep=sep)
-        if junction_col not in df.columns or confidence_col not in df.columns:
+        # read_csv always yields a RangeIndex, so the id must be a column here.
+        confidence = pd.read_csv(str(confidence), sep=sep)
+        if junction_col not in confidence.columns:
             raise ValueError(
                 f"attach_junction_confidence: file missing required "
                 f"columns {[junction_col, confidence_col]!r}; "
-                f"got {list(df.columns)!r}."
+                f"got {list(confidence.columns)!r}."
             )
-        lookup = dict(
-            zip(df[junction_col].astype(str),
-                df[confidence_col].astype(float)),
-        )
-    elif isinstance(confidence, pd.Series):
+
+    if isinstance(confidence, pd.Series):
         lookup = dict(zip(confidence.index.astype(str), confidence.astype(float)))
     elif isinstance(confidence, pd.DataFrame):
-        if junction_col not in confidence.columns:
-            # junction id may live on the DataFrame index instead of a column
-            if confidence.index.name == junction_col or confidence_col in confidence.columns:
-                lookup = dict(
-                    zip(confidence.index.astype(str),
-                        confidence[confidence_col].astype(float)),
-                )
-            else:
-                raise ValueError(
-                    f"attach_junction_confidence: DataFrame missing "
-                    f"{junction_col!r} or {confidence_col!r}; "
-                    f"got {list(confidence.columns)!r}."
-                )
-        else:
-            if confidence_col not in confidence.columns:
-                raise ValueError(
-                    f"attach_junction_confidence: DataFrame missing "
-                    f"{confidence_col!r}; got {list(confidence.columns)!r}."
-                )
-            lookup = dict(
-                zip(confidence[junction_col].astype(str),
-                    confidence[confidence_col].astype(float)),
+        if confidence_col not in confidence.columns:
+            raise ValueError(
+                f"attach_junction_confidence: DataFrame missing required "
+                f"column {confidence_col!r}; got {list(confidence.columns)!r}."
             )
+        # The junction id lives either in its own column or on the index.
+        ids = (
+            confidence[junction_col].astype(str)
+            if junction_col in confidence.columns
+            else confidence.index.astype(str)
+        )
+        lookup = dict(zip(ids, confidence[confidence_col].astype(float)))
     elif isinstance(confidence, dict):
         lookup = {str(k): float(v) for k, v in confidence.items()}
     else:
@@ -194,6 +213,14 @@ def attach_junction_confidence(
         )
 
     junction_ids = jc_ad.var_names.astype(str)
+    if not set(junction_ids) & set(lookup):
+        raise ValueError(
+            f"attach_junction_confidence: none of the {len(lookup)} id(s) in "
+            f"`confidence` match ldata.mod['junction'].var_names (e.g. "
+            f"{list(lookup)[:3]!r} vs {list(junction_ids[:3])!r}). Junction "
+            f"ids are 'chrom:start-end:strand' on intronic coordinates — "
+            f"convert the upstream ids before attaching."
+        )
     values = np.array(
         [lookup.get(j, missing_fill) for j in junction_ids], dtype=np.float64
     )

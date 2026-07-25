@@ -193,21 +193,27 @@ def dsplice(
     pairs = resolve_group_pairs(group_labels, reference=reference)
     masks = {label: groups == label for label in group_labels}
 
-    # Inclusion ≡ 0 with ψ ≡ NaN is the fingerprint of an inclusion side
-    # that was never measured (empty junction list, or filtered away):
-    # a genuinely-zero inclusion with real coverage yields ψ = 0, not NaN.
-    unmeasured = (
-        (incl.sum(axis=0) == 0)
-        & (excl.sum(axis=0) > 0)
-        & np.isnan(psi).all(axis=0)
-    )
+    if "psi_incomputable" in ev.var.columns:
+        unmeasured = ev.var["psi_incomputable"].to_numpy(dtype=bool)
+    else:
+        # Older event modalities predate the flag. Inclusion ≡ 0 with ψ ≡ NaN
+        # is the fingerprint of an inclusion side that was never measured — a
+        # genuinely-zero inclusion with real coverage yields ψ = 0, not NaN.
+        # It cannot see the mirror case (a missing *exclusion* side leaves
+        # inclusion > 0, so the test reads False and the event is scored),
+        # which is why pp.compute_psi now records the fact directly.
+        unmeasured = (
+            (incl.sum(axis=0) == 0)
+            & (excl.sum(axis=0) > 0)
+            & np.isnan(psi).all(axis=0)
+        )
     if unmeasured.any():
         warnings.warn(
             f"tl.dsplice: {int(unmeasured.sum())} of {len(event_ids)} event(s) "
-            "have no measured inclusion side (inclusion ≡ 0 and ψ ≡ NaN) and "
-            "were dropped. detect_events gives every RI event an empty "
-            "inclusion-junction list; pp.filter_junctions can do the same to "
-            "other event types.",
+            "have a side that was never measured and were dropped. "
+            "detect_events gives every RI event an empty inclusion-junction "
+            "list; pp.filter_junctions can leave an event without either side. "
+            "See mod['event'].var['psi_incomputable'].",
             UserWarning,
             stacklevel=2,
         )

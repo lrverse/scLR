@@ -161,12 +161,18 @@ def resolve_counts_matrix(
             raise ValueError(
                 f"{caller}: counts must be non-negative; got min={float(arr.min())}."
             )
-        if arr.size > 0 and not np.allclose(arr, np.round(arr), atol=1e-9):
+        # rtol=0 on purpose: numpy's default rtol=1e-5 makes the tolerance
+        # proportional to the value, so a 0.5 deviation passes as
+        # "integer-like" above ~1e5 while 3.7 is rejected. The gate has to
+        # mean the same thing at every expression level.
+        if arr.size > 0 and not np.allclose(arr, np.round(arr), rtol=0, atol=1e-9):
+            bad = arr[~np.isclose(arr, np.round(arr), rtol=0, atol=1e-9)]
             raise ValueError(
                 f"{caller}: counts_layer={counts_layer!r} contains "
-                "non-integer values. Pass a count layer (.X or e.g. "
-                "layers['counts'] / layers['em_counts']) — proportion / "
-                "log1p / clr layers are not valid count inputs."
+                f"{bad.size} non-integer value(s) (e.g. {bad[0]!r}). "
+                "Count-likelihood tests need whole counts — a proportion / "
+                "log1p / clr layer is not a valid input, and fractional EM "
+                "output (oarfish, lr_kallisto) is not accepted here either."
             )
     return arr
 
@@ -176,7 +182,9 @@ def resolve_counts_matrix(
 # ---------------------------------------------------------------------------
 
 
-def resolve_tx_gene_mapping(ldata: LongData) -> pd.Series:
+def resolve_tx_gene_mapping(
+    ldata: LongData, *, caller: str = "resolve_tx_gene_mapping",
+) -> pd.Series:
     """Series indexed by transcript var_name with gene_id values.
 
     Source priority:
@@ -184,28 +192,32 @@ def resolve_tx_gene_mapping(ldata: LongData) -> pd.Series:
          every reader);
       2. ``ldata.catalog.transcripts['gene_id']`` (fallback if a user
          instantiated a LongData without populating the var column).
+
+    ``caller`` prefixes the errors, so a mapping failure names the tool
+    the user actually invoked rather than this helper.
     """
-    tx = ldata.mod['transcript']
+    tx = resolve_modality(ldata, "transcript")
     if "gene_id" in tx.var.columns:
         return tx.var["gene_id"].astype(str)
-    if (ldata.catalog is not None):
+    if ldata.catalog is not None:
         cat = ldata.catalog
         if "gene_id" not in cat.transcripts.columns:
             raise ValueError(
-                "resolve_tx_gene_mapping: catalog.transcripts lacks 'gene_id'."
+                f"{caller}: catalog.transcripts lacks a 'gene_id' column."
             )
         mapping = cat.transcripts["gene_id"].reindex(tx.var_names)
         if mapping.isna().any():
             n_missing = int(mapping.isna().sum())
             raise ValueError(
-                "resolve_tx_gene_mapping: "
-                f"{n_missing} transcript(s) not in catalog.transcripts "
-                f"(e.g. {list(mapping.index[mapping.isna()][:3])})."
+                f"{caller}: {n_missing} transcript(s) not in "
+                f"catalog.transcripts (e.g. "
+                f"{list(mapping.index[mapping.isna()][:3])})."
             )
         return mapping.astype(str)
     raise ValueError(
-        "resolve_tx_gene_mapping: provide mod['transcript'].var['gene_id'] "
-        "or attach a TranscriptCatalog."
+        f"{caller}: cannot map transcripts to genes. Provide either "
+        "mod['transcript'].var['gene_id'] or attach a TranscriptCatalog "
+        "via ldata.catalog = ..."
     )
 
 

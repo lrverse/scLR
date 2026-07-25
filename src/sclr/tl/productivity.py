@@ -206,7 +206,7 @@ def _open_fasta(path: str | Path | None):
     stays free of the ``[bam]`` extra."""
     if path is None:
         return nullcontext()
-    from sclr.bam._pysam import require_pysam
+    from sclr.bam import require_pysam
 
     return require_pysam().FastaFile(str(path))
 

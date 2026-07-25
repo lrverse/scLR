@@ -1,8 +1,16 @@
-"""Sparse-aware row-reduction helpers shared across :mod:`sclr.pp`.
+"""Sparse-aware axis-reduction helpers shared by :mod:`sclr.pp`.
 
-All accept either a ``scipy.sparse`` matrix or a dense ``numpy.ndarray``
-and return a 1D :class:`numpy.ndarray` of length ``n_rows`` — designed for
-the (cells × features) convention used throughout scLR.
+All four accept either a ``scipy.sparse`` matrix or a dense
+``numpy.ndarray`` and return a flat 1-D :class:`numpy.ndarray` — the
+``_per_row`` pair one entry per row (per cell, length ``n_obs``), the
+``_per_col`` pair one entry per column (per feature, length ``n_vars``),
+following the (cells × features) convention used throughout scLR.
+Nothing here densifies: a sparse input stays sparse for the whole
+reduction, so these are safe to call on a full count matrix.
+
+"Non-zero" means *numerically* non-zero. Explicitly stored zeros — which
+sparse arithmetic can leave behind — are not counted, unlike
+``scipy.sparse``'s own ``getnnz``, which counts stored entries.
 """
 
 from __future__ import annotations

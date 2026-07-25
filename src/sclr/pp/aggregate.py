@@ -10,7 +10,11 @@ import pandas as pd
 import scipy.sparse as sp
 
 from lrdata import LongData
-from sclr._resolvers import gene_modality
+from sclr._resolvers import (
+    gene_modality,
+    resolve_modality,
+    resolve_tx_gene_mapping,
+)
 
 
 def aggregate_tx_to_gene(
@@ -24,6 +28,12 @@ def aggregate_tx_to_gene(
 
     Useful after :func:`filter_transcripts` to refresh
     ``ldata.mod["gene"]`` so its counts reflect the surviving transcript set.
+
+    Transcripts are matched to genes **by ``gene_id`` name**, and the
+    output columns follow ``mod["gene"].var_names`` — so the gene axis is
+    unchanged and deterministic regardless of transcript ordering. The
+    sum is a sparse one-hot ``(n_tx × n_genes)`` incidence matmul, which
+    keeps a sparse input sparse.
 
     Parameters
     ----------
@@ -43,9 +53,11 @@ def aggregate_tx_to_gene(
         re-aggregated matrix. The layer form is safer when you want to
         keep the original ``X`` (e.g., as ground-truth from the upstream
         gene-level reader) for comparison.
+
+        The written matrix is ``float32``, sparse iff the source was.
     copy
-        ``False`` (default) mutates in place; ``True`` returns a new
-        :class:`LongData`.
+        ``False`` (default) mutates in place and returns ``None``;
+        ``True`` returns a modified :class:`LongData`.
 
     The gene_id → transcript_id mapping is taken from
     ``mod["transcript"].var["gene_id"]`` if that column exists;
@@ -53,26 +65,23 @@ def aggregate_tx_to_gene(
     available, :class:`ValueError` is raised.
 
     Transcripts whose gene_id is **not** present in ``mod["gene"].var_names``
-    are silently dropped from the aggregation with a one-shot
-    :class:`UserWarning` naming the count (these usually indicate upstream
-    data inconsistency between gene and transcript pipelines).
+    are dropped from the aggregation with a one-shot :class:`UserWarning`
+    naming the count and some ids (these usually indicate upstream data
+    inconsistency between gene and transcript pipelines). Genes with no
+    surviving transcript therefore aggregate to 0.
 
     Raises
     ------
     ValueError
-        ``transcript`` modality not present.
+        ``transcript`` or ``gene`` modality not present.
     ValueError
         No gene_id mapping available, or ``layer_in`` does not exist.
     """
     if copy:
         ldata = ldata.copy()
 
-    if "transcript" not in ldata.mod:
-        raise ValueError(
-            f"pp.aggregate_tx_to_gene requires modality {'transcript'!r}."
-        )
     gene = gene_modality(ldata)
-    tx = ldata.mod["transcript"]
+    tx = resolve_modality(ldata, "transcript")
 
     if layer_in is None:
         src = tx.X
@@ -84,18 +93,21 @@ def aggregate_tx_to_gene(
             )
         src = tx.layers[layer_in]
 
-    tx_gene_map = _resolve_tx_gene_mapping(ldata)
+    tx_gene_map = resolve_tx_gene_mapping(
+        ldata, caller="pp.aggregate_tx_to_gene"
+    )
     aggregator = _build_aggregator(
         tx_var_names=tx.var_names,
         tx_gene_map=tx_gene_map,
         gene_var_names=gene.var_names,
     )
 
+    # Dense sources multiply straight against the sparse incidence matrix;
+    # densifying it first would cost an (n_tx × n_genes) float32 block.
     if sp.issparse(src):
-        gene_mat = sp.csr_matrix(src @ aggregator).astype(np.float32)
+        gene_mat = (src @ aggregator).tocsr().astype(np.float32)
     else:
-        gene_mat = np.asarray(src) @ aggregator.toarray()
-        gene_mat = gene_mat.astype(np.float32)
+        gene_mat = np.asarray(np.asarray(src) @ aggregator, dtype=np.float32)
 
     if write_layer == "X":
         gene.X = gene_mat
@@ -109,36 +121,6 @@ def aggregate_tx_to_gene(
 # helpers
 # ---------------------------------------------------------------------------
 
-
-def _resolve_tx_gene_mapping(ldata: LongData) -> pd.Series:
-    """Return a Series indexed by tx_id with gene_id values.
-
-    Source priority: ``mod["transcript"].var["gene_id"]`` → catalog.
-    """
-    tx = ldata.mod["transcript"]
-    if "gene_id" in tx.var.columns:
-        return tx.var["gene_id"].astype(str)
-    if (ldata.catalog is not None):
-        cat = ldata.catalog
-        if "gene_id" not in cat.transcripts.columns:
-            raise ValueError(
-                "pp.aggregate_tx_to_gene: catalog.transcripts lacks "
-                "'gene_id' column."
-            )
-        mapping = cat.transcripts["gene_id"].reindex(tx.var_names)
-        if mapping.isna().any():
-            n_missing = int(mapping.isna().sum())
-            raise ValueError(
-                f"pp.aggregate_tx_to_gene: {n_missing} transcript(s) not "
-                f"in catalog.transcripts (e.g. "
-                f"{list(mapping.index[mapping.isna()][:3])})."
-            )
-        return mapping.astype(str)
-    raise ValueError(
-        "pp.aggregate_tx_to_gene: cannot map transcripts to genes. "
-        "Provide either mod['transcript'].var['gene_id'] or attach a "
-        "TranscriptCatalog via ldata.catalog = ..."
-    )
 
 
 def _build_aggregator(

@@ -45,8 +45,7 @@ mono-exonic transcript and ambiguous when it has several.
 from __future__ import annotations
 
 from collections import defaultdict
-from pathlib import Path
-from typing import Iterable, Optional, Sequence
+from typing import Optional, Sequence
 
 import numpy as np
 import pandas as pd

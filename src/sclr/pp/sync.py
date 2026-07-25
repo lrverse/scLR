@@ -32,7 +32,8 @@ def sync(
         by cluster.
 
         Missing keys are silently skipped; pre-existing columns on the
-        target modality are overwritten.
+        target modality are overwritten. Column dtype is preserved, so a
+        categorical ``leiden`` stays categorical on every modality.
     var_align
         If ``True``, drop transcripts / junctions whose ``var['gene_id']``
         is no longer in ``ldata.mod["gene"].var_names`` (e.g. after filtering
@@ -44,6 +45,15 @@ def sync(
     primitive other ``pp`` functions can call when they need a clean
     state, and creating a new container at every call would be wasteful.
 
+    Reordered modalities are written straight into ``.mod`` and reconciled
+    by a single closing ``ldata.update()``. Going through
+    ``AlignedModDict.__setitem__`` instead would re-order each modality to
+    whichever one happens to be *first* in ``.mod`` — not necessarily
+    ``gene`` — which silently undoes the alignment being made here
+    whenever ``gene`` is not the first modality. The set check below is
+    the same validation that assignment would have run, so nothing is
+    lost by bypassing it.
+
     Raises
     ------
     ValueError
@@ -51,7 +61,8 @@ def sync(
         this is a genuine data problem (not just an ordering issue) and
         we can't fix it silently.
     """
-    ref = list(gene_modality(ldata).obs_names)
+    gene = gene_modality(ldata)
+    ref = list(gene.obs_names)
     ref_set = set(ref)
 
     with mudata.set_options(pull_on_update=False):
@@ -67,20 +78,20 @@ def sync(
                     f"reader, or call `pp.harmonize_barcodes` first."
                 )
             if cur != ref:
-                ldata.mod[name] = ad[ref].copy()
+                dict.__setitem__(ldata.mod, name, ad[ref].copy())
 
         if obs_keys is not None:
             for key in obs_keys:
-                if key not in gene_modality(ldata).obs.columns:
+                if key not in gene.obs.columns:
                     continue
-                col = gene_modality(ldata).obs[key]
+                col = gene.obs[key]
                 for name, ad in ldata.mod.items():
                     if name == "gene":
                         continue
-                    ad.obs[key] = col.reindex(ad.obs_names).to_numpy()
+                    ad.obs[key] = col.reindex(ad.obs_names)
 
         if var_align:
-            gene_set = set(gene_modality(ldata).var_names)
+            gene_set = set(gene.var_names)
             for name, ad in list(ldata.mod.items()):
                 if name == "gene":
                     continue
