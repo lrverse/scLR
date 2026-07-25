@@ -59,6 +59,7 @@ the BAM was produced by sicelore-2 ``umifound.bam`` step.
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Iterable, Literal, Optional, Sequence
@@ -468,11 +469,11 @@ def _build_event_specs(
             if coord is not None:
                 excl_coords.add(coord)
 
-        # For RI, parse the alt_region "chrom:start-end" → (start_1b, end_1b)
         ri_intron_range: "tuple[int, int] | None" = None
         if event_type == "RI":
-            alt_region = str(row.get("alt_region", ""))
-            ri_intron_range = _parse_alt_region(alt_region)
+            ri_intron_range = _parse_alt_region(
+                str(row.get("alt_region", "")), str(event_id)
+            )
 
         specs.append({
             "event_id": str(event_id),
@@ -484,16 +485,26 @@ def _build_event_specs(
     return specs
 
 
-def _parse_alt_region(s: str) -> "tuple[int, int] | None":
-    """Parse 'chrom:start-end' → (start_1b, end_1b) or None on malformed."""
-    if not s or ":" not in s or "-" not in s:
-        return None
-    try:
-        _, span = s.rsplit(":", 1)
-        a, b = span.split("-", 1)
-        return int(a), int(b)
-    except (ValueError, IndexError):
-        return None
+_ALT_REGION = re.compile(r":(\d+)-(\d+)\s*$")
+
+
+def _parse_alt_region(s: str, event_id: str) -> tuple[int, int]:
+    """Parse an RI event's ``alt_region`` ('chrom:start-end') → 1-based bounds.
+
+    Raises rather than returning a sentinel: without the retained-intron
+    bounds every read scores as non-retained, and that reads as a real
+    biological result ("this intron is never retained") instead of as the
+    parse failure it is. ``detect_events`` always writes this field, so an
+    unusable value means the events table is corrupt.
+    """
+    m = _ALT_REGION.search(s)
+    if m is None:
+        raise ValueError(
+            f"intra_read_coupling: RI event {event_id!r} has an unusable "
+            f"alt_region {s!r}; expected 'chrom:start-end'. Re-run "
+            "catalog.detect_events() to rebuild the events table."
+        )
+    return int(m.group(1)), int(m.group(2))
 
 
 def _score_event(
@@ -512,18 +523,15 @@ def _score_event(
     # has the intron-spanning junction.
     if event_type == "RI":
         excl_hit = bool(spec["excl_coords"] & read_introns_1b)
-        ri_range = spec["ri_intron_range"]
-        incl_hit = False
-        if ri_range is not None:
-            a_1b, b_1b = ri_range
-            # Need a single aligned block covering [a_1b, b_1b]
-            # (no CIGAR-N gap inside). pysam blocks are 0-based half-open.
-            range_a_0b = a_1b - 1
-            range_b_0b = b_1b  # 1-based inclusive end == 0-based exclusive end
-            for blk_start, blk_end in blocks:
-                if blk_start <= range_a_0b and blk_end >= range_b_0b:
-                    incl_hit = True
-                    break
+        a_1b, b_1b = spec["ri_intron_range"]
+        # Retention needs one aligned block spanning the whole intron, i.e.
+        # no CIGAR-N gap inside it. pysam blocks are 0-based half-open.
+        range_a_0b = a_1b - 1
+        range_b_0b = b_1b
+        incl_hit = any(
+            blk_start <= range_a_0b and blk_end >= range_b_0b
+            for blk_start, blk_end in blocks
+        )
         if incl_hit and excl_hit:
             return _STATUS_CONFLICT
         if incl_hit:

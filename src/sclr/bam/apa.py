@@ -260,9 +260,21 @@ def _process_apa_chrom(
     triples: list[tuple[str, str, int]] = []
     af = bh.af
 
+    # Only reads whose 3' end lands within a site's window can vote, so the
+    # scan is bounded by the sites themselves rather than running the whole
+    # contig. fetch() returns everything *overlapping* the range, so a long
+    # read reaching back before it is still seen.
+    on_chrom = [a for a in (plus_positions, minus_positions) if a is not None]
+    site_idx = np.concatenate(
+        [a for a in (plus_indices, minus_indices) if a is not None]
+    )
+    reach = int(per_site_window[site_idx].max())
+    fetch_start = max(0, int(min(a[0] for a in on_chrom)) - reach - 1)
+    fetch_end = int(max(a[-1] for a in on_chrom)) + reach + 2
+
     for read, cell, umi in iter_reads(
         bh,
-        alignment_iter=af.fetch(bam_chrom),
+        alignment_iter=af.fetch(bam_chrom, fetch_start, fetch_end),
         bam_bc_to_cell=bam_bc_to_cell,
         min_mapq=min_mapq,
         drop_no_umi=True,
