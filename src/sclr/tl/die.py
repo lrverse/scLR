@@ -44,9 +44,12 @@ For every (gene, group_a, group_b):
    ``dpi_method='max_single'`` is an alternative (current-scLR-style):
    ``dPI = max|Δ|``, single contributor.
 6. **Test** (default ``method='chi2'``). Mirrors ``IsoformTest.R``
-   line 90: ``scipy.stats.chi2_contingency`` on the 2 × (K+1) table.
+   line 90: Pearson χ² on the 2 × (K+1) table (identical to
+   :func:`scipy.stats.chi2_contingency`, including Yates' continuity
+   correction on 2 × 2 tables, but evaluated for all genes at once).
    ``method='fisher'`` / ``method='auto'`` are scLR extensions
-   (scisorseqr always uses χ²).
+   (scisorseqr always uses χ²) — see ``method`` for the resampling
+   caveat on tables wider than 2 × 2.
 7. **BH-FDR** per (group_a, group_b) — mirrors ``IsoformTest.R`` line
    143. The scisorseqr ``hierLevel`` Bonferroni multiplier is exposed
    via ``hierarchy_depth_multiplier`` for users who want tree-traversal
@@ -91,26 +94,387 @@ The ``_other`` bucket appears as a literal isoform id when it wins.
 
 from __future__ import annotations
 
-from typing import Literal, Optional, Sequence
+from typing import Literal, NamedTuple, Optional, Sequence
 
 import numpy as np
 import pandas as pd
-import scipy.sparse as sp
-from scipy.stats import chi2_contingency, fisher_exact
+from scipy.stats import chi2
 
-from sclr._exceptions import StatisticalError
 from sclr._resolvers import (
     resolve_counts_matrix,
     resolve_gene_groups,
+    resolve_group_labels,
     resolve_group_pairs,
-    resolve_obs_groups,
     write_uns_payload,
 )
-from sclr._stats._fdr import bh_fdr
+from sclr._stats._testing import fisher_test
+from sclr._stats._testing import apply_bh_per_pair
 from lrdata import LongData
 
 
 __all__ = ["die"]
+
+
+DIEMethod = Literal["chi2", "fisher", "auto"]
+DIESignConvention = Literal["alt_minus_ref", "ref_minus_alt"]
+DIEDpiMethod = Literal["top2_winning_sum", "max_single"]
+DIERankBy = Literal["global", "per_pair"]
+
+
+_OTHER_LABEL = "_other"
+
+
+# ---------------------------------------------------------------------------
+# Bucket layout (per-gene isoform ranking + top-K collapse)
+# ---------------------------------------------------------------------------
+
+
+class _BucketLayout(NamedTuple):
+    """Per-gene top-K bucket assignment, shared by every group pair.
+
+    The bucket axis is one flat array of length ``seg_len.sum()``:
+    gene ``g`` owns the contiguous slice
+    ``[seg_start[g], seg_start[g] + seg_len[g])``. Every per-pair
+    quantity (pooled counts, π, Δ, χ²) is therefore a single vectorised
+    pass over that axis plus one :func:`numpy.add.reduceat` per
+    reduction — no per-gene Python loop.
+    """
+
+    gene_ids: np.ndarray   # (G,) object   — genes with ≥ 2 active isoforms
+    seg_start: np.ndarray  # (G,) intp     — reduceat offsets
+    seg_len: np.ndarray    # (G,) intp     — buckets per gene (≥ 2)
+    tx_cols: np.ndarray    # (T,) intp     — contributing transcript columns
+    tx_bucket: np.ndarray  # (T,) intp     — bucket index of each column
+    labels: np.ndarray     # (B,) object   — bucket label (isoform id / _other)
+
+    @property
+    def n_genes(self) -> int:
+        return int(self.gene_ids.size)
+
+    @property
+    def n_buckets(self) -> int:
+        return int(self.labels.size)
+
+
+def _segment_starts(lengths: np.ndarray) -> np.ndarray:
+    starts = np.zeros(lengths.size, dtype=np.intp)
+    starts[1:] = np.cumsum(lengths[:-1])
+    return starts
+
+
+def _build_bucket_layout(
+    pooled: np.ndarray,
+    gene_codes: np.ndarray,
+    gene_names: np.ndarray,
+    tx_ids: np.ndarray,
+    *,
+    top_k: int,
+) -> _BucketLayout:
+    """Rank each gene's transcripts by ``pooled`` and collapse past top-K.
+
+    Mirrors scisorseqr's per-gene ``IsoQuant.R`` ranking plus the
+    ``IsoformTest.R`` collapse: transcripts sort by pooled count
+    descending (ties keep column order), the first ``top_k`` get their
+    own bucket, the remainder share one ``_other`` bucket. Transcripts
+    with zero pooled count are dropped, and genes left with < 2 active
+    transcripts are absent from the layout (no DIE possible).
+
+    ``gene_codes`` maps every transcript column to a gene index into
+    ``gene_names``; ``-1`` excludes the column.
+    """
+    nz = np.flatnonzero((pooled > 0) & (gene_codes >= 0))
+    order = nz[np.lexsort((-pooled[nz], gene_codes[nz]))]
+    codes = gene_codes[order]
+    n_active = np.bincount(codes, minlength=gene_names.size)
+
+    keep_gene = n_active >= 2
+    order = order[keep_gene[codes]]
+    n_active = n_active[keep_gene]
+    if n_active.size == 0:
+        empty_i = np.empty(0, dtype=np.intp)
+        return _BucketLayout(
+            np.empty(0, dtype=object), empty_i, empty_i,
+            empty_i, empty_i, np.empty(0, dtype=object),
+        )
+
+    rank = np.arange(order.size, dtype=np.intp) - np.repeat(
+        _segment_starts(n_active), n_active
+    )
+    seg_len = np.minimum(n_active, top_k) + (n_active > top_k)
+    seg_start = _segment_starts(seg_len)
+    tx_bucket = np.repeat(seg_start, n_active) + np.minimum(rank, top_k)
+
+    # A bucket shows its isoform id when it holds exactly one transcript;
+    # only a genuinely merged `_other` bucket reports the placeholder.
+    labels = np.full(int(seg_len.sum()), _OTHER_LABEL, dtype=object)
+    solo = np.bincount(tx_bucket, minlength=labels.size)[tx_bucket] == 1
+    labels[tx_bucket[solo]] = tx_ids[order[solo]]
+
+    return _BucketLayout(
+        gene_names[keep_gene], seg_start, seg_len, order, tx_bucket, labels,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Per-(group_a, group_b) evaluation — vectorised across all genes
+# ---------------------------------------------------------------------------
+
+
+def _evaluate_pair(
+    layout: _BucketLayout,
+    colsum_a: np.ndarray,
+    colsum_b: np.ndarray,
+    *,
+    min_reads: float,
+    min_isoforms_per_group: int,
+    method: DIEMethod,
+    dpi_method: DIEDpiMethod,
+    sign_convention: DIESignConvention,
+    fisher_max_total: float,
+) -> Optional[dict[str, np.ndarray]]:
+    """Test every gene in ``layout`` for one (group_a, group_b) pair.
+
+    ``colsum_a`` / ``colsum_b`` are per-transcript-column pooled counts
+    for the two groups (length = number of transcript columns).
+
+    Returns a dict of parallel per-gene arrays (``gene_id``,
+    ``statistic``, ``p_value``, ``delta_pi``, ``top_isoform_id``,
+    ``top_isoform_id_2``, ``n_isoforms_tested``, ``n_reads_a``,
+    ``n_reads_b``, ``test_used``), or ``None`` when no gene survives
+    the per-group filters.
+    """
+    if layout.n_genes == 0:
+        return None
+    B = layout.n_buckets
+    ba = np.bincount(
+        layout.tx_bucket, weights=colsum_a[layout.tx_cols], minlength=B,
+    )
+    bb = np.bincount(
+        layout.tx_bucket, weights=colsum_b[layout.tx_cols], minlength=B,
+    )
+    tot = ba + bb
+
+    starts = layout.seg_start
+    n_a = np.add.reduceat(ba, starts)
+    n_b = np.add.reduceat(bb, starts)
+    # Buckets empty in BOTH groups carry no information and χ² is undefined
+    # on an all-zero column, so they leave the table entirely.
+    keep = tot > 0
+    k_eff = np.add.reduceat(keep.astype(np.intp), starts)
+    ok = (
+        (n_a > 0) & (n_b > 0)
+        & (n_a >= min_reads) & (n_b >= min_reads)
+        & (np.add.reduceat((ba > 0).astype(np.intp), starts) >= min_isoforms_per_group)
+        & (np.add.reduceat((bb > 0).astype(np.intp), starts) >= min_isoforms_per_group)
+        & (k_eff >= 2)
+    )
+    if not ok.any():
+        return None
+
+    # Compact the bucket axis down to the surviving genes so every
+    # expression below is division-safe.
+    bucket_ok = np.repeat(ok, layout.seg_len)
+    gid = np.flatnonzero(bucket_ok)
+    ba, bb, tot, keep = ba[gid], bb[gid], tot[gid], keep[gid]
+    seg_len = layout.seg_len[ok]
+    starts = _segment_starts(seg_len)
+    n_a, n_b, k_eff = n_a[ok], n_b[ok], k_eff[ok]
+
+    stat, pval = _chi2_segments(ba, bb, tot, keep, starts, seg_len, n_a, n_b, k_eff)
+    test_used = np.full(n_a.size, "chi2", dtype=object)
+    if method != "chi2":
+        _apply_fisher(
+            stat, pval, test_used, ba, bb, keep, starts, seg_len, k_eff,
+            method=method, fisher_max_total=fisher_max_total,
+        )
+
+    pi_a = ba / np.repeat(n_a, seg_len)
+    pi_b = bb / np.repeat(n_b, seg_len)
+    delta = pi_b - pi_a if sign_convention == "alt_minus_ref" else pi_a - pi_b
+    if dpi_method == "top2_winning_sum":
+        dpi, i1, i2 = _dpi_top2_segments(delta, starts, seg_len)
+    else:
+        dpi, i1, i2 = _dpi_max_single_segments(delta, keep, starts, seg_len)
+
+    bucket_labels = layout.labels[gid]
+    return {
+        "gene_id": layout.gene_ids[ok],
+        "statistic": stat,
+        "p_value": pval,
+        "delta_pi": dpi,
+        "top_isoform_id": _take_labels(bucket_labels, i1),
+        "top_isoform_id_2": _take_labels(bucket_labels, i2),
+        "n_isoforms_tested": k_eff.astype(np.int64),
+        "n_reads_a": n_a,
+        "n_reads_b": n_b,
+        "test_used": test_used,
+    }
+
+
+def _take_labels(labels: np.ndarray, idx: np.ndarray) -> np.ndarray:
+    """Gather bucket labels; ``idx < 0`` means "no contributor" → None."""
+    return np.where(idx >= 0, labels[np.maximum(idx, 0)], None)
+
+
+def _chi2_segments(
+    ba: np.ndarray, bb: np.ndarray, tot: np.ndarray, keep: np.ndarray,
+    starts: np.ndarray, seg_len: np.ndarray,
+    n_a: np.ndarray, n_b: np.ndarray, k_eff: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Pearson χ² on every gene's 2 × K_eff table at once.
+
+    Reproduces :func:`scipy.stats.chi2_contingency` (``correction=True``)
+    term for term — including Yates' continuity correction, which SciPy
+    applies exactly when ``dof == 1`` i.e. ``K_eff == 2``.
+    """
+    n_rep = np.repeat(n_a + n_b, seg_len)
+    e_a = np.repeat(n_a, seg_len) * tot / n_rep
+    e_b = np.repeat(n_b, seg_len) * tot / n_rep
+    o_a, o_b = ba, bb
+
+    yates = np.repeat(k_eff == 2, seg_len) & keep
+    if yates.any():
+        o_a = np.where(yates, o_a + np.clip(e_a - o_a, -0.5, 0.5), o_a)
+        o_b = np.where(yates, o_b + np.clip(e_b - o_b, -0.5, 0.5), o_b)
+
+    # Dropped buckets get a dummy denominator so the division stays finite;
+    # their term is masked out of the sum regardless.
+    e_a = np.where(keep, e_a, 1.0)
+    e_b = np.where(keep, e_b, 1.0)
+    term = np.where(keep, (o_a - e_a) ** 2 / e_a + (o_b - e_b) ** 2 / e_b, 0.0)
+    stat = np.add.reduceat(term, starts)
+    return stat, chi2.sf(stat, k_eff - 1)
+
+
+def _apply_fisher(
+    stat: np.ndarray, pval: np.ndarray, test_used: np.ndarray,
+    ba: np.ndarray, bb: np.ndarray, keep: np.ndarray,
+    starts: np.ndarray, seg_len: np.ndarray, k_eff: np.ndarray,
+    *, method: DIEMethod, fisher_max_total: float,
+) -> None:
+    """Overwrite the χ² result with Fisher's, in place, where requested.
+
+    ``method='auto'`` routes only the genes where the χ² asymptotics are
+    least trustworthy — few categories and a modest total. Genes SciPy
+    cannot answer exactly keep their χ² p-value and ``test_used``.
+    """
+    if method == "auto":
+        totals = np.add.reduceat(ba + bb, starts)
+        sel = (k_eff <= 5) & (totals <= fisher_max_total)
+    else:
+        sel = np.ones(k_eff.size, dtype=bool)
+    ends = starts + seg_len
+    for i in np.flatnonzero(sel):
+        s, e = starts[i], ends[i]
+        col = keep[s:e]
+        res = fisher_test(np.vstack([ba[s:e][col], bb[s:e][col]]))
+        if res is not None:
+            stat[i] = np.nan          # no odds ratio is defined beyond 2×2
+            pval[i] = res[1]
+            test_used[i] = "fisher"
+
+
+
+# ---------------------------------------------------------------------------
+# dPI methods
+# ---------------------------------------------------------------------------
+
+
+def _dpi_top2_segments(
+    delta: np.ndarray, starts: np.ndarray, seg_len: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Segmented scisorseqr ``deltaPI``. See :func:`_dpi_top2_winning_sum`.
+
+    Returns ``(signed_dpi, idx_1, idx_2)`` where the indices point into
+    the flat bucket axis (``-1`` = no contributor).
+    """
+    gene_of = np.repeat(np.arange(seg_len.size, dtype=np.intp), seg_len)
+    # Stable sort by (gene, Δ) puts each gene's most-negative Δ first and
+    # its largest Δ last, with ties resolved by bucket order — the same
+    # tie-break the per-gene reference kernel gets from a stable argsort.
+    order = np.lexsort((delta, gene_of))
+    d_sorted = delta[order]
+
+    ends = starts + seg_len
+    last = ends - 1
+    n_pos = np.add.reduceat((delta > 0).astype(np.intp), starts)
+    n_neg = np.add.reduceat((delta < 0).astype(np.intp), starts)
+
+    second_hi = np.maximum(last - 1, starts)
+    second_lo = np.minimum(starts + 1, last)
+    pos_sum = np.where(
+        n_pos >= 2, d_sorted[last] + d_sorted[second_hi],
+        np.where(n_pos == 1, d_sorted[last], 0.0),
+    )
+    neg_sum = np.where(
+        n_neg >= 2, -(d_sorted[starts] + d_sorted[second_lo]),
+        np.where(n_neg == 1, -d_sorted[starts], 0.0),
+    )
+
+    pos_wins = pos_sum >= neg_sum
+    dpi = np.where(pos_wins, pos_sum, -neg_sum)
+    n_win = np.where(pos_wins, n_pos, n_neg)
+    i1 = np.where(
+        pos_wins, np.where(n_pos >= 2, second_hi, last), starts,
+    )
+    i2 = np.where(pos_wins, last, second_lo)
+    return (
+        dpi,
+        np.where(n_win >= 1, order[i1], -1),
+        np.where(n_win >= 2, order[i2], -1),
+    )
+
+
+def _dpi_max_single_segments(
+    delta: np.ndarray, keep: np.ndarray,
+    starts: np.ndarray, seg_len: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Segmented ``dPI = signed max|Δ|`` with a single contributor.
+
+    Ties go to the lowest bucket index, matching :func:`numpy.argmax`.
+    """
+    gene_of = np.repeat(np.arange(seg_len.size, dtype=np.intp), seg_len)
+    rank = np.where(keep, np.abs(delta), -1.0)
+    order = np.lexsort((-np.arange(delta.size), rank, gene_of))
+    win = order[starts + seg_len - 1]
+    return delta[win], win, np.full(seg_len.size, -1, dtype=np.intp)
+
+
+def _dpi_top2_winning_sum(
+    delta: np.ndarray, iso_labels: Sequence[str],
+) -> tuple[float, Optional[str], Optional[str]]:
+    """scisorseqr ``deltaPI``: ±max(top-2 positive Δ sum, |top-2 negative Δ sum|).
+
+    Adapted from ``IsoformTest.R`` lines 73-85 (see the note below for
+    the one deliberate deviation from its literal output). Returns
+    ``(signed_dpi, contributor_1, contributor_2)``. Contributors are
+    reported in Δ ascending order — matching the R behavior where
+    ``filter(delta %in% x) %>% select(IsoID)`` follows the parent
+    DataFrame's row order (sorted ASC by Δ in IsoformTest.R line 128).
+
+    Single-gene entry point for the segmented kernel that :func:`die`
+    runs over every gene at once.
+
+    .. note::
+
+        Unlike the R reference, contributors are tracked by **index**
+        rather than by value-matching padded with 0.0. The R padded-zero
+        behaviour can misidentify a true-zero-Δ isoform as a contributor
+        when the winning side has fewer than 2 real contributors. dPI
+        magnitude and sign are identical; only the reported isoform
+        identities differ in that edge case.
+    """
+    delta = np.asarray(delta, dtype=np.float64)
+    if delta.size == 0:
+        return 0.0, None, None
+    one = np.array([delta.size], dtype=np.intp)
+    dpi, i1, i2 = _dpi_top2_segments(delta, np.zeros(1, dtype=np.intp), one)
+    labels = np.asarray(iso_labels, dtype=object)
+    return (
+        float(dpi[0]),
+        str(labels[i1[0]]) if i1[0] >= 0 else None,
+        str(labels[i2[0]]) if i2[0] >= 0 else None,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -124,9 +488,9 @@ def _die_one_gene(
     b_per_iso: np.ndarray,
     tx_subset_ids: Sequence[str],
     top_k_isoforms: Optional[int],
-    method: "DIEMethod" = "chi2",
-    dpi_method: "DIEDpiMethod" = "top2_winning_sum",
-    sign_convention: "DIESignConvention" = "alt_minus_ref",
+    method: DIEMethod = "chi2",
+    dpi_method: DIEDpiMethod = "top2_winning_sum",
+    sign_convention: DIESignConvention = "alt_minus_ref",
     fisher_max_total: int = 50_000,
 ) -> Optional[dict]:
     """Run the DIE bucket-aggregate + dPI + test machinery on a single gene.
@@ -135,7 +499,8 @@ def _die_one_gene(
     reuse the exact same algorithm on polyA-site usage tables.
     Returns the per-(gene, pair) dict (without the gene_id /
     group_a / group_b labels), or ``None`` when the gene is degenerate
-    after bucket filtering.
+    after bucket filtering (< 2 informative buckets, or a group with no
+    reads at all).
 
     Parameters
     ----------
@@ -153,69 +518,37 @@ def _die_one_gene(
     a_per_iso = np.asarray(a_per_iso, dtype=np.float64)
     b_per_iso = np.asarray(b_per_iso, dtype=np.float64)
     pooled = a_per_iso + b_per_iso
-    k = (
+    top_k = (
         int(top_k_isoforms) if top_k_isoforms is not None
         else int((pooled > 0).sum())
     )
-    if k < 2:
+    if top_k < 2:
         return None
-    bucket_map = _build_bucket_map_for_gene(
-        pooled, list(tx_subset_ids), top_k=k,
+    layout = _build_bucket_layout(
+        pooled,
+        np.zeros(pooled.size, dtype=np.intp),
+        np.array([""], dtype=object),
+        np.asarray(tx_subset_ids, dtype=object),
+        top_k=top_k,
     )
-    if bucket_map is None:
-        return None
-    tx_to_bucket, bucket_to_iso = bucket_map
-    n_buckets = int(tx_to_bucket[tx_to_bucket >= 0].max()) + 1
-    bucket_a = np.zeros(n_buckets, dtype=np.float64)
-    bucket_b = np.zeros(n_buckets, dtype=np.float64)
-    for local_pos, b in enumerate(tx_to_bucket):
-        if b < 0:
-            continue
-        bucket_a[b] += a_per_iso[local_pos]
-        bucket_b[b] += b_per_iso[local_pos]
-
-    keep_col = (bucket_a + bucket_b) > 0
-    table = np.vstack([bucket_a[keep_col], bucket_b[keep_col]])
-    if int(table.shape[1]) < 2:
-        return None
-    K_eff = int(table.shape[1])
-    kept_bucket_indices = [int(b) for b in range(n_buckets) if keep_col[b]]
-    bucket_labels = [_bucket_label(b, bucket_to_iso) for b in kept_bucket_indices]
-    test_used, stat, pval = _run_die_test(
-        table, method=method,
+    res = _evaluate_pair(
+        layout, a_per_iso, b_per_iso,
+        min_reads=0, min_isoforms_per_group=0,
+        method=method, dpi_method=dpi_method,
+        sign_convention=sign_convention,
         fisher_max_total=fisher_max_total,
-        K_eff=K_eff,
     )
-    if pval is None:
+    if res is None:
         return None
-    pi_a = table[0] / table[0].sum()
-    pi_b = table[1] / table[1].sum()
-    if sign_convention == "alt_minus_ref":
-        delta = pi_b - pi_a
-    else:
-        delta = pi_a - pi_b
-    if dpi_method == "top2_winning_sum":
-        dpi, id_1, id_2 = _dpi_top2_winning_sum(delta, bucket_labels)
-    else:
-        dpi, id_1, id_2 = _dpi_max_single(delta, bucket_labels)
     return {
-        "statistic": float(stat) if stat is not None else np.nan,
-        "p_value": float(pval),
-        "delta_pi": float(dpi),
-        "top_isoform_id": id_1,
-        "top_isoform_id_2": id_2,
-        "n_isoforms_tested": K_eff,
-        "test_used": test_used,
+        "statistic": float(res["statistic"][0]),
+        "p_value": float(res["p_value"][0]),
+        "delta_pi": float(res["delta_pi"][0]),
+        "top_isoform_id": res["top_isoform_id"][0],
+        "top_isoform_id_2": res["top_isoform_id_2"][0],
+        "n_isoforms_tested": int(res["n_isoforms_tested"][0]),
+        "test_used": res["test_used"][0],
     }
-
-
-DIEMethod = Literal["chi2", "fisher", "auto"]
-DIESignConvention = Literal["alt_minus_ref", "ref_minus_alt"]
-DIEDpiMethod = Literal["top2_winning_sum", "max_single"]
-DIERankBy = Literal["global", "per_pair"]
-
-
-_OTHER_LABEL = "_other"
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +586,8 @@ def die(
         must be populated.
     groupby
         Column in ``ldata.mod["gene"].obs`` providing per-cell group labels.
-        ≥ 2 distinct groups required.
+        Labels are compared as strings, so integer / categorical cluster
+        ids work. ≥ 2 distinct groups required.
     top_k_isoforms
         Per-gene cap on individual isoform buckets. The K most-
         abundant isoforms (by per-gene global pooled count, default)
@@ -270,12 +604,18 @@ def die(
         filter (``IsoformTest.R`` line 122). Genes where either group
         has < this many active isoforms are skipped.
     method
-        ``"chi2"`` (default) — :func:`scipy.stats.chi2_contingency` on
-        the (2 × n_buckets) table; matches scisorseqr's only choice.
-        ``"fisher"`` — :func:`scipy.stats.fisher_exact` (scLR
-        extension; slow for K > 5).
-        ``"auto"`` — Fisher when K ≤ 5 and total ≤ ``fisher_max_total``,
-        else χ². scisorseqr never picks this path.
+        ``"chi2"`` (default) — Pearson χ² on the (2 × n_buckets) table,
+        identical to :func:`scipy.stats.chi2_contingency`; matches
+        scisorseqr's only choice.
+        ``"fisher"`` — Fisher's test (scLR extension). Exact only on
+        2 × 2 tables; SciPy answers wider tables with a **seeded
+        Monte-Carlo permutation** p-value (9999 resamples), so p-values
+        below ~1e-4 are floored and every gene costs ~7 ms instead of
+        χ²'s ~0.03 ms.
+        ``"auto"`` — Fisher when ``K_eff ≤ 5`` and the table total is
+        ≤ ``fisher_max_total``, i.e. only where the χ² asymptotics are
+        least trustworthy; χ² everywhere else, where it is accurate and
+        ~250× cheaper. scisorseqr never picks this path.
     dpi_method
         ``"top2_winning_sum"`` (default; scisorseqr canonical) —
         ``dPI = ±max(sum of top-2 positive Δ, |sum of top-2 negative Δ|)``.
@@ -320,9 +660,8 @@ def die(
     layer
         Transcript layer to read counts from. ``None`` (default) = ``.X``.
     fisher_max_total
-        Skip Fisher's exact when total table count exceeds this
-        (Fisher is very slow on huge tables). Falls back to χ² in
-        ``method='auto'``. Has no effect on ``method='chi2'``.
+        Skip Fisher when the table total exceeds this. Has no effect on
+        ``method='chi2'``.
     key_added
         Result key under ``ldata.mod["gene"].uns``.
     copy
@@ -341,13 +680,12 @@ def die(
         method=method, dpi_method=dpi_method,
         fdr_threshold=fdr_threshold, min_abs_dpi=min_abs_dpi,
         sign_convention=sign_convention, rank_by=rank_by,
-        stratify_by=stratify_by, hierarchy_depth_multiplier=hierarchy_depth_multiplier,
+        stratify_by=stratify_by,
+        hierarchy_depth_multiplier=hierarchy_depth_multiplier,
     )
 
     if "transcript" not in ldata.mod:
-
-
-        raise ValueError("tl.die" + f" requires modality {'transcript'!r}.")
+        raise ValueError("tl.die requires modality 'transcript'.")
     tx_ad = ldata.mod["transcript"]
     if "gene_id" not in tx_ad.var.columns:
         raise ValueError(
@@ -362,9 +700,15 @@ def die(
     )
 
     gene_to_idx = resolve_gene_groups(tx_ad)
-    tx_ids = [str(t) for t in tx_ad.var_names]
+    gene_names = np.array(list(gene_to_idx), dtype=object)
+    gene_codes = np.full(tx_ad.n_vars, -1, dtype=np.intp)
+    for code, gene in enumerate(gene_names):
+        gene_codes[gene_to_idx[gene]] = code
+    tx_ids = np.asarray([str(t) for t in tx_ad.var_names], dtype=object)
 
-    groups_all = resolve_obs_groups(ldata, groupby, modality="transcript").to_numpy()
+    groups_all = resolve_group_labels(
+        ldata, groupby, caller="tl.die", modality="transcript",
+    )
     group_labels = sorted(pd.unique(groups_all).tolist())
     if len(group_labels) < 2:
         raise ValueError(
@@ -372,61 +716,64 @@ def die(
         )
     pairs = resolve_group_pairs(group_labels, reference=reference)
 
-    # Pre-compute the global per-gene bucket map (scisorseqr's IsoQuant.R step).
-    # Built once over ALL cells regardless of stratify_by or pair masking — the
-    # whole point of the "global" convention is that one gene gets one ranking.
-    global_bucket_map: Optional[dict[str, tuple[np.ndarray, dict[int, list[str]]]]] = None
-    if rank_by == "global":
-        global_bucket_map = _build_global_bucket_map(
-            X_dense, gene_to_idx, tx_ids, top_k=top_k_isoforms,
-        )
-
-    rows: list[dict] = []
     if stratify_by is not None:
-        strata = resolve_obs_groups(ldata, stratify_by, modality="transcript").to_numpy()
+        strata = resolve_group_labels(
+        ldata, stratify_by, caller="tl.die", modality="transcript",
+    )
         stratum_labels = sorted(pd.unique(strata).tolist())
-        for stratum in stratum_labels:
-            stratum_mask = strata == stratum
-            if not stratum_mask.any():
-                continue
-            sub_groups = groups_all[stratum_mask]
-            sub_counts = X_dense[stratum_mask, :]
-            for g_a, g_b in pairs:
-                mask_a = sub_groups == g_a
-                mask_b = sub_groups == g_b
-                _emit_rows_for_pair(
-                    sub_counts, mask_a, mask_b, g_a, g_b,
-                    gene_to_idx=gene_to_idx, tx_ids=tx_ids,
-                    top_k_isoforms=top_k_isoforms,
-                    min_reads=min_reads,
-                    min_isoforms_per_group=min_isoforms_per_group,
-                    method=method, dpi_method=dpi_method,
-                    sign_convention=sign_convention,
-                    fisher_max_total=fisher_max_total,
-                    rank_by=rank_by,
-                    global_bucket_map=global_bucket_map,
-                    rows=rows, stratum=stratum,
-                )
     else:
+        strata = None
+        stratum_labels = [None]
+
+    # Built once over ALL cells, ignoring stratify_by and pair masking —
+    # the whole point of the "global" convention is one ranking per gene.
+    global_layout = (
+        _build_bucket_layout(
+            X_dense.sum(axis=0), gene_codes, gene_names, tx_ids,
+            top_k=top_k_isoforms,
+        )
+        if rank_by == "global" else None
+    )
+
+    frames: list[pd.DataFrame] = []
+    for stratum in stratum_labels:
+        # One pooled column-sum vector per group, reused by every pair the
+        # group takes part in — otherwise each of the O(G²) pairs re-scans
+        # the whole count matrix.
+        if strata is None:
+            sub_X, sub_groups = X_dense, groups_all
+        else:
+            cell_mask = strata == stratum
+            sub_X, sub_groups = X_dense[cell_mask], groups_all[cell_mask]
+        colsums = {g: sub_X[sub_groups == g].sum(axis=0) for g in group_labels}
         for g_a, g_b in pairs:
-            mask_a = groups_all == g_a
-            mask_b = groups_all == g_b
-            _emit_rows_for_pair(
-                X_dense, mask_a, mask_b, g_a, g_b,
-                gene_to_idx=gene_to_idx, tx_ids=tx_ids,
-                top_k_isoforms=top_k_isoforms,
+            sa, sb = colsums[g_a], colsums[g_b]
+            layout = global_layout
+            if layout is None:
+                layout = _build_bucket_layout(
+                    sa + sb, gene_codes, gene_names, tx_ids,
+                    top_k=top_k_isoforms,
+                )
+            res = _evaluate_pair(
+                layout, sa, sb,
                 min_reads=min_reads,
                 min_isoforms_per_group=min_isoforms_per_group,
                 method=method, dpi_method=dpi_method,
                 sign_convention=sign_convention,
                 fisher_max_total=fisher_max_total,
-                rank_by=rank_by,
-                global_bucket_map=global_bucket_map,
-                rows=rows, stratum=None,
             )
+            if res is None:
+                continue
+            frame = pd.DataFrame(res)
+            frame.insert(1, "group_a", g_a)
+            frame.insert(2, "group_b", g_b)
+            frame["dpi_method"] = dpi_method
+            if stratum is not None:
+                frame["stratum"] = stratum
+            frames.append(frame)
 
     df = _assemble_result_frame(
-        rows,
+        frames,
         stratified=stratify_by is not None,
         fdr_threshold=fdr_threshold,
         min_abs_dpi=min_abs_dpi,
@@ -469,6 +816,8 @@ def die(
 # ---------------------------------------------------------------------------
 # Argument validation
 # ---------------------------------------------------------------------------
+
+
 
 
 def _validate_args(
@@ -538,351 +887,6 @@ def _validate_args(
 
 
 # ---------------------------------------------------------------------------
-# Bucket map (the scisorseqr IsoID assignment + collapse)
-# ---------------------------------------------------------------------------
-
-
-def _build_bucket_map_for_gene(
-    pooled_counts: np.ndarray,
-    tx_iso_ids: list[str],
-    *,
-    top_k: int,
-) -> Optional[tuple[np.ndarray, dict[int, list[str]]]]:
-    """Build the (tx → bucket index, bucket → contributing tx ids) map.
-
-    Mirrors scisorseqr's per-gene IsoQuant.R + IsoformTest.R collapse:
-    rank transcripts by ``pooled_counts`` descending, assign 0..top_k-1
-    individually, collapse the rest into bucket ``top_k`` (= ``_other``).
-    Transcripts with zero pooled count are excluded.
-
-    Returns
-    -------
-    (tx_to_bucket, bucket_to_iso_ids) or None
-        ``tx_to_bucket`` has shape (n_tx,); positions that survived the
-        ``pooled > 0`` filter carry their bucket index, dropped ones
-        carry -1. ``bucket_to_iso_ids`` maps each present bucket idx
-        to the list of transcript ids it merged. Returns ``None``
-        when fewer than 2 non-zero transcripts (no DIE possible).
-    """
-    pooled = np.asarray(pooled_counts, dtype=np.float64)
-    nz_idx = np.where(pooled > 0)[0]
-    if nz_idx.size < 2:
-        return None
-    desc_order = nz_idx[np.argsort(-pooled[nz_idx], kind="stable")]
-    K = min(int(top_k), int(desc_order.size))
-
-    tx_to_bucket = np.full(len(pooled), -1, dtype=np.int64)
-    bucket_to_iso: dict[int, list[str]] = {}
-    for rank in range(K):
-        tx_idx = int(desc_order[rank])
-        tx_to_bucket[tx_idx] = rank
-        bucket_to_iso[rank] = [tx_iso_ids[tx_idx]]
-    if desc_order.size > K:
-        other_ids = []
-        for tx_idx in desc_order[K:]:
-            tx_to_bucket[int(tx_idx)] = K
-            other_ids.append(tx_iso_ids[int(tx_idx)])
-        bucket_to_iso[K] = other_ids
-    return tx_to_bucket, bucket_to_iso
-
-
-def _build_global_bucket_map(
-    X_dense: np.ndarray,
-    gene_to_idx: dict[str, np.ndarray],
-    tx_ids: list[str],
-    *,
-    top_k: int,
-) -> dict[str, tuple[np.ndarray, dict[int, list[str]]]]:
-    """Per-gene bucket map computed on counts pooled over all cells.
-
-    Matches the canonical scisorseqr IsoQuant.R behavior of assigning
-    each gene's per-isoform rank from the entire dataset, NOT per
-    comparison. The map is then reused by every (group_a, group_b)
-    pair (and every stratum).
-
-    Genes with < 2 non-zero transcripts globally are absent from the
-    map; downstream code skips them.
-    """
-    out: dict[str, tuple[np.ndarray, dict[int, list[str]]]] = {}
-    for gene_id, idx in gene_to_idx.items():
-        pooled = X_dense[:, idx].sum(axis=0)
-        sub_ids = [tx_ids[int(i)] for i in idx]
-        m = _build_bucket_map_for_gene(pooled, sub_ids, top_k=top_k)
-        if m is not None:
-            out[gene_id] = m
-    return out
-
-
-# ---------------------------------------------------------------------------
-# Per-(group_a, group_b) row emission
-# ---------------------------------------------------------------------------
-
-
-def _emit_rows_for_pair(
-    X_dense: np.ndarray,
-    mask_a: np.ndarray,
-    mask_b: np.ndarray,
-    g_a: str,
-    g_b: str,
-    *,
-    gene_to_idx: dict[str, np.ndarray],
-    tx_ids: list[str],
-    top_k_isoforms: int,
-    min_reads: int,
-    min_isoforms_per_group: int,
-    method: DIEMethod,
-    dpi_method: DIEDpiMethod,
-    sign_convention: DIESignConvention,
-    fisher_max_total: int,
-    rank_by: DIERankBy,
-    global_bucket_map: Optional[dict],
-    rows: list[dict],
-    stratum: Optional[str],
-) -> None:
-    """Iterate genes for one (group_a, group_b) pair within a stratum."""
-    if not mask_a.any() or not mask_b.any():
-        return
-    counts_a_all = X_dense[mask_a]
-    counts_b_all = X_dense[mask_b]
-    for gene, idx in gene_to_idx.items():
-        if rank_by == "global":
-            bucket_map = (global_bucket_map or {}).get(gene)
-        else:
-            pair_mask = mask_a | mask_b
-            pooled_pair = X_dense[pair_mask][:, idx].sum(axis=0)
-            sub_ids = [tx_ids[int(i)] for i in idx]
-            bucket_map = _build_bucket_map_for_gene(
-                pooled_pair, sub_ids, top_k=top_k_isoforms,
-            )
-        if bucket_map is None:
-            continue
-        tx_to_bucket, bucket_to_iso = bucket_map
-        # `tx_to_bucket` is indexed by local gene-subset positions
-        # (length = len(idx)), matching the local layout of
-        # `counts_a_all[:, idx]` and `counts_b_all[:, idx]`.
-        counts_a_gene = counts_a_all[:, idx].sum(axis=0)
-        counts_b_gene = counts_b_all[:, idx].sum(axis=0)
-        n_buckets = (
-            int(tx_to_bucket[tx_to_bucket >= 0].max()) + 1
-            if (tx_to_bucket >= 0).any()
-            else 0
-        )
-        if n_buckets < 2:
-            continue
-        bucket_a = np.zeros(n_buckets, dtype=np.float64)
-        bucket_b = np.zeros(n_buckets, dtype=np.float64)
-        for local_pos, b in enumerate(tx_to_bucket):
-            if b < 0:
-                continue
-            bucket_a[b] += counts_a_gene[local_pos]
-            bucket_b[b] += counts_b_gene[local_pos]
-
-        n_a_reads = float(bucket_a.sum())
-        n_b_reads = float(bucket_b.sum())
-        if n_a_reads < min_reads or n_b_reads < min_reads:
-            continue
-        if (
-            int((bucket_a > 0).sum()) < min_isoforms_per_group
-            or int((bucket_b > 0).sum()) < min_isoforms_per_group
-        ):
-            continue
-
-        # Drop columns where BOTH groups have zero reads at the bucket
-        # (defensive: can happen at "_other" when all rank≥K txs are
-        # only present outside the (A ∪ B) cells under global ranking).
-        keep_col = (bucket_a + bucket_b) > 0
-        table = np.vstack([bucket_a[keep_col], bucket_b[keep_col]])
-        K_eff = int(table.shape[1])
-        if K_eff < 2:
-            continue
-        kept_bucket_indices = [int(b) for b in range(n_buckets) if keep_col[b]]
-        bucket_labels = [_bucket_label(b, bucket_to_iso) for b in kept_bucket_indices]
-
-        test_used, stat, pval = _run_die_test(
-            table, method=method,
-            fisher_max_total=fisher_max_total,
-            K_eff=K_eff,
-        )
-        if pval is None:
-            continue
-
-        pi_a = table[0] / table[0].sum()
-        pi_b = table[1] / table[1].sum()
-        if sign_convention == "alt_minus_ref":
-            delta = pi_b - pi_a
-        else:
-            delta = pi_a - pi_b
-
-        if dpi_method == "top2_winning_sum":
-            dpi, id_1, id_2 = _dpi_top2_winning_sum(delta, bucket_labels)
-        else:
-            dpi, id_1, id_2 = _dpi_max_single(delta, bucket_labels)
-
-        row = {
-            "gene_id": gene,
-            "group_a": g_a, "group_b": g_b,
-            "statistic": float(stat) if stat is not None else np.nan,
-            "p_value": float(pval),
-            "delta_pi": float(dpi),
-            "dpi_method": dpi_method,
-            "top_isoform_id": id_1,
-            "top_isoform_id_2": id_2,
-            "n_isoforms_tested": K_eff,
-            "n_reads_a": n_a_reads,
-            "n_reads_b": n_b_reads,
-            "test_used": test_used,
-        }
-        if stratum is not None:
-            row["stratum"] = stratum
-        rows.append(row)
-
-
-def _bucket_label(bucket_idx: int, bucket_to_iso: dict[int, list[str]]) -> str:
-    """Single label per bucket. Singletons report the isoform id;
-    multi-isoform buckets (the ``_other`` bucket) report the literal
-    ``_other`` token, matching scisorseqr's IsoID=``inum`` placeholder."""
-    ids = bucket_to_iso.get(bucket_idx, [])
-    if len(ids) == 1:
-        return ids[0]
-    return _OTHER_LABEL
-
-
-# ---------------------------------------------------------------------------
-# dPI methods
-# ---------------------------------------------------------------------------
-
-
-def _dpi_top2_winning_sum(
-    delta: np.ndarray, iso_labels: Sequence[str],
-) -> tuple[float, Optional[str], Optional[str]]:
-    """scisorseqr ``deltaPI``: ±max(top-2 positive Δ sum, |top-2 negative Δ sum|).
-
-    Adapted from ``IsoformTest.R`` lines 73-85 (see the note below for
-    the one deliberate deviation from its literal output). Returns
-    ``(signed_dpi, contributor_1, contributor_2)``. Contributors are
-    reported in Δ ascending order — matching the R behavior where
-    ``filter(delta %in% x) %>% select(IsoID)`` follows the parent
-    DataFrame's row order (sorted ASC by Δ in IsoformTest.R line 128).
-
-    .. note::
-
-        Unlike the R reference, contributors are tracked by **index**
-        rather than by value-matching padded with 0.0. The R padded-zero
-        behaviour can misidentify a true-zero-Δ isoform as a contributor
-        when the winning side has fewer than 2 real contributors. dPI
-        magnitude and sign are identical; only the reported isoform
-        identities differ in that edge case.
-    """
-    delta = np.asarray(delta, dtype=np.float64)
-    pos_mask = delta > 0
-    neg_mask = delta < 0
-    n_pos = pos_mask.sum()
-    n_neg = neg_mask.sum()
-
-    # --- positive side ------------------------------------------------
-    if n_pos >= 2:
-        pos_indices = np.where(pos_mask)[0]
-        pos_order = np.argsort(delta[pos_indices], kind="stable")
-        pos_contrib = pos_indices[pos_order[-2:]]  # 2 largest, Δ-asc
-        pos_sum = float(delta[pos_contrib].sum())
-    elif n_pos == 1:
-        pos_contrib = np.where(pos_mask)[0]
-        pos_sum = float(delta[pos_contrib[0]])
-    else:
-        pos_contrib = np.array([], dtype=np.intp)
-        pos_sum = 0.0
-
-    # --- negative side ------------------------------------------------
-    if n_neg >= 2:
-        neg_indices = np.where(neg_mask)[0]
-        neg_order = np.argsort(delta[neg_indices], kind="stable")
-        neg_contrib = neg_indices[neg_order[:2]]  # 2 most negative, Δ-asc
-        neg_sum = abs(float(delta[neg_contrib].sum()))
-    elif n_neg == 1:
-        neg_contrib = np.where(neg_mask)[0]
-        neg_sum = abs(float(delta[neg_contrib[0]]))
-    else:
-        neg_contrib = np.array([], dtype=np.intp)
-        neg_sum = 0.0
-
-    magnitude = max(pos_sum, neg_sum)
-    if pos_sum >= neg_sum:
-        signed = +magnitude
-        winners = pos_contrib
-    else:
-        signed = -magnitude
-        winners = neg_contrib
-
-    # Winners are already in Δ‑ascending order (from the stable sort above).
-    id_1 = str(iso_labels[int(winners[0])]) if winners.size >= 1 else None
-    id_2 = str(iso_labels[int(winners[1])]) if winners.size >= 2 else None
-    return signed, id_1, id_2
-
-
-def _dpi_max_single(
-    delta: np.ndarray, iso_labels: Sequence[str],
-) -> tuple[float, Optional[str], Optional[str]]:
-    """Single max|Δ| effect-size variant.
-
-    Returns the signed Δ with maximum absolute value, plus the
-    corresponding isoform label; the second contributor is always None.
-    """
-    delta = np.asarray(delta, dtype=np.float64)
-    if delta.size == 0:
-        return 0.0, None, None
-    j = int(np.abs(delta).argmax())
-    return float(delta[j]), str(iso_labels[j]), None
-
-
-# ---------------------------------------------------------------------------
-# Test dispatcher
-# ---------------------------------------------------------------------------
-
-
-def _run_die_test(
-    table: np.ndarray,
-    *,
-    method: DIEMethod,
-    fisher_max_total: int,
-    K_eff: int,
-) -> tuple[str, Optional[float], Optional[float]]:
-    """Run the chosen contingency test. Returns ``(test_used,
-    statistic, p_value)``; statistic is None for Fisher (no canonical
-    scalar). On degenerate inputs returns ``("...", None, None)``.
-
-    Degenerate cases that legitimately raise are caught **at this
-    boundary only**: scipy reports ``ValueError`` on shape-< 2×2 or
-    all-zero rows / columns. Both are "skip this gene" signals, not
-    bugs we want to swallow elsewhere.
-    """
-    chosen = method
-    if chosen == "auto":
-        if K_eff <= 5 and float(table.sum()) <= fisher_max_total:
-            chosen = "fisher"
-        else:
-            chosen = "chi2"
-
-    if chosen == "fisher":
-        try:
-            res = fisher_exact(table)
-        except (ValueError, TypeError):
-            # Older SciPy can't do 2×K Fisher; fall back to χ².
-            chosen = "chi2"
-        else:
-            pval = float(res[1] if isinstance(res, tuple) else res.pvalue)
-            return "fisher", None, pval
-
-    if chosen == "chi2":
-        try:
-            stat, pval, _, _ = chi2_contingency(table)
-        except ValueError:
-            return "chi2", None, None
-        return "chi2", float(stat), float(pval)
-
-    return "unknown", None, None
-
-
-# ---------------------------------------------------------------------------
 # Assembly + BH-FDR + significance flag
 # ---------------------------------------------------------------------------
 
@@ -898,51 +902,39 @@ _CANONICAL_COLS_BASE = [
 
 
 def _assemble_result_frame(
-    rows: list[dict],
+    frames: list[pd.DataFrame],
     *,
     stratified: bool,
     fdr_threshold: float,
     min_abs_dpi: float,
     hierarchy_depth_multiplier: int,
 ) -> pd.DataFrame:
-    """Combine per-(gene, pair[, stratum]) rows into the final table.
+    """Combine the per-(pair[, stratum]) frames into the final table.
 
     Applies BH-FDR per (group_a, group_b[, stratum]) stratum,
     multiplies by ``hierarchy_depth_multiplier`` (scisorseqr's
     ``hierLevel``), then flags significance = ``p_adj ≤ fdr_threshold
     AND |delta_pi| ≥ min_abs_dpi`` (the convention used by
-    ``triangleHeatmap_Viz.R``).
+    ``triangleHeatmap_Viz.R``). Indexed by
+    ``(gene_id, group_a, group_b[, stratum])``.
     """
     cols = list(_CANONICAL_COLS_BASE)
+    index_cols = ["gene_id", "group_a", "group_b"]
     if stratified:
         cols.insert(3, "stratum")
-    if not rows:
-        empty = pd.DataFrame(columns=cols)
-        index_cols = ["gene_id", "group_a", "group_b"] + (
-            ["stratum"] if stratified else []
-        )
-        empty = empty.set_index(index_cols)
-        return empty
+        index_cols.append("stratum")
+    if not frames:
+        return pd.DataFrame(columns=cols).set_index(index_cols)
 
-    df = pd.DataFrame(rows)
-    pair_cols = ["group_a", "group_b"] + (["stratum"] if stratified else [])
-    df["p_adj"] = np.nan
-    for _, sub in df.groupby(pair_cols, sort=False):
-        adj = bh_fdr(sub["p_value"].to_numpy())
-        df.loc[sub.index, "p_adj"] = adj
+    df = pd.concat(frames, ignore_index=True)
+    df = apply_bh_per_pair(
+        df, p_col="p_value",
+        pair_cols=["group_a", "group_b"] + (["stratum"] if stratified else []),
+    )
     if hierarchy_depth_multiplier != 1:
         df["p_adj"] = np.minimum(df["p_adj"] * float(hierarchy_depth_multiplier), 1.0)
     df["significant"] = (
         (df["p_adj"] <= float(fdr_threshold))
         & (df["delta_pi"].abs() >= float(min_abs_dpi))
     ).fillna(False)
-
-    for c in cols:
-        if c not in df.columns:
-            df[c] = np.nan
-    df = df[cols]
-    index_cols = ["gene_id", "group_a", "group_b"] + (
-        ["stratum"] if stratified else []
-    )
-    df = df.set_index(index_cols)
-    return df
+    return df[cols].set_index(index_cols)

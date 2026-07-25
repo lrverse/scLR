@@ -12,24 +12,24 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from sclr._stats._beta_binomial import bb_lrt_pooled_vs_split, fit_bb_nll
-from sclr._stats._contingency import (
+from sclr._stats._models import bb_lrt_pooled_vs_split, fit_bb_nll
+from sclr._stats._testing import (
     fisher_chi2_dispatch,
     topk_or_active_pool,
 )
-from sclr._stats._coverage import gene_passes_coordination_filter
-from sclr._stats._correlation import (
+from sclr._stats._usage import gene_passes_coordination_filter
+from sclr._stats._association import (
     fisher_z_combine,
     pairwise_spearman_nan_aware,
     spearman_per_group,
 )
-from sclr._stats._dm import (
+from sclr._stats._models import (
     dm_lrt_overdispersion,
     dm_lrt_pooled_vs_split,
     fit_dm_minka,
     rho_only,
 )
-from sclr._stats._fdr import apply_bh_per_pair, bh_fdr
+from sclr._stats._testing import apply_bh_per_pair, bh_fdr
 from sclr._stats._network import (
     build_network,
     build_symmetric_pair_set,
@@ -38,12 +38,12 @@ from sclr._stats._network import (
     select_candidate_features,
     summarize_modules,
 )
-from sclr._stats._permutation import (
+from sclr._stats._testing import (
     label_permutation_delta,
     multinomial_perm_null_cluster_aware,
     perm_p_with_clopper_pearson_upper,
 )
-from sclr._stats._topology import (
+from sclr._stats._usage import (
     dominant_fraction_matrix,
     dominant_tx_per_gene,
     is_dominant_switched,

@@ -29,28 +29,33 @@ Method-aware dispatcher between two switch tests:
 
 Both methods write the same long-form result schema to
 ``ldata.mod['gene'].uns[key_added]`` with method-specific fields left NaN
-where the method doesn't compute them.
+where the method doesn't compute them. Genes that never reach a test are
+never silently lost: every drop is tallied by reason under
+``summary['n_genes_skipped']``.
 """
 
 from __future__ import annotations
 
+import warnings
+from collections import Counter
+from itertools import combinations
 from typing import Literal, Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-from scipy.stats import ttest_ind
+from scipy.special import stdtr
 
 from sclr._exceptions import StatisticalError
 from sclr._resolvers import (
     resolve_counts_matrix,
     resolve_gene_groups,
-    resolve_group_pairs,
+    resolve_modality,
     write_uns_payload,
 )
-from sclr._stats._contingency import fisher_chi2_dispatch, topk_or_active_pool
-from sclr._stats._fdr import bh_fdr
-from sclr._stats._topology import is_dominant_switched, jsd_squared
+from sclr._stats._testing import fisher_chi2_dispatch, topk_or_active_pool
+from sclr._stats._testing import apply_bh_per_pair
+from sclr._stats._usage import is_dominant_switched, jsd_squared
 from lrdata import LongData
 
 
@@ -72,12 +77,52 @@ _RESULT_COLS = [
     "statistic", "p_value", "p_adj", "significant",
 ]
 
+# An isoform counts as "active" in a contrast once its pooled count over
+# both groups exceeds this; singletons are indistinguishable from noise
+# in a contingency test.
+_MIN_ACTIVE_TOTAL = 1
+
+# Every reason a gene can fail to produce a row, per method, with the
+# knob that fixes it. Keeping the catalogue here (rather than only at the
+# `continue` sites) is what lets `summary['n_genes_skipped']` report a
+# zero for reasons that did not fire — an absent gene is never
+# unexplained.
+_SKIP_HINTS: dict[str, dict[str, str]] = {
+    "delta_pi_ttest": {
+        "single_transcript_gene":
+            "these genes have one transcript in var['gene_id'] — a switch "
+            "needs at least two",
+        "no_finite_delta_pi":
+            "the proportion layer is all-NaN for these genes in one of the "
+            "groups; re-run pp.normalize_proportion or pick a layer with "
+            "coverage",
+        "below_min_delta_pi":
+            "lower min_delta_pi (currently {min_delta_pi})",
+        "fewer_than_2_cells_with_finite_pi":
+            "fewer than 2 cells have a finite proportion at the picked "
+            "transcript; the groups are too sparse for a Welch t-test",
+    },
+    "jsd_chi2": {
+        "single_transcript_gene":
+            "these genes have one transcript in var['gene_id'] — a switch "
+            "needs at least two",
+        "fewer_than_2_active_isoforms":
+            "fewer than 2 isoforms exceed the pooled-count floor; the genes "
+            "are too lowly expressed in this contrast",
+        "zero_pooled_count_in_a_group":
+            "one group has zero pooled counts for these genes",
+        "degenerate_contingency_table":
+            "the contingency table collapsed below 2x2 or has an empty "
+            "margin",
+    },
+}
+
 
 def _resolve_states(
     col: pd.Series,
     *,
     ref_state, alt_state,
-) -> tuple[np.ndarray, list, object, object]:
+) -> tuple[np.ndarray, list, str, str]:
     """Return (per-cell state array, ordered unique states, ref, alt).
 
     ``col`` must be categorical / string. Categorical dtype preserves
@@ -105,98 +150,180 @@ def _resolve_states(
         ref_state = unique_states[0]
     if alt_state is None:
         alt_state = unique_states[-1]
-    ref_state = str(ref_state)
-    alt_state = str(alt_state)
-    return states, unique_states, ref_state, alt_state
+    return states, unique_states, str(ref_state), str(alt_state)
+
+
+# ---------------------------------------------------------------------------
+# Vectorised primitives shared by the two methods
+# ---------------------------------------------------------------------------
+
+
+def _grouped_nanmean(
+    matrix: np.ndarray, finite: np.ndarray, mask: np.ndarray,
+) -> np.ndarray:
+    """Per-column mean over the ``mask`` cells, ignoring NaN entries.
+
+    ``finite`` is ``~np.isnan(matrix)`` computed once by the caller and
+    reused across contrasts. Columns with no finite value in ``mask``
+    come back as NaN — without numpy's "Mean of empty slice" warning,
+    which :func:`numpy.nanmean` would emit once per such column.
+    """
+    use = finite & mask[:, None]
+    counts = use.sum(axis=0)
+    out = np.full(matrix.shape[1], np.nan, dtype=np.float64)
+    np.divide(matrix.sum(axis=0, where=use), counts, out=out, where=counts > 0)
+    return out
+
+
+def _welch_ttest_columns(
+    a: np.ndarray, b: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Column-wise Welch t-test on two NaN-aware ``cells × columns`` blocks.
+
+    Reproduces :func:`scipy.stats.ttest_ind` with ``equal_var=False,
+    nan_policy="omit"`` column by column — including its "substitute
+    df=1 when the Welch-Satterthwaite ratio is 0/0" convention, verified
+    against scipy to float precision. Batching matters because scipy's
+    per-call dispatch costs more than the arithmetic when a run needs
+    one test per gene.
+
+    Returns ``(n_a, n_b, statistic, p_value)``; columns with fewer than
+    two finite values on a side yield NaN and are the caller's to skip.
+    """
+    finite_a = ~np.isnan(a)
+    finite_b = ~np.isnan(b)
+    n_a = finite_a.sum(axis=0).astype(np.float64)
+    n_b = finite_b.sum(axis=0).astype(np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean_a = a.sum(axis=0, where=finite_a) / n_a
+        mean_b = b.sum(axis=0, where=finite_b) / n_b
+        se_a = ((a - mean_a) ** 2).sum(axis=0, where=finite_a) / (n_a - 1) / n_a
+        se_b = ((b - mean_b) ** 2).sum(axis=0, where=finite_b) / (n_b - 1) / n_b
+        denom = se_a + se_b
+        df = denom ** 2 / (se_a ** 2 / (n_a - 1) + se_b ** 2 / (n_b - 1))
+        df = np.where(np.isnan(df), 1.0, df)
+        stat = (mean_a - mean_b) / np.sqrt(denom)
+        pval = 2.0 * stdtr(df, -np.abs(stat))
+    return n_a, n_b, stat, pval
+
+
+# ---------------------------------------------------------------------------
+# Per-method gene loops
+# ---------------------------------------------------------------------------
 
 
 def _switch_delta_pi_ttest(
-    *, tx_ad, gene_to_idx, P_dense, mask_ref, mask_alt,
+    *, tx_names, gene_to_idx, proportions, finite, mask_ref, mask_alt,
     ref_state, alt_state, min_delta_pi: float,
-) -> list[dict]:
+) -> tuple[list[dict], Counter]:
     """Per-gene Welch t-test on dominant-tx proportion between two states.
 
     For each gene with ≥ 2 transcripts, compares per-cell proportion
-    (``P_dense``) between ``mask_ref`` and ``mask_alt`` cells. Picks
-    the transcript with the largest |Δπ|; skips genes whose |Δπ|
-    falls under ``min_delta_pi`` or whose post-NaN filter leaves fewer
-    than 2 cells on either side.
+    (``proportions``) between the ``mask_ref`` and ``mask_alt`` cells.
+    Picks the transcript with the largest |Δπ|; skips genes whose |Δπ|
+    falls under ``min_delta_pi``, whose Δπ is undefined at every
+    transcript, or whose post-NaN filter leaves fewer than 2 cells on
+    either side. Returns ``(rows, skip_counter)`` — every skip is
+    tallied by reason.
     """
-    rows = []
+    skipped: Counter = Counter()
+    mean_ref = _grouped_nanmean(proportions, finite, mask_ref)
+    mean_alt = _grouped_nanmean(proportions, finite, mask_alt)
+    delta_all = mean_alt - mean_ref
+
+    genes: list[str] = []
+    picked: list[int] = []
+    dom_a: list[int] = []
+    dom_b: list[int] = []
     for gene, idx in gene_to_idx.items():
-        if len(idx) < 2:
+        if idx.size < 2:
+            skipped["single_transcript_gene"] += 1
             continue
-        cols = P_dense[:, idx]
-        mean_ref = np.nanmean(cols[mask_ref], axis=0)
-        mean_alt = np.nanmean(cols[mask_alt], axis=0)
-        if np.isnan(mean_ref).all() or np.isnan(mean_alt).all():
+        delta = delta_all[idx]
+        defined = np.flatnonzero(np.isfinite(delta))
+        if defined.size == 0:
+            skipped["no_finite_delta_pi"] += 1
             continue
-        delta = mean_alt - mean_ref
-        j_max = int(np.nanargmax(np.abs(delta)))
-        d_max = float(delta[j_max])
-        if abs(d_max) < min_delta_pi:
+        j_local = int(defined[np.argmax(np.abs(delta[defined]))])
+        if abs(float(delta[j_local])) < min_delta_pi:
+            skipped["below_min_delta_pi"] += 1
             continue
-        ref_vals = cols[mask_ref, j_max]
-        alt_vals = cols[mask_alt, j_max]
-        ref_vals = ref_vals[~np.isnan(ref_vals)]
-        alt_vals = alt_vals[~np.isnan(alt_vals)]
-        if ref_vals.size < 2 or alt_vals.size < 2:
+        genes.append(gene)
+        picked.append(int(idx[j_local]))
+        dom_a.append(int(idx[int(np.nanargmax(mean_ref[idx]))]))
+        dom_b.append(int(idx[int(np.nanargmax(mean_alt[idx]))]))
+    if not genes:
+        return [], skipped
+
+    sel = np.asarray(picked, dtype=np.int64)
+    n_ref, n_alt, stat, pval = _welch_ttest_columns(
+        proportions[np.ix_(mask_ref, sel)],
+        proportions[np.ix_(mask_alt, sel)],
+    )
+    enough = (n_ref >= 2) & (n_alt >= 2)
+    skipped["fewer_than_2_cells_with_finite_pi"] += int((~enough).sum())
+
+    rows = []
+    for i, gene in enumerate(genes):
+        if not enough[i]:
             continue
-        res = ttest_ind(ref_vals, alt_vals, equal_var=False, nan_policy="omit")
-        # dominant tx ids per side use argmax of per-state mean proportions
-        dom_a_pos = int(np.nanargmax(mean_ref))
-        dom_b_pos = int(np.nanargmax(mean_alt))
+        j = sel[i]
         rows.append({
             "gene_id": gene,
-            "group_a": str(ref_state),
-            "group_b": str(alt_state),
+            "group_a": ref_state,
+            "group_b": alt_state,
             "method": "delta_pi_ttest",
-            "dominant_tx_a": str(tx_ad.var_names[idx[dom_a_pos]]),
-            "dominant_tx_b": str(tx_ad.var_names[idx[dom_b_pos]]),
-            "dominant_tx_id": str(tx_ad.var_names[idx[j_max]]),
-            "delta_pi_max": d_max,
-            "ref_pi": float(mean_ref[j_max]),
-            "alt_pi": float(mean_alt[j_max]),
-            "jsd": float("nan"),
-            "is_switched": bool(dom_a_pos != dom_b_pos),
-            "statistic": float(res.statistic),
-            "p_value": float(res.pvalue),
+            "dominant_tx_a": tx_names[dom_a[i]],
+            "dominant_tx_b": tx_names[dom_b[i]],
+            "dominant_tx_id": tx_names[j],
+            "delta_pi_max": float(delta_all[j]),
+            "ref_pi": float(mean_ref[j]),
+            "alt_pi": float(mean_alt[j]),
+            "jsd": np.nan,
+            "is_switched": bool(dom_a[i] != dom_b[i]),
+            "statistic": float(stat[i]),
+            "p_value": float(pval[i]),
         })
-    return rows
+    return rows, skipped
 
 
 def _switch_jsd_chi2(
-    *, tx_ad, gene_to_idx, counts_dense, mask_ref, mask_alt,
-    ref_state, alt_state, min_active_total: int = 1,
-) -> list[dict]:
+    *, tx_names, gene_to_idx, counts, mask_ref, mask_alt,
+    ref_state, alt_state,
+) -> tuple[list[dict], Counter]:
     """Per-gene JSD + χ² + dominant-isoform switch indicator.
 
     For each gene with ≥ 2 transcripts and ≥ 2 *active* transcripts
-    (active = pooled count > ``min_active_total``), pools per-state
+    (active = pooled count > :data:`_MIN_ACTIVE_TOTAL`), pools per-state
     counts, normalises to per-state isoform fraction vectors ``fA`` /
     ``fB``, computes the Jensen-Shannon divergence squared, flags the
     dominant-isoform switch, and runs Fisher / χ² on the
-    (groups × active isoforms) contingency table. Genes for which the
-    contingency reduces to a degenerate table (zero row/col sum, or
-    less than 2 × 2 after filtering) are skipped via the dedicated
+    (groups × active isoforms) contingency table. Genes whose
+    contingency reduces to a degenerate table (zero row/col sum, or less
+    than 2 × 2 after filtering) are skipped via the dedicated
     :class:`~sclr._exceptions.StatisticalError` from
-    :func:`sclr._stats._contingency.fisher_chi2_dispatch`.
+    :func:`sclr._stats._testing.fisher_chi2_dispatch`. Returns
+    ``(rows, skip_counter)`` — every skip is tallied by reason.
     """
+    skipped: Counter = Counter()
     rows = []
     for gene, idx in gene_to_idx.items():
-        if len(idx) < 2:
+        if idx.size < 2:
+            skipped["single_transcript_gene"] += 1
             continue
-        gene_counts = counts_dense[:, idx]
+        gene_counts = counts[:, idx]
         pooled_a = gene_counts[mask_ref].sum(axis=0).astype(np.float64)
         pooled_b = gene_counts[mask_alt].sum(axis=0).astype(np.float64)
-        active = (pooled_a + pooled_b) > min_active_total
+        active = (pooled_a + pooled_b) > _MIN_ACTIVE_TOTAL
         if int(active.sum()) < 2:
+            skipped["fewer_than_2_active_isoforms"] += 1
             continue
         pA = pooled_a[active]
         pB = pooled_b[active]
         total_a = float(pA.sum())
         total_b = float(pB.sum())
         if total_a == 0 or total_b == 0:
+            skipped["zero_pooled_count_in_a_group"] += 1
             continue
         fA = pA / total_a
         fB = pB / total_b
@@ -205,44 +332,40 @@ def _switch_jsd_chi2(
         # surface instead of silently dropping the gene.
         jsd = jsd_squared(fA, fB)
         switched, dom_a_idx, dom_b_idx = is_dominant_switched(fA, fB)
-        active_idx = np.where(active)[0]
-        dom_a_pos = int(active_idx[dom_a_idx])
-        dom_b_pos = int(active_idx[dom_b_idx])
-        # χ² on (groups × active isoforms) contingency. The dispatcher
-        # raises StatisticalError on degenerate tables (zero row/col
-        # sum, < 2×2 after filter) — that is the documented "skip this
-        # gene" path. Any other exception is a bug and is left to
-        # propagate.
-        table, _ = topk_or_active_pool(
+        active_idx = np.flatnonzero(active)
+        dom_a_pos = int(idx[active_idx[dom_a_idx]])
+        dom_b_pos = int(idx[active_idx[dom_b_idx]])
+        table, _kept = topk_or_active_pool(
             np.vstack([pooled_a, pooled_b]).astype(np.int64),
-            top_k=None, min_active_total=int(min_active_total),
+            top_k=None, min_active_total=_MIN_ACTIVE_TOTAL,
         )
         try:
             stat, pval, _method = fisher_chi2_dispatch(table)
         except StatisticalError:
+            # The documented "skip this gene" path — the table collapsed
+            # to < 2×2 or has an empty margin. Any other exception is a
+            # bug and is left to propagate.
+            skipped["degenerate_contingency_table"] += 1
             continue
-        # Effect size for parity with t-test path: take the dominant-A
-        # isoform's per-group proportion as ref_pi/alt_pi, |Δ| as scale.
-        ref_pi = float(fA[dom_a_idx])
-        alt_pi = float(fB[dom_a_idx])
-        delta_pi_max = float(np.max(np.abs(fA - fB)))
         rows.append({
             "gene_id": gene,
-            "group_a": str(ref_state),
-            "group_b": str(alt_state),
+            "group_a": ref_state,
+            "group_b": alt_state,
             "method": "jsd_chi2",
-            "dominant_tx_a": str(tx_ad.var_names[idx[dom_a_pos]]),
-            "dominant_tx_b": str(tx_ad.var_names[idx[dom_b_pos]]),
-            "dominant_tx_id": str(tx_ad.var_names[idx[dom_a_pos]]),
-            "delta_pi_max": delta_pi_max,
-            "ref_pi": ref_pi,
-            "alt_pi": alt_pi,
+            "dominant_tx_a": tx_names[dom_a_pos],
+            "dominant_tx_b": tx_names[dom_b_pos],
+            "dominant_tx_id": tx_names[dom_a_pos],
+            # Effect size for parity with the t-test path: the
+            # dominant-A isoform's per-group fraction, |Δ| as scale.
+            "delta_pi_max": float(np.max(np.abs(fA - fB))),
+            "ref_pi": float(fA[dom_a_idx]),
+            "alt_pi": float(fB[dom_a_idx]),
             "jsd": float(jsd),
             "is_switched": bool(switched),
             "statistic": float(stat),
             "p_value": float(pval),
         })
-    return rows
+    return rows, skipped
 
 
 def _resolve_contrasts(
@@ -269,7 +392,6 @@ def _resolve_contrasts(
         if contrasts in ("auto", "extreme"):
             return [(ref_state, alt_state)]
         if contrasts == "pairwise":
-            from itertools import combinations
             pairs = [(a, b) for a, b in combinations(unique_states, 2)]
             if not pairs:
                 raise ValueError(
@@ -298,46 +420,6 @@ def _resolve_contrasts(
                 f"not in along={along_name!r} (known: {sorted(known)})."
             )
     return pairs
-
-
-def _run_one_contrast(
-    *,
-    method: SwitchMethod,
-    tx_ad,
-    gene_to_idx,
-    states,
-    a,
-    b,
-    layer: str,
-    counts: Optional[np.ndarray],
-    proportions: Optional[np.ndarray],
-    min_delta_pi: float,
-) -> list[dict]:
-    """Dispatch a single (a, b) contrast through the chosen method.
-
-    Returns an empty list when either ``a`` or ``b`` has fewer than 2
-    cells in ``states`` — that pair is recorded in
-    ``summary['n_pairs_skipped']`` upstream so the skip surfaces in the
-    payload (no silent loss).
-    """
-    mask_a = (states == a) if not pd.isna(a) else np.zeros_like(states, bool)
-    mask_b = (states == b) if not pd.isna(b) else np.zeros_like(states, bool)
-    if mask_a.sum() < 2 or mask_b.sum() < 2:
-        # A single bad pair shouldn't abort a multi-contrast run; the
-        # empty-rows branch in switch() bumps n_pairs_skipped so the
-        # decision is observable from the payload.
-        return []
-    if method == "delta_pi_ttest":
-        return _switch_delta_pi_ttest(
-            tx_ad=tx_ad, gene_to_idx=gene_to_idx, P_dense=proportions,
-            mask_ref=mask_a, mask_alt=mask_b,
-            ref_state=a, alt_state=b, min_delta_pi=min_delta_pi,
-        )
-    return _switch_jsd_chi2(
-        tx_ad=tx_ad, gene_to_idx=gene_to_idx, counts_dense=counts,
-        mask_ref=mask_a, mask_alt=mask_b,
-        ref_state=a, alt_state=b,
-    )
 
 
 def switch(
@@ -393,7 +475,9 @@ def switch(
         Count source for ``jsd_chi2`` (``None`` ⇒ ``.X``).
     min_delta_pi
         ``delta_pi_ttest`` only — drop genes whose ``|delta_pi_max|``
-        is below this in each contrast.
+        is below this in each contrast. Default ``0.2``; genes dropped
+        here are counted under
+        ``summary['n_genes_skipped']['below_min_delta_pi']``.
     fdr_threshold
         BH-FDR threshold for the ``significant`` column.
     key_added, copy
@@ -440,9 +524,27 @@ def switch(
         ``p_adj < fdr_threshold``.
 
     Beyond ``tables['results']`` the payload also exposes ``params``
-    (resolved knob set), ``summary`` (``n_pairs_tested``,
-    ``n_pairs_skipped``, ``n_rows``, ``n_significant``, ``n_switched``,
-    ``method``) and the addon §2.7 envelope keys.
+    (resolved knob set), the addon §2.7 envelope keys, and ``summary``
+    with:
+
+    ``n_pairs_tested`` / ``n_pairs_skipped`` (int)
+        Contrasts that were dispatched / dropped because a group had
+        fewer than 2 cells.
+    ``n_rows``, ``n_significant``, ``n_switched`` (int)
+        Result-table tallies.
+    ``n_genes_skipped`` (dict)
+        ``reason -> count`` summed over the dispatched contrasts, with a
+        zero entry for every reason this ``method`` can produce. Reasons:
+        ``single_transcript_gene``, ``no_finite_delta_pi``,
+        ``below_min_delta_pi``, ``fewer_than_2_cells_with_finite_pi``
+        (Δπ method); ``single_transcript_gene``,
+        ``fewer_than_2_active_isoforms``,
+        ``zero_pooled_count_in_a_group``,
+        ``degenerate_contingency_table`` (JSD method). A gene absent
+        from ``results`` is always accounted for here — "not tested"
+        is never confusable with "tested, no switch".
+    ``method`` (str)
+        Echoes the dispatcher choice.
 
     Raises
     ------
@@ -457,6 +559,13 @@ def switch(
         ``method="delta_pi_ttest"`` with ``layer`` absent from the
         transcript modality;
         transcript modality lacks ``var['gene_id']``.
+
+    Warns
+    -----
+    UserWarning
+        When at least one contrast ran but the results table is empty.
+        The message names the dominant skip reason and the knob that
+        controls it, so a zero-row result is always actionable.
     """
     if copy:
         ldata = ldata.copy()
@@ -465,10 +574,7 @@ def switch(
             f"tl.switch: unknown method={method!r} (expected "
             "'delta_pi_ttest' or 'jsd_chi2')."
         )
-    if "transcript" not in ldata.mod:
-
-        raise ValueError("tl.switch" + f" requires modality {'transcript'!r}.")
-    tx_ad = ldata.mod['transcript']
+    tx_ad = resolve_modality(ldata, "transcript")
     if "gene_id" not in tx_ad.var.columns:
         raise ValueError(
             "tl.switch requires var['gene_id'] on the transcript modality."
@@ -502,9 +608,12 @@ def switch(
     )
 
     gene_to_idx = resolve_gene_groups(tx_ad)
+    tx_names = list(tx_ad.var_names.astype(str))
 
-    # Materialize the appropriate source matrix exactly once
+    # Materialize the source matrix (and, for the Δπ path, its NaN mask)
+    # exactly once — both are reused across every contrast.
     proportions = None
+    finite = None
     counts = None
     if method == "delta_pi_ttest":
         if layer not in tx_ad.layers:
@@ -514,7 +623,8 @@ def switch(
         P = tx_ad.layers[layer]
         proportions = (
             P.toarray() if sp.issparse(P) else np.asarray(P)
-        ).astype(np.float64)
+        ).astype(np.float64, copy=False)
+        finite = ~np.isnan(proportions)
     else:
         counts = resolve_counts_matrix(
             tx_ad, counts_layer, caller="tl.switch(jsd_chi2)",
@@ -522,39 +632,56 @@ def switch(
         )
 
     all_rows: list[dict] = []
-    pairs_skipped: list[tuple] = []
+    skipped: Counter = Counter()
+    n_pairs_skipped = 0
     for a, b in pair_list:
-        rows = _run_one_contrast(
-            method=method, tx_ad=tx_ad, gene_to_idx=gene_to_idx,
-            states=states, a=a, b=b,
-            layer=layer, counts=counts, proportions=proportions,
-            min_delta_pi=min_delta_pi,
-        )
-        if not rows:
-            pairs_skipped.append((a, b))
+        mask_a = states == a
+        mask_b = states == b
+        if mask_a.sum() < 2 or mask_b.sum() < 2:
+            # A single under-populated pair shouldn't abort a
+            # multi-contrast run; n_pairs_skipped makes it observable.
+            n_pairs_skipped += 1
             continue
+        if method == "delta_pi_ttest":
+            rows, pair_skipped = _switch_delta_pi_ttest(
+                tx_names=tx_names, gene_to_idx=gene_to_idx,
+                proportions=proportions, finite=finite,
+                mask_ref=mask_a, mask_alt=mask_b,
+                ref_state=a, alt_state=b, min_delta_pi=min_delta_pi,
+            )
+        else:
+            rows, pair_skipped = _switch_jsd_chi2(
+                tx_names=tx_names, gene_to_idx=gene_to_idx, counts=counts,
+                mask_ref=mask_a, mask_alt=mask_b,
+                ref_state=a, alt_state=b,
+            )
         all_rows.extend(rows)
+        skipped.update(pair_skipped)
 
+    index_cols = ["gene_id", "group_a", "group_b"]
+    ordered_cols = index_cols + [
+        c for c in _RESULT_COLS if c not in ("group_a", "group_b")
+    ]
     if all_rows:
         df = pd.DataFrame(all_rows)
         # BH per-(group_a, group_b) stratum — match tl.dtu convention so
         # multi-contrast switch results have honest per-pair p_adj.
-        from sclr._stats._fdr import apply_bh_per_pair
         df = apply_bh_per_pair(df, p_col="p_value", pair_cols=("group_a", "group_b"))
-        df["significant"] = (df["p_adj"] < fdr_threshold).fillna(False)
-        for col_name in _RESULT_COLS:
-            if col_name not in df.columns:
-                df[col_name] = np.nan
-        # MultiIndex (gene_id, group_a, group_b) matches tl.dtu shape
-        df = df[["gene_id", "group_a", "group_b"] + [
-            c for c in _RESULT_COLS if c not in ("group_a", "group_b")
-        ]]
-        df = df.set_index(["gene_id", "group_a", "group_b"])
+        df["significant"] = df["p_adj"] < fdr_threshold
+        # Explicit selection, not reindex: a row builder that ever drops
+        # a field should raise here rather than emit a silent NaN column.
+        df = df[ordered_cols].set_index(index_cols)
     else:
-        cols = ["gene_id", "group_a", "group_b"] + [
-            c for c in _RESULT_COLS if c not in ("group_a", "group_b")
-        ]
-        df = pd.DataFrame(columns=cols).set_index(["gene_id", "group_a", "group_b"])
+        df = pd.DataFrame(columns=ordered_cols).set_index(index_cols)
+
+    n_pairs_tested = len(pair_list) - n_pairs_skipped
+    skip_counts = {r: int(skipped.get(r, 0)) for r in _SKIP_HINTS[method]}
+    if n_pairs_tested and df.empty:
+        warnings.warn(
+            _empty_result_hint(skip_counts, method=method,
+                               min_delta_pi=min_delta_pi),
+            UserWarning, stacklevel=2,
+        )
 
     write_uns_payload(
         ldata.mod['gene'],
@@ -573,12 +700,35 @@ def switch(
         source_modality="transcript",
         feature_axis="gene",
         summary={
-            "n_pairs_tested": int(len(pair_list) - len(pairs_skipped)),
-            "n_pairs_skipped": int(len(pairs_skipped)),
+            "n_pairs_tested": int(n_pairs_tested),
+            "n_pairs_skipped": int(n_pairs_skipped),
             "n_rows": int(len(df)),
             "n_significant": int(df["significant"].sum()) if len(df) else 0,
             "n_switched": int(df["is_switched"].sum()) if len(df) else 0,
+            "n_genes_skipped": skip_counts,
             "method": str(method),
         },
     )
     return ldata if copy else None
+
+
+def _empty_result_hint(
+    skip_counts: dict[str, int], *, method: str, min_delta_pi: float,
+) -> str:
+    """Actionable message for a contrast set that produced zero rows."""
+    ranked = sorted(skip_counts.items(), key=lambda kv: -kv[1])
+    if not ranked or ranked[0][1] == 0:
+        return (
+            f"tl.switch: method={method!r} produced no result rows and no "
+            "gene was skipped — the transcript modality has no genes at all "
+            "in var['gene_id']."
+        )
+    top, n_top = ranked[0]
+    hint = _SKIP_HINTS[method][top].replace("{min_delta_pi}", str(min_delta_pi))
+    breakdown = ", ".join(f"{k}={v}" for k, v in ranked if v)
+    return (
+        f"tl.switch: method={method!r} produced no result rows. Dominant "
+        f"reason: {top} ({n_top} genes) — {hint}. Full breakdown: "
+        f"{breakdown}. The same counts are in "
+        "uns[key_added]['summary']['n_genes_skipped']."
+    )

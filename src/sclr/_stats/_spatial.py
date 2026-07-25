@@ -71,7 +71,6 @@ def morans_I(
     columns of ``W`` (and renormalising ``S0``).
     """
     x = np.asarray(x, dtype=np.float64)
-    n_full = x.size
     finite = ~np.isnan(x)
     n = int(finite.sum())
     if n < 3:
@@ -121,12 +120,17 @@ def morans_I_permutation_p(
             null_stats[k] = morans_I(shuffled, W=W)
     else:
         labels = np.asarray(cluster_labels)
+        groups = [
+            idx
+            for idx in (
+                np.where(labels == grp)[0] for grp in np.unique(labels)
+            )
+            if idx.size > 1
+        ]
         shuffled = x.copy()
         for k in range(n_permutations):
-            for grp in np.unique(labels):
-                idx = np.where(labels == grp)[0]
-                if idx.size > 1:
-                    shuffled[idx] = x[idx[rng.permutation(idx.size)]]
+            for idx in groups:
+                shuffled[idx] = x[idx[rng.permutation(idx.size)]]
             null_stats[k] = morans_I(shuffled, W=W)
     null_valid = null_stats[np.isfinite(null_stats)]
     if null_valid.size < 10:

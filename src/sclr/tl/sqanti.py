@@ -42,12 +42,12 @@ Subcategories
 FSM:  ``reference_match`` / ``alternative_3end`` /
       ``alternative_5end`` / ``alternative_3end5end`` / ``mono-exon``
 ISM:  ``intron_retention`` / ``5prime_fragment`` /
-      ``3prime_fragment`` / ``internal_fragment`` / ``mono-exon`` /
-      ``mono-exon_by_intron_retention`` (mono-exon contains a whole
-      ref intron — SQANTI3 reroutes this from ISM to NIC; we follow)
+      ``3prime_fragment`` / ``internal_fragment`` / ``mono-exon``
 NIC:  ``combination_of_known_junctions`` /
       ``combination_of_known_splicesites`` / ``intron_retention`` /
-      ``mono-exon_by_intron_retention``
+      ``mono-exon_by_intron_retention`` (a mono-exon query that
+      contains a whole ref intron — SQANTI3 reroutes this from ISM
+      to NIC; we follow)
 NNC:  ``at_least_one_novel_splicesite`` / ``intron_retention``
 Genic / GenicIntron / Antisense / Intergenic / Fusion: ``mono-exon``
       or ``multi-exon``; Fusion may additionally carry the parent
@@ -69,23 +69,30 @@ Artifact flags
 from __future__ import annotations
 
 import bisect
-import itertools
 from collections import defaultdict
 from pathlib import Path
-from typing import Iterable, Literal
+from typing import Literal, get_args
 
 import numpy as np
 import pandas as pd
 
+from sclr._fasta import require_contigs
 
 
 SqantiCategory = Literal[
     "FSM", "ISM", "NIC", "NNC",
     "Genic", "GenicIntron", "Antisense", "Intergenic", "Fusion",
 ]
-SQANTI_CATEGORIES: tuple[SqantiCategory, ...] = (
-    "FSM", "ISM", "NIC", "NNC",
-    "Genic", "GenicIntron", "Antisense", "Intergenic", "Fusion",
+SQANTI_CATEGORIES: tuple[SqantiCategory, ...] = get_args(SqantiCategory)
+
+_RESULT_COLUMNS = (
+    "sqanti_category",
+    "sqanti_subcategory",
+    "reference_tx_id",
+    "RTS_stage",
+    "intra_priming_flag",
+    "all_canonical_junctions",
+    "coding_potential",
 )
 
 
@@ -103,30 +110,48 @@ def classify_sqanti(
     Parameters
     ----------
     catalog
-        Query :class:`~lrdata.TranscriptCatalog`.
+        Query :class:`~lrdata.TranscriptCatalog`. Every transcript
+        must have rows in ``exons``.
     reference
         Reference :class:`TranscriptCatalog` (e.g. built from
-        GENCODE / Ensembl). ``exons`` and ``transcripts`` must be
-        populated; ``genes`` is built from ``transcripts`` if missing.
+        GENCODE / Ensembl). ``exons``, ``transcripts`` and ``genes``
+        must be populated and mutually consistent.
     tss_tolerance, polya_tolerance
         Bp of slack for "termini match" determination in FSM
         subcategorization. Default 50 (SQANTI3 default).
     fasta
-        Optional reference FASTA. When supplied, ``RTS_stage`` and
-        ``intra_priming_flag`` columns are populated by sequence
-        scans.
+        Optional reference FASTA (indexed, ``.fai`` alongside). When
+        supplied, ``RTS_stage`` and ``intra_priming_flag`` are
+        populated by sequence scans; otherwise they are ``""`` and
+        ``False``.
     write
         When True (default), the result columns are attached to
-        ``catalog.transcripts`` in place; otherwise returned as a
-        standalone DataFrame indexed by ``tx_id``.
+        ``catalog.transcripts`` in place; the standalone DataFrame is
+        returned either way.
 
     Returns
     -------
     pandas.DataFrame
-        Indexed by ``tx_id``; columns ``sqanti_category``,
-        ``sqanti_subcategory``, ``reference_tx_id``, ``RTS_stage``,
-        ``intra_priming_flag``, ``all_canonical_junctions``,
-        ``coding_potential``.
+        Indexed by ``tx_id``, columns in this order:
+        ``sqanti_category`` (Categorical over
+        :data:`SQANTI_CATEGORIES`), ``sqanti_subcategory`` (str),
+        ``reference_tx_id`` (str; the best-matching reference
+        transcript for FSM/ISM/NIC-by-IR, the comma-joined parent
+        gene set for Fusion, ``""`` otherwise), ``RTS_stage``
+        (``"TRUE"`` / ``"FALSE"`` / ``""``), ``intra_priming_flag``
+        (bool), ``all_canonical_junctions`` (bool),
+        ``coding_potential`` (always ``""``).
+
+    Raises
+    ------
+    ValueError
+        A tolerance is negative; the query catalog has a transcript
+        with no exons; the reference has exons for a transcript
+        absent from ``reference.transcripts``; ``catalog.junctions``
+        lacks the ``canonical`` column; or ``fasta`` does not contain
+        every chromosome the query catalog refers to.
+    ImportError
+        ``fasta`` was supplied but ``pysam`` is not installed.
 
     Notes
     -----
@@ -144,75 +169,105 @@ def classify_sqanti(
 
     ref_idx = _build_reference_index(reference)
     query_idx = _build_query_index(catalog)
+    tx_ids = list(query_idx)
 
-    out_rows: list[dict] = []
-    for tx_id in catalog.transcripts.index.astype(str):
-        info = query_idx[tx_id]
-        row = _classify_one_tx(
-            tx_id=tx_id,
-            tx_info=info,
+    rows = [
+        _classify_one_tx(
+            tx_info=query_idx[tx_id],
             ref_idx=ref_idx,
             tss_tolerance=tss_tolerance,
             polya_tolerance=polya_tolerance,
         )
-        out_rows.append(row)
+        for tx_id in tx_ids
+    ]
+    df = pd.DataFrame(
+        rows,
+        index=pd.Index(tx_ids, name="tx_id"),
+        columns=["sqanti_category", "sqanti_subcategory", "reference_tx_id"],
+    )
 
-    df = pd.DataFrame(out_rows).set_index("tx_id")
-
-    if fasta is not None:
+    if fasta is None:
+        df["RTS_stage"] = ""
+        df["intra_priming_flag"] = False
+    else:
         from sclr.bam._pysam import require_pysam
 
-        pysam = require_pysam()
-        with pysam.FastaFile(str(fasta)) as fa:
-            # Fail loud on a chromosome-name mismatch (e.g. 'chr1' vs '1')
-            # up front, instead of every per-junction fetch silently
-            # blanking the RTS / intra-priming columns.
-            ref_chroms = set(fa.references)
-            needed = {str(query_idx[tx_id]["chrom"]) for tx_id in df.index}
-            missing_chroms = sorted(needed - ref_chroms)
-            if missing_chroms:
-                raise ValueError(
-                    f"classify_sqanti: {len(missing_chroms)} chromosome(s) "
-                    f"referenced by the catalog are absent from the FASTA "
-                    f"{str(fasta)!r} (e.g. {missing_chroms[:5]}). The FASTA "
-                    f"and annotation must use the same chromosome naming "
-                    f"(e.g. both 'chr1' or both '1')."
-                )
-            df["RTS_stage"] = [
-                _detect_rts(fa, info=query_idx[tx_id]) for tx_id in df.index
+        with require_pysam().FastaFile(str(fasta)) as fa:
+            require_contigs(
+                fa, {info["chrom"] for info in query_idx.values()}, fasta, "classify_sqanti"
+            )
+            scans = [
+                (_detect_rts(fa, info=query_idx[t]),
+                 _detect_intra_priming(fa, info=query_idx[t]))
+                for t in tx_ids
             ]
-            df["intra_priming_flag"] = [
-                _detect_intra_priming(fa, info=query_idx[tx_id]) for tx_id in df.index
-            ]
+        df["RTS_stage"] = [rts for rts, _ in scans]
+        df["intra_priming_flag"] = [priming for _, priming in scans]
 
+    canonical_ids = _canonical_junction_ids(catalog.junctions)
     df["all_canonical_junctions"] = [
-        _all_canonical(query_idx[tx_id], catalog.junctions)
-        for tx_id in df.index
+        canonical_ids.issuperset(query_idx[t]["junction_ids"]) for t in tx_ids
     ]
     df["coding_potential"] = ""
 
-    columns_order = [
-        "sqanti_category",
-        "sqanti_subcategory",
-        "reference_tx_id",
-        "RTS_stage",
-        "intra_priming_flag",
-        "all_canonical_junctions",
-        "coding_potential",
-    ]
-    for c in columns_order:
-        if c not in df.columns:
-            df[c] = "" if c not in ("intra_priming_flag", "all_canonical_junctions") else False
-    df = df[columns_order]
     df["sqanti_category"] = pd.Categorical(
         df["sqanti_category"], categories=list(SQANTI_CATEGORIES)
     )
+    df = df[list(_RESULT_COLUMNS)]
 
     if write:
         catalog.transcripts = catalog.transcripts.copy()
-        for col in columns_order:
+        for col in _RESULT_COLUMNS:
             catalog.transcripts[col] = df[col].values
     return df
+
+
+# ---------------------------------------------------------------------------
+# Exon grouping
+# ---------------------------------------------------------------------------
+
+
+def _exon_groups(
+    exons_df: pd.DataFrame,
+) -> dict[str, tuple[np.ndarray, np.ndarray, str, str]]:
+    """``tx_id -> (starts, ends, chrom, strand)``, exons sorted by start.
+
+    Transcripts appear in order of first occurrence in *exons_df*
+    (i.e. ``groupby(sort=False)`` order); that ordering is what breaks
+    ties when several reference transcripts match a query equally well.
+    """
+    if exons_df is None or exons_df.empty:
+        return {}
+    codes, tx_ids = pd.factorize(exons_df["tx_id"].astype(str), sort=False)
+    starts = exons_df["start"].to_numpy(dtype=np.int64)
+    ends = exons_df["end"].to_numpy(dtype=np.int64)
+    chroms = exons_df["chrom"].astype(str).to_numpy()
+    strands = exons_df["strand"].astype(str).to_numpy()
+
+    order = np.lexsort((starts, codes))
+    codes, starts, ends = codes[order], starts[order], ends[order]
+    chroms, strands = chroms[order], strands[order]
+    edges = np.concatenate(
+        ([0], np.flatnonzero(codes[:-1] != codes[1:]) + 1, [len(codes)])
+    ).tolist()
+
+    return {
+        str(tx_ids[codes[a]]): (starts[a:b], ends[a:b], chroms[a], strands[a])
+        for a, b in zip(edges, edges[1:])
+    }
+
+
+def _intron_chain(
+    starts: np.ndarray, ends: np.ndarray,
+) -> tuple[tuple[int, int], ...]:
+    """``((donor, acceptor), ...)`` in genomic order; ``()`` if mono-exon.
+
+    Coordinates are 1-based inclusive intronic bounds (GTF-native),
+    the same convention as ``catalog.junctions``.
+    """
+    if len(starts) <= 1:
+        return ()
+    return tuple(zip((ends[:-1] + 1).tolist(), (starts[1:] - 1).tolist()))
 
 
 # ---------------------------------------------------------------------------
@@ -228,164 +283,140 @@ def _build_reference_index(reference) -> dict:
     is at the chromosome level in SQANTI3, NOT restricted to
     overlapping genes), per-gene junction sets (for the NIC
     ``combination_of_known_junctions`` vs ``combination_of_known_splicesites``
-    discrimination), and a sorted intron-interval list per gene
+    discrimination), and sorted intron intervals per (chrom, strand)
     (for ``GenicIntron`` containment + intron-retention detection).
+
+    Adds three pure-lookup accelerators that carry no semantics of
+    their own: a first-junction → candidate-chain index for ISM, a
+    gene → transcript-id index, and per-chromosome sorted gene spans.
     """
-    ref_chains: dict[tuple, list[str]] = defaultdict(list)
-    tx_info: dict[str, dict] = {}
-    exons_by_tx = _exons_by_tx(reference.exons)
-    for tx_id, exons in exons_by_tx.items():
-        chain, _ = _intron_chain_from_exons(exons)
-        strand = str(exons.iloc[0]["strand"])
-        chrom = str(exons.iloc[0]["chrom"])
-        tx_start = int(exons["start"].min())
-        tx_end = int(exons["end"].max())
-        gene_id = (
-            str(reference.transcripts.loc[tx_id, "gene_id"])
-            if tx_id in reference.transcripts.index else ""
+    gene_of_tx = {
+        str(k): str(v)
+        for k, v in reference.transcripts["gene_id"].items()
+    }
+    exon_groups = _exon_groups(reference.exons)
+    orphans = [t for t in exon_groups if t not in gene_of_tx]
+    if orphans:
+        raise ValueError(
+            f"classify_sqanti: {len(orphans)} reference transcript(s) have "
+            f"rows in reference.exons but no row in reference.transcripts "
+            f"(e.g. {orphans[:5]}), so their gene assignment is unknown. "
+            f"Rebuild the reference catalog from a single GTF, or drop the "
+            f"orphan exon rows."
         )
+
+    ref_chains: dict[tuple, list[str]] = defaultdict(list)
+    tx_by_gene: dict[str, list[str]] = defaultdict(list)
+    tx_info: dict[str, dict] = {}
+    for tx_id, (starts, ends, chrom, strand) in exon_groups.items():
+        gene_id = gene_of_tx[tx_id]
+        chain = _intron_chain(starts, ends)
         ref_chains[(chrom, strand, chain)].append(tx_id)
+        tx_by_gene[gene_id].append(tx_id)
         tx_info[tx_id] = {
             "strand": strand,
             "chrom": chrom,
             "gene_id": gene_id,
-            "tx_start": tx_start,
-            "tx_end": tx_end,
+            "tx_start": int(starts[0]),
+            "tx_end": int(ends[-1]),
             "chain": chain,
         }
 
-    # Per-gene junction sets (for NIC ckj vs cks discrimination).
+    # A query chain can only be a sub-chain of a reference chain that
+    # carries the query's first junction, so index chains by junction.
+    # Candidates come out in ``ref_chains`` insertion order, which is
+    # the order the equivalent exhaustive scan would have visited them.
+    subchain_index: dict[tuple, list[tuple]] = defaultdict(list)
+    for key, tx_ids in ref_chains.items():
+        chrom, strand, chain = key
+        for junction in set(chain):
+            subchain_index[(chrom, strand, junction)].append((key, tx_ids))
+
     gene_junctions: dict[str, set[tuple[int, int]]] = defaultdict(set)
-    # Per-chromosome donor/acceptor universes (for "known" splice-site test).
     chr_donors: dict[tuple[str, str], set[int]] = defaultdict(set)
     chr_acceptors: dict[tuple[str, str], set[int]] = defaultdict(set)
-    # Per-(chrom,strand) sorted intron list (donor, acceptor) — for the
-    # intron-retention check in NIC/NNC and the GenicIntron containment.
-    chr_introns_sorted: dict[tuple[str, str], list[tuple[int, int]]] = defaultdict(list)
+    chr_introns: dict[tuple[str, str], set[tuple[int, int]]] = defaultdict(set)
     for info in tx_info.values():
         key_cs = (info["chrom"], info["strand"])
         for d, a in info["chain"]:
             gene_junctions[info["gene_id"]].add((d, a))
             chr_donors[key_cs].add(d)
             chr_acceptors[key_cs].add(a)
-            chr_introns_sorted[key_cs].append((d, a))
-    for k in chr_introns_sorted:
-        chr_introns_sorted[k] = sorted(set(chr_introns_sorted[k]))
+            chr_introns[key_cs].add((d, a))
+    chr_introns_sorted = {k: sorted(v) for k, v in chr_introns.items()}
+    # Running max acceptor over the donor-sorted introns: lets
+    # "is the query inside some intron?" be a single bisect.
+    chr_intron_reach = {
+        k: np.maximum.accumulate([a for _, a in ivs]).tolist()
+        for k, ivs in chr_introns_sorted.items()
+    }
 
-    # Gene span index for overlap detection. If reference.genes is empty
-    # (e.g. catalog built without explicit genes table), derive from tx.
-    if hasattr(reference, "genes") and reference.genes is not None and len(reference.genes) > 0:
-        gene_overlap: list[tuple] = []
-        for gid, row in reference.genes.iterrows():
-            gene_overlap.append(
-                (str(row["chrom"]), str(row["strand"]),
-                 int(row["start"]), int(row["end"]), str(gid))
-            )
-    else:
-        # Fall back: derive gene spans from transcript spans
-        derived: dict[tuple[str, str, str], tuple[int, int]] = {}
-        for tx_id, info in tx_info.items():
-            key = (info["chrom"], info["strand"], info["gene_id"])
-            if key in derived:
-                derived[key] = (
-                    min(derived[key][0], info["tx_start"]),
-                    max(derived[key][1], info["tx_end"]),
-                )
-            else:
-                derived[key] = (info["tx_start"], info["tx_end"])
-        gene_overlap = [
-            (chrom, strand, s, e, gid)
-            for (chrom, strand, gid), (s, e) in derived.items()
-        ]
-    gene_overlap.sort(key=lambda t: (t[0], t[2]))
+    genes = reference.genes
+    gene_spans: dict[str, list[tuple]] = defaultdict(list)
+    for gid, chrom, strand, start, end in zip(
+        genes.index.astype(str),
+        genes["chrom"].astype(str),
+        genes["strand"].astype(str),
+        genes["start"].to_numpy(dtype=np.int64).tolist(),
+        genes["end"].to_numpy(dtype=np.int64).tolist(),
+    ):
+        gene_spans[chrom].append((chrom, strand, start, end, gid))
+    gene_index = {}
+    for chrom, spans in gene_spans.items():
+        spans.sort(key=lambda t: t[2])
+        gene_index[chrom] = (
+            [s[2] for s in spans],
+            np.maximum.accumulate([s[3] for s in spans]).tolist(),
+            spans,
+        )
 
-    # Per-gene exon intervals (for Genic vs GenicIntron discrimination).
     gene_exons: dict[str, list[tuple[int, int]]] = defaultdict(list)
-    for tx_id, info in tx_info.items():
-        gid = info["gene_id"]
-        ex_rows = exons_by_tx[tx_id]
-        for s, e in zip(ex_rows["start"].astype(int), ex_rows["end"].astype(int)):
-            gene_exons[gid].append((int(s), int(e)))
-    for gid in list(gene_exons):
-        gene_exons[gid] = _merge_intervals(gene_exons[gid])
+    for tx_id, (starts, ends, _chrom, _strand) in exon_groups.items():
+        gene_exons[gene_of_tx[tx_id]].extend(
+            zip(starts.tolist(), ends.tolist())
+        )
+    gene_exons = {gid: _merge_intervals(ivs) for gid, ivs in gene_exons.items()}
 
     return {
         "ref_chains": dict(ref_chains),
+        "subchain_index": dict(subchain_index),
+        "tx_by_gene": dict(tx_by_gene),
         "gene_junctions": dict(gene_junctions),
         "chr_donors": dict(chr_donors),
         "chr_acceptors": dict(chr_acceptors),
-        "chr_introns_sorted": dict(chr_introns_sorted),
-        "gene_overlap": gene_overlap,
-        "gene_exons": dict(gene_exons),
+        "chr_introns_sorted": chr_introns_sorted,
+        "chr_intron_reach": chr_intron_reach,
+        "gene_index": gene_index,
+        "gene_exons": gene_exons,
         "tx_info": tx_info,
     }
 
 
 def _build_query_index(catalog) -> dict[str, dict]:
-    """One pass over the query catalog: per-tx exons, intron chain, span."""
-    exons_by_tx = _exons_by_tx(catalog.exons)
+    """One pass over the query catalog: per-tx intron chain and span."""
+    exon_groups = _exon_groups(catalog.exons)
     out: dict[str, dict] = {}
     for tx_id in catalog.transcripts.index.astype(str):
-        if tx_id not in exons_by_tx:
+        group = exon_groups.get(tx_id)
+        if group is None:
             raise ValueError(
                 f"classify_sqanti: tx_id={tx_id!r} has no exons in catalog.exons."
             )
-        exons = exons_by_tx[tx_id]
-        chain, junction_ids = _intron_chain_from_exons(exons)
+        starts, ends, chrom, strand = group
+        chain = _intron_chain(starts, ends)
         out[tx_id] = {
-            "chrom": str(exons.iloc[0]["chrom"]),
-            "strand": str(exons.iloc[0]["strand"]),
-            "tx_start": int(exons["start"].min()),
-            "tx_end": int(exons["end"].max()),
+            "chrom": chrom,
+            "strand": strand,
+            "tx_start": int(starts[0]),
+            "tx_end": int(ends[-1]),
             "chain": chain,
-            "junction_ids": junction_ids,
-            "gene_id": str(catalog.transcripts.loc[tx_id, "gene_id"]),
-            "exons": exons,
-            "exon_intervals": [
-                (int(s), int(e))
-                for s, e in zip(exons["start"].astype(int), exons["end"].astype(int))
-            ],
+            "junction_ids": [f"{chrom}:{d}-{a}:{strand}" for d, a in chain],
+            "exon_intervals": list(zip(starts.tolist(), ends.tolist())),
         }
     return out
 
 
-def _exons_by_tx(exons_df: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    if exons_df is None or exons_df.empty:
-        return {}
-    return {
-        str(k): v.sort_values("start", kind="stable")
-        for k, v in exons_df.groupby("tx_id", sort=False)
-    }
-
-
-def _intron_chain_from_exons(
-    exons: pd.DataFrame,
-) -> tuple[tuple[tuple[int, int], ...], list[str]]:
-    """``((donor, acceptor), ...)`` intron chain in genomic order.
-
-    Single-exon transcript → empty chain. Coordinates are 1-based
-    half-open in the canonical SQANTI3 GFF/GTF convention used
-    throughout scLR.
-    """
-    starts = exons["start"].astype(int).to_numpy()
-    ends = exons["end"].astype(int).to_numpy()
-    chrom = str(exons.iloc[0]["chrom"])
-    strand = str(exons.iloc[0]["strand"])
-    if len(starts) <= 1:
-        return tuple(), []
-    chain: list[tuple[int, int]] = []
-    junction_ids: list[str] = []
-    for i in range(len(starts) - 1):
-        donor = int(ends[i]) + 1
-        acceptor = int(starts[i + 1]) - 1
-        chain.append((donor, acceptor))
-        junction_ids.append(f"{chrom}:{donor}-{acceptor}:{strand}")
-    return tuple(chain), junction_ids
-
-
 def _merge_intervals(ivs: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    if not ivs:
-        return []
     ivs = sorted(ivs)
     out = [ivs[0]]
     for s, e in ivs[1:]:
@@ -403,13 +434,12 @@ def _merge_intervals(ivs: list[tuple[int, int]]) -> list[tuple[int, int]]:
 
 def _classify_one_tx(
     *,
-    tx_id: str,
     tx_info: dict,
     ref_idx: dict,
     tss_tolerance: int,
     polya_tolerance: int,
-) -> dict:
-    """SQANTI3 classifier dispatch.
+) -> tuple[str, str, str]:
+    """``(category, subcategory, reference_tx_id)`` for one query tx.
 
     The control flow mirrors the canonical
     ``transcriptsKnownSpliceSites`` → ``novelIsoformsKnownGenes`` →
@@ -418,93 +448,74 @@ def _classify_one_tx(
     chrom = tx_info["chrom"]
     strand = tx_info["strand"]
     chain = tx_info["chain"]
-    is_mono_exon = len(chain) == 0
 
     overlaps = _overlapping_ref_genes(
         chrom=chrom, start=tx_info["tx_start"], end=tx_info["tx_end"],
-        gene_overlap=ref_idx["gene_overlap"],
+        gene_index=ref_idx["gene_index"],
     )
     same_strand_genes = [g for g in overlaps if g[1] == strand]
     opp_strand_genes = [g for g in overlaps if g[1] != strand]
 
-    # =====================================================================
-    # MULTI-EXON: chain comparison cascade
-    # =====================================================================
-    if not is_mono_exon:
-        # ---- FSM ----
-        key = (chrom, strand, chain)
-        if key in ref_idx["ref_chains"]:
+    if chain:
+        ref_tx_ids = ref_idx["ref_chains"].get((chrom, strand, chain))
+        if ref_tx_ids is not None:
             ref_tx_id, subcat = _fsm_subcategory(
                 query=tx_info,
-                ref_tx_ids=ref_idx["ref_chains"][key],
+                ref_tx_ids=ref_tx_ids,
                 ref_tx_info=ref_idx["tx_info"],
                 tss_tolerance=tss_tolerance,
                 polya_tolerance=polya_tolerance,
             )
-            return _row(tx_id, "FSM", subcat, ref_tx_id)
+            return "FSM", subcat, ref_tx_id
 
-        # ---- ISM (contiguous sub-chain, query contained in ref span) ----
-        ism_match = _find_ism_match(
-            query_chain=chain, chrom=chrom, strand=strand,
-            query_info=tx_info, ref_chains=ref_idx["ref_chains"],
-            ref_tx_info=ref_idx["tx_info"],
-        )
-        if ism_match is not None:
-            ref_tx_id, subcat = ism_match
-            return _row(tx_id, "ISM", subcat, ref_tx_id)
+        candidates = ref_idx["subchain_index"].get((chrom, strand, chain[0]))
+        if candidates:
+            ism_match = _find_ism_match(
+                query_chain=chain, chrom=chrom, strand=strand,
+                query_info=tx_info, ref_chains=dict(candidates),
+                ref_tx_info=ref_idx["tx_info"],
+            )
+            if ism_match is not None:
+                return "ISM", ism_match[1], ism_match[0]
 
-        # ---- NIC / NNC / Fusion (overlapping same-strand gene required) ----
         if same_strand_genes:
             return _categorize_novel_isoform(
-                tx_id=tx_id, tx_info=tx_info,
+                tx_info=tx_info,
                 same_strand_genes=same_strand_genes, ref_idx=ref_idx,
             )
-
-        # Multi-exon but no same-strand overlap → Antisense / Intergenic.
         return _categorize_no_chain_overlap(
-            tx_id=tx_id, tx_info=tx_info,
+            tx_info=tx_info,
             same_strand_genes=same_strand_genes,
             opp_strand_genes=opp_strand_genes, ref_idx=ref_idx,
         )
 
-    # =====================================================================
-    # MONO-EXON: SQANTI3 looks for single-exon refs first, then multi-exon
+    # Mono-exon: SQANTI3 looks for single-exon refs first, then multi-exon
     # refs with exon containment, then NIC-by-intron-retention.
-    # =====================================================================
-    # 1. Single-exon ref same-strand match → FSM mono-exon
+    query_span = (tx_info["tx_start"], tx_info["tx_end"])
     mono_match = _find_monoexonic_fsm(
-        query_span=(tx_info["tx_start"], tx_info["tx_end"]),
-        chrom=chrom, strand=strand,
-        ref_chains=ref_idx["ref_chains"],
+        query_span=query_span,
+        mono_ref_tx_ids=ref_idx["ref_chains"].get((chrom, strand, ())),
         ref_tx_info=ref_idx["tx_info"],
-        tss_tolerance=tss_tolerance,
-        polya_tolerance=polya_tolerance,
     )
     if mono_match is not None:
-        ref_tx_id, _ = mono_match
-        return _row(tx_id, "FSM", "mono-exon", ref_tx_id)
+        return "FSM", "mono-exon", mono_match
 
-    # 2. Multi-exon ref same-strand, query fully inside one ref exon → ISM
     ism_mono = _find_monoexonic_ism(
-        query_span=(tx_info["tx_start"], tx_info["tx_end"]),
-        chrom=chrom, strand=strand,
+        query_span=query_span,
         same_strand_genes=same_strand_genes, ref_idx=ref_idx,
     )
     if ism_mono is not None:
-        return _row(tx_id, "ISM", "mono-exon", ism_mono)
+        return "ISM", "mono-exon", ism_mono
 
-    # 3. Multi-exon ref same-strand, query spans a whole ref intron → NIC
     nic_ir = _find_monoexonic_nic_by_intron_retention(
-        query_span=(tx_info["tx_start"], tx_info["tx_end"]),
-        chrom=chrom, strand=strand,
+        query_span=query_span,
         same_strand_genes=same_strand_genes, ref_idx=ref_idx,
     )
     if nic_ir is not None:
-        return _row(tx_id, "NIC", "mono-exon_by_intron_retention", nic_ir)
+        return "NIC", "mono-exon_by_intron_retention", nic_ir
 
-    # 4. Fall through to gene-level overlap (Genic / GenicIntron / Antisense / Intergenic).
     return _categorize_no_chain_overlap(
-        tx_id=tx_id, tx_info=tx_info,
+        tx_info=tx_info,
         same_strand_genes=same_strand_genes,
         opp_strand_genes=opp_strand_genes, ref_idx=ref_idx,
     )
@@ -531,34 +542,34 @@ def _fsm_subcategory(
       * |Δtss| > tol AND |Δtts| ≤ tol → ``alternative_5end``
       * |Δtss| > tol AND |Δtts| > tol → ``alternative_3end5end``
     """
-    best_tx = None
+    best_tx = ""
     best_subcat = "alternative_3end5end"
     best_distance = None
     strand = query["strand"]
     q_start, q_end = query["tx_start"], query["tx_end"]
     for r_id in ref_tx_ids:
         r = ref_tx_info[r_id]
-        r_start, r_end = r["tx_start"], r["tx_end"]
-        if strand == "+":
-            diff_tss = abs(q_start - r_start)
-            diff_tts = abs(q_end - r_end)
+        diff_start = abs(q_start - r["tx_start"])
+        diff_end = abs(q_end - r["tx_end"])
+        diff_tss, diff_tts = (
+            (diff_start, diff_end) if strand == "+" else (diff_end, diff_start)
+        )
+        if diff_tss <= tss_tolerance:
+            subcat = (
+                "reference_match" if diff_tts <= polya_tolerance
+                else "alternative_3end"
+            )
         else:
-            diff_tss = abs(q_end - r_end)
-            diff_tts = abs(q_start - r_start)
-        if diff_tss <= tss_tolerance and diff_tts <= polya_tolerance:
-            subcat = "reference_match"
-        elif diff_tss <= tss_tolerance and diff_tts > polya_tolerance:
-            subcat = "alternative_3end"
-        elif diff_tss > tss_tolerance and diff_tts <= polya_tolerance:
-            subcat = "alternative_5end"
-        else:
-            subcat = "alternative_3end5end"
+            subcat = (
+                "alternative_5end" if diff_tts <= polya_tolerance
+                else "alternative_3end5end"
+            )
         d = diff_tss + diff_tts
         if best_distance is None or d < best_distance:
             best_distance = d
             best_tx = r_id
             best_subcat = subcat
-    return best_tx or "", best_subcat
+    return best_tx, best_subcat
 
 
 def _find_ism_match(
@@ -570,7 +581,10 @@ def _find_ism_match(
     ref_chains: dict,
     ref_tx_info: dict,
 ) -> tuple[str, str] | None:
-    """Multi-exon ISM detection.
+    """Multi-exon ISM detection over the candidate reference chains.
+
+    *ref_chains* maps ``(chrom, strand, chain) -> [tx_id, ...]``; only
+    chains that could contain *query_chain* need be passed in.
 
     Mirrors SQANTI3 ``categorize_incomplete_matches`` semantics:
 
@@ -583,65 +597,51 @@ def _find_ism_match(
        flipping for negative strand.
     """
     q_start, q_end = query_info["tx_start"], query_info["tx_end"]
-    L = len(query_chain)
+    n = len(query_chain)
     for (rchrom, rstrand, rchain), tx_ids in ref_chains.items():
-        if rchrom != chrom or rstrand != strand:
+        if rchrom != chrom or rstrand != strand or len(rchain) <= n:
             continue
-        if len(rchain) <= L:
-            continue
-        for offset in range(len(rchain) - L + 1):
-            if rchain[offset : offset + L] != query_chain:
+        for offset in range(len(rchain) - n + 1):
+            if rchain[offset : offset + n] != query_chain:
                 continue
             ref_tx_id = tx_ids[0]
             r = ref_tx_info[ref_tx_id]
             if q_start < r["tx_start"] or q_end > r["tx_end"]:
                 continue
-            # Intron retention: query exon covers ≥ 2 ref-exon segments.
-            # Ref exon segments are reconstructible from the ref intron
-            # chain + (ref_tx_start, ref_tx_end).
             if _query_has_intron_retention(
                 query_exons=query_info["exon_intervals"],
-                ref_chain=rchain,
-                ref_span=(r["tx_start"], r["tx_end"]),
+                ref_exons=_ref_exons_from_chain(
+                    rchain, (r["tx_start"], r["tx_end"])
+                ),
             ):
                 return ref_tx_id, "intron_retention"
-
-            agree_front = (offset == 0)
-            agree_end = (offset + L == len(rchain))
-            if strand == "+":
-                if agree_front and not agree_end:
-                    return ref_tx_id, "5prime_fragment"
-                if not agree_front and agree_end:
-                    return ref_tx_id, "3prime_fragment"
-                if agree_front and agree_end:
-                    # All junctions agree; would normally be FSM but the
-                    # caller has already failed the FSM key match — so
-                    # this is a fragment that happens to share both
-                    # ends' junctions exactly. SQANTI3 labels this
-                    # ``complete``; we surface it explicitly.
-                    return ref_tx_id, "internal_fragment"
-                return ref_tx_id, "internal_fragment"
-            else:
-                if agree_front and not agree_end:
-                    return ref_tx_id, "3prime_fragment"
-                if not agree_front and agree_end:
-                    return ref_tx_id, "5prime_fragment"
-                return ref_tx_id, "internal_fragment"
+            # A sub-chain that agreed at both ends would have to be the
+            # full ref chain, which ``len(rchain) <= n`` already excluded.
+            if offset == 0:
+                return ref_tx_id, (
+                    "5prime_fragment" if strand == "+" else "3prime_fragment"
+                )
+            if offset + n == len(rchain):
+                return ref_tx_id, (
+                    "3prime_fragment" if strand == "+" else "5prime_fragment"
+                )
+            return ref_tx_id, "internal_fragment"
     return None
 
 
 def _query_has_intron_retention(
     *,
     query_exons: list[tuple[int, int]],
-    ref_chain: tuple[tuple[int, int], ...],
-    ref_span: tuple[int, int],
+    ref_exons: list[tuple[int, int]],
 ) -> bool:
     """True iff any query exon spans ≥ 2 ref-exon segments."""
-    ref_exons = _ref_exons_from_chain(ref_chain, ref_span)
     for qs, qe in query_exons:
-        covered = sum(1 for rs, re_ in ref_exons if not (qe < rs or qs > re_))
-        if covered > 1:
-            return True
+        covered = 0
+        for rs, re_ in ref_exons:
+            if not (qe < rs or qs > re_):
+                covered += 1
+                if covered > 1:
+                    return True
     return False
 
 
@@ -651,8 +651,6 @@ def _ref_exons_from_chain(
 ) -> list[tuple[int, int]]:
     """Reconstruct ref exon intervals from intron chain + tx span."""
     s, e = span
-    if not chain:
-        return [(s, e)]
     out: list[tuple[int, int]] = []
     prev_end = s
     for donor, acceptor in chain:
@@ -665,43 +663,33 @@ def _ref_exons_from_chain(
 def _find_monoexonic_fsm(
     *,
     query_span: tuple[int, int],
-    chrom: str,
-    strand: str,
-    ref_chains: dict,
+    mono_ref_tx_ids: list[str] | None,
     ref_tx_info: dict,
-    tss_tolerance: int,
-    polya_tolerance: int,
-) -> tuple[str, str] | None:
-    """Mono-exon query vs single-exon ref. SQANTI3 always assigns
-    ``mono-exon`` as the subcategory regardless of end distances."""
+) -> str | None:
+    """Closest overlapping single-exon reference on the same strand.
+
+    SQANTI3 always assigns the ``mono-exon`` subcategory here
+    regardless of end distances, so only the ref id is returned.
+    """
+    if not mono_ref_tx_ids:
+        return None
     q_start, q_end = query_span
     best = None
     best_dist = None
-    for (rchrom, rstrand, rchain), tx_ids in ref_chains.items():
-        if rchrom != chrom or rstrand != strand or rchain:
+    for ref_tx_id in mono_ref_tx_ids:
+        r = ref_tx_info[ref_tx_id]
+        if r["tx_end"] < q_start or r["tx_start"] > q_end:
             continue
-        for ref_tx_id in tx_ids:
-            r = ref_tx_info[ref_tx_id]
-            # Span overlap required.
-            if r["tx_end"] < q_start or r["tx_start"] > q_end:
-                continue
-            if strand == "+":
-                d = abs(q_start - r["tx_start"]) + abs(q_end - r["tx_end"])
-            else:
-                d = abs(q_end - r["tx_end"]) + abs(q_start - r["tx_start"])
-            if best_dist is None or d < best_dist:
-                best_dist = d
-                best = ref_tx_id
-    if best is None:
-        return None
-    return best, "mono-exon"
+        d = abs(q_start - r["tx_start"]) + abs(q_end - r["tx_end"])
+        if best_dist is None or d < best_dist:
+            best_dist = d
+            best = ref_tx_id
+    return best
 
 
 def _find_monoexonic_ism(
     *,
     query_span: tuple[int, int],
-    chrom: str,
-    strand: str,
     same_strand_genes: list[tuple],
     ref_idx: dict,
 ) -> str | None:
@@ -710,12 +698,13 @@ def _find_monoexonic_ism(
     q_start, q_end = query_span
     tx_info = ref_idx["tx_info"]
     for g in same_strand_genes:
-        gid = g[4]
-        for r_id, r in tx_info.items():
-            if r["gene_id"] != gid or not r["chain"]:
+        for r_id in ref_idx["tx_by_gene"].get(g[4], ()):
+            r = tx_info[r_id]
+            if not r["chain"]:
                 continue
-            ref_exons = _ref_exons_from_chain(r["chain"], (r["tx_start"], r["tx_end"]))
-            for rs, re_ in ref_exons:
+            for rs, re_ in _ref_exons_from_chain(
+                r["chain"], (r["tx_start"], r["tx_end"])
+            ):
                 if rs <= q_start and q_end <= re_:
                     return r_id
     return None
@@ -724,8 +713,6 @@ def _find_monoexonic_ism(
 def _find_monoexonic_nic_by_intron_retention(
     *,
     query_span: tuple[int, int],
-    chrom: str,
-    strand: str,
     same_strand_genes: list[tuple],
     ref_idx: dict,
 ) -> str | None:
@@ -734,11 +721,8 @@ def _find_monoexonic_nic_by_intron_retention(
     q_start, q_end = query_span
     tx_info = ref_idx["tx_info"]
     for g in same_strand_genes:
-        gid = g[4]
-        for r_id, r in tx_info.items():
-            if r["gene_id"] != gid or not r["chain"]:
-                continue
-            for d, a in r["chain"]:
+        for r_id in ref_idx["tx_by_gene"].get(g[4], ()):
+            for d, a in tx_info[r_id]["chain"]:
                 if q_start < d and a < q_end:
                     return r_id
     return None
@@ -751,58 +735,46 @@ def _find_monoexonic_nic_by_intron_retention(
 
 def _categorize_novel_isoform(
     *,
-    tx_id: str,
     tx_info: dict,
     same_strand_genes: list[tuple],
     ref_idx: dict,
-) -> dict:
+) -> tuple[str, str, str]:
     """Multi-exon query with no FSM/ISM hit but overlapping same-strand gene(s).
 
     Decides NIC / NNC / Fusion per SQANTI3 ``novelIsoformsKnownGenes``.
     Then overlays ``intron_retention`` subcategory if applicable.
     """
-    chrom = tx_info["chrom"]
-    strand = tx_info["strand"]
     chain = tx_info["chain"]
-    cs = (chrom, strand)
+    cs = (tx_info["chrom"], tx_info["strand"])
+    gene_junctions = ref_idx["gene_junctions"]
 
-    chr_donors = ref_idx["chr_donors"].get(cs, set())
-    chr_acceptors = ref_idx["chr_acceptors"].get(cs, set())
+    chr_donors = ref_idx["chr_donors"].get(cs, frozenset())
+    chr_acceptors = ref_idx["chr_acceptors"].get(cs, frozenset())
     all_known = all(d in chr_donors and a in chr_acceptors for d, a in chain)
 
-    # Junction-to-gene-hit map (over the overlapping same-strand genes).
-    hit_gene_for_junction: list[list[str]] = []
-    for d, a in chain:
-        hits = []
-        for g in same_strand_genes:
-            gid = g[4]
-            if (d, a) in ref_idx["gene_junctions"].get(gid, set()):
-                hits.append(gid)
-        hit_gene_for_junction.append(hits)
-
-    distinct_gene_hits = {
-        gid for genes in hit_gene_for_junction for gid in genes
-    }
+    hit_gene_sets = [
+        [
+            g[4] for g in same_strand_genes
+            if junction in gene_junctions.get(g[4], frozenset())
+        ]
+        for junction in chain
+    ]
+    distinct_gene_hits = {gid for hits in hit_gene_sets for gid in hits}
     if (
         len(distinct_gene_hits) >= 2
-        and all(len(hits) == 1 for hits in hit_gene_for_junction)
+        and all(len(hits) == 1 for hits in hit_gene_sets)
     ):
-        ref_genes_str = ",".join(sorted(distinct_gene_hits))
-        subcat = "mono-exon" if len(chain) == 0 else "multi-exon"
-        return _row(tx_id, "Fusion", subcat, ref_genes_str)
+        return "Fusion", "multi-exon", ",".join(sorted(distinct_gene_hits))
 
-    # NIC vs NNC.
     if all_known:
         category = "NIC"
-        # combination_of_known_junctions vs combination_of_known_splicesites:
-        # ckj = every (d,a) pair exists in some single same-strand hit gene.
-        ckj = False
-        for g in same_strand_genes:
-            gid = g[4]
-            jset = ref_idx["gene_junctions"].get(gid, set())
-            if all((d, a) in jset for d, a in chain):
-                ckj = True
-                break
+        # combination_of_known_junctions = every (d,a) pair of the query
+        # exists in a single same-strand hit gene; otherwise only the
+        # splice sites themselves are known.
+        ckj = any(
+            gene_junctions.get(g[4], frozenset()).issuperset(chain)
+            for g in same_strand_genes
+        )
         subcat = (
             "combination_of_known_junctions"
             if ckj else "combination_of_known_splicesites"
@@ -811,14 +783,14 @@ def _categorize_novel_isoform(
         category = "NNC"
         subcat = "at_least_one_novel_splicesite"
 
-    # Intron-retention overlay (SQANTI3: applied AFTER NIC/NNC decision).
+    # SQANTI3 applies the intron-retention overlay AFTER the NIC/NNC call.
     if _has_intron_retention(
         query_exons=tx_info["exon_intervals"],
         chr_introns=ref_idx["chr_introns_sorted"].get(cs, []),
     ):
         subcat = "intron_retention"
 
-    return _row(tx_id, category, subcat, "")
+    return category, subcat, ""
 
 
 def _has_intron_retention(
@@ -829,18 +801,18 @@ def _has_intron_retention(
     """True iff any query exon strictly contains a known intron.
 
     Matches SQANTI3's ``has_intron_retention`` in ``novelIsoformsKnownGenes``:
-    ``e.start <= d < a < e.end``.
+    ``e.start <= d < a < e.end``. *chr_introns* must be sorted.
     """
-    if not chr_introns:
-        return False
-    donors = [d for d, _ in chr_introns]
+    n = len(chr_introns)
     for qs, qe in query_exons:
-        i = bisect.bisect_left(donors, qs)
-        while i < len(chr_introns):
+        # (qs,) sorts before every (qs, acceptor), so this is the first
+        # intron whose donor is ≥ qs — no separate donor list needed.
+        i = bisect.bisect_left(chr_introns, (qs,))
+        while i < n:
             d, a = chr_introns[i]
             if d >= qe:
                 break
-            if qs <= d and a < qe:
+            if a < qe:
                 return True
             i += 1
     return False
@@ -853,58 +825,65 @@ def _has_intron_retention(
 
 def _categorize_no_chain_overlap(
     *,
-    tx_id: str,
     tx_info: dict,
     same_strand_genes: list[tuple],
     opp_strand_genes: list[tuple],
     ref_idx: dict,
-) -> dict:
+) -> tuple[str, str, str]:
     """The ``associationOverlapping`` dispatch in SQANTI3.
 
     Priority (preserving SQANTI3 semantics):
       1. same-strand exon overlap → Genic
       2. same-strand intron containment → GenicIntron
-      3. opp-strand overlap → Antisense
-      4. else → Intergenic
+      3. any same-strand gene overlap → Genic
+      4. opp-strand overlap → Antisense
+      5. else → Intergenic
     """
-    chain = tx_info["chain"]
-    subcat = "mono-exon" if not chain else "multi-exon"
+    chrom = tx_info["chrom"]
+    span = (tx_info["tx_start"], tx_info["tx_end"])
+    subcat = "mono-exon" if not tx_info["chain"] else "multi-exon"
 
     if same_strand_genes:
-        # Genic = exon overlap with ANY same-strand gene.
+        gene_exons = ref_idx["gene_exons"]
         for g in same_strand_genes:
-            gid = g[4]
             if _overlaps_any_exon(
-                tx_info["exon_intervals"], ref_idx["gene_exons"].get(gid, [])
+                tx_info["exon_intervals"], gene_exons.get(g[4], ())
             ):
-                return _row(tx_id, "Genic", subcat, "")
-        # GenicIntron = query contained inside a single ref intron of some gene.
-        cs = (tx_info["chrom"], tx_info["strand"])
-        chr_introns = ref_idx["chr_introns_sorted"].get(cs, [])
-        for d, a in chr_introns:
-            if d <= tx_info["tx_start"] and tx_info["tx_end"] <= a:
-                return _row(tx_id, "GenicIntron", subcat, "")
-        # Same-strand gene overlap but neither exon nor full-intron containment
-        # → still Genic (overlap of some kind exists).
-        return _row(tx_id, "Genic", subcat, "")
+                return "Genic", subcat, ""
+        if _inside_some_intron(ref_idx, (chrom, tx_info["strand"]), span):
+            return "GenicIntron", subcat, ""
+        return "Genic", subcat, ""
 
     if opp_strand_genes:
-        return _row(tx_id, "Antisense", subcat, "")
+        return "Antisense", subcat, ""
 
-    # No same-strand gene overlap — check intron containment on either strand
-    # for GenicIntron (SQANTI3 ignores strand for GenicIntron).
+    # No gene overlap at all. A reference intron can still cover the query
+    # when the reference's gene spans do not cover their own transcripts.
     for s in ("+", "-"):
-        chr_introns = ref_idx["chr_introns_sorted"].get((tx_info["chrom"], s), [])
-        for d, a in chr_introns:
-            if d <= tx_info["tx_start"] and tx_info["tx_end"] <= a:
-                return _row(tx_id, "GenicIntron", subcat, "")
+        if _inside_some_intron(ref_idx, (chrom, s), span):
+            return "GenicIntron", subcat, ""
 
-    return _row(tx_id, "Intergenic", subcat, "")
+    return "Intergenic", subcat, ""
+
+
+def _inside_some_intron(
+    ref_idx: dict, cs: tuple[str, str], span: tuple[int, int],
+) -> bool:
+    """True iff ``span`` lies inside a reference intron of ``cs``."""
+    introns = ref_idx["chr_introns_sorted"].get(cs)
+    if not introns:
+        return False
+    start, end = span
+    # Introns are donor-sorted and ``chr_intron_reach`` is the running max
+    # acceptor, so the widest reach among introns starting at or before
+    # ``start`` decides containment in one lookup.
+    i = bisect.bisect_left(introns, (start + 1,))
+    return i > 0 and ref_idx["chr_intron_reach"][cs][i - 1] >= end
 
 
 def _overlaps_any_exon(
     query_exons: list[tuple[int, int]],
-    ref_exons: list[tuple[int, int]],
+    ref_exons,
 ) -> bool:
     for qs, qe in query_exons:
         for rs, re_ in ref_exons:
@@ -919,52 +898,39 @@ def _overlaps_any_exon(
 
 
 def _overlapping_ref_genes(
-    *, chrom: str, start: int, end: int,
-    gene_overlap: list[tuple],
+    *, chrom: str, start: int, end: int, gene_index: dict,
 ) -> list[tuple]:
-    """Linear scan filtered by chrom — O(n_genes_on_chrom)."""
+    """Reference gene spans on *chrom* overlapping ``[start, end]``.
+
+    Returned in ascending gene-start order; that order decides which
+    reference transcript a mono-exon ISM / NIC call reports.
+    """
+    entry = gene_index.get(chrom)
+    if entry is None:
+        return []
+    starts, reach, spans = entry
     out = []
-    for ch, strand, gs, ge, gid in gene_overlap:
-        if ch != chrom:
-            continue
-        if ge < start or gs > end:
-            continue
-        out.append((ch, strand, gs, ge, gid))
+    # ``reach`` is the running max gene end, so once it drops below
+    # ``start`` no earlier gene can reach the query either.
+    i = bisect.bisect_right(starts, end) - 1
+    while i >= 0 and reach[i] >= start:
+        if spans[i][3] >= start:
+            out.append(spans[i])
+        i -= 1
+    out.reverse()
     return out
 
 
-def _row(
-    tx_id: str, category: str, subcategory: str, reference_tx_id: str,
-) -> dict:
-    return {
-        "tx_id": tx_id,
-        "sqanti_category": category,
-        "sqanti_subcategory": subcategory,
-        "reference_tx_id": reference_tx_id,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Canonical-junction flag
-# ---------------------------------------------------------------------------
-
-
-def _all_canonical(info: dict, junctions_df: pd.DataFrame) -> bool:
-    """True iff every junction has ``canonical=True``. Single-exon
-    → vacuously True."""
-    junc_ids = info.get("junction_ids") or []
-    if not junc_ids:
-        return True
+def _canonical_junction_ids(junctions_df: pd.DataFrame) -> set[str]:
+    """Ids of junctions flagged ``canonical`` in the query catalog."""
     if "canonical" not in junctions_df.columns:
-        return False
-    canonical_map = junctions_df["canonical"].astype(bool)
-    for jid in junc_ids:
-        if jid in canonical_map.index:
-            if not bool(canonical_map.loc[jid]):
-                return False
-        else:
-            return False
-    return True
+        raise ValueError(
+            "classify_sqanti: catalog.junctions has no 'canonical' column, so "
+            "'all_canonical_junctions' cannot be computed. Rebuild the catalog "
+            "with TranscriptCatalog.from_gtf, or add the column."
+        )
+    mask = junctions_df["canonical"].to_numpy(dtype=bool)
+    return set(junctions_df.index[mask].astype(str))
 
 
 # ---------------------------------------------------------------------------
@@ -1017,7 +983,6 @@ def _check_repeat_pat(
                 break
             offset = j + 1
 
-            # extend forward from the seed
             k = seedsize
             while (
                 i + k < n
@@ -1030,7 +995,6 @@ def _check_repeat_pat(
             if m == 0:
                 return True
 
-            # try extending forward (remaining bases after the seed)
             if (i + k + m <= n) and (j + k + m <= len(seq_intron)):
                 if _seq_match(
                     seq_exon[i + k:i + k + m],
@@ -1039,7 +1003,6 @@ def _check_repeat_pat(
                 ):
                     return True
 
-            # try extending backward (bases before the seed)
             if (i - m >= 0) and (j - m >= 0):
                 if _seq_match(
                     seq_exon[i - m:i],
@@ -1110,53 +1073,47 @@ def _detect_rts(
     str
         ``"TRUE"`` / ``"FALSE"`` / ``""`` (no junctions).
     """
-    chain = info.get("chain") or ()
+    chain = info["chain"]
     if not chain:
         return ""
     chrom = info["chrom"]
     strand = info["strand"]
     cnt = 2 * wiggle + _PATSEQLEN
 
+    # donor    = first intron base, 1-based (SQANTI3: sj.strpos)
+    # acceptor = last  intron base, 1-based (SQANTI3: sj.endpos)
+    # The caller validated chromosome presence and starts are clamped to
+    # 0, so a fetch error here is a genuine fault and is left to
+    # propagate rather than silently blanking the RTS column.
     for donor, acceptor in chain:
-        # donor   = first intron base, 1-based (SQANTI3: sj.strpos)
-        # acceptor = last  intron base, 1-based (SQANTI3: sj.endpos)
-        # Chromosome presence is validated up front by the caller, and
-        # start coordinates are clamped to 0, so fa.fetch does not raise
-        # here — a genuine fetch failure is left to propagate (fail loud)
-        # rather than silently blanking the RTS column.
         if strand == "+":
             # 3' end of 5' exon: cnt bp ending at donor - 1
             exon_start_0b = donor - cnt + wiggle - 1
-            exon_end_0b = exon_start_0b + cnt
-            seq_exon = fa.fetch(chrom, max(0, exon_start_0b), exon_end_0b)
+            seq_exon = fa.fetch(chrom, max(0, exon_start_0b), exon_start_0b + cnt)
             # 3' end of intron: cnt bp ending at acceptor
             intron_start_0b = acceptor - cnt + wiggle
-            intron_end_0b = intron_start_0b + cnt
-            seq_intron = fa.fetch(chrom, max(0, intron_start_0b), intron_end_0b)
-        else:
-            # - strand: 5' end of the transcript is at higher genomic
-            # coords. SQANTI3 fetches the raw genomic sequence and
-            # reverse-complements each window so both sequences are in
-            # 5'→3' orientation.
-            # Intron side (acceptor in transcription → near genomic start):
-            intron_start_0b = donor - wiggle - 1
-            seq_intron_raw = fa.fetch(
+            seq_intron = fa.fetch(
                 chrom, max(0, intron_start_0b), intron_start_0b + cnt,
             )
-            seq_intron = _reverse_complement(seq_intron_raw)
-            # Exon side (donor in transcription → near genomic end):
+        else:
+            # On - strand the transcript's 5' end is at higher genomic
+            # coords; SQANTI3 fetches raw genomic sequence and reverse-
+            # complements each window back into 5'→3' orientation.
+            intron_start_0b = donor - wiggle - 1
+            seq_intron = _reverse_complement(fa.fetch(
+                chrom, max(0, intron_start_0b), intron_start_0b + cnt,
+            ))
             exon_start_0b = acceptor - wiggle
-            seq_exon_raw = fa.fetch(
+            seq_exon = _reverse_complement(fa.fetch(
                 chrom, max(0, exon_start_0b), exon_start_0b + cnt,
-            )
-            seq_exon = _reverse_complement(seq_exon_raw)
+            ))
 
         seq_exon = seq_exon.upper()
         seq_intron = seq_intron.upper()
-
-        if len(seq_exon) > 0 and len(seq_intron) > 0:
-            if _check_repeat_pat(seq_exon, seq_intron, min_match, allow_mismatch):
-                return "TRUE"
+        if seq_exon and seq_intron and _check_repeat_pat(
+            seq_exon, seq_intron, min_match, allow_mismatch,
+        ):
+            return "TRUE"
 
     return "FALSE"
 
@@ -1169,16 +1126,13 @@ def _detect_intra_priming(
     threshold (~60% ≈ 12/20). ``a_run == 12`` over ``window == 20`` flags
     at exactly 60% A, matching SQANTI3's rules-filter default
     (``perc_A_downstream_TTS`` in [0, 59] → flag when ≥ 60%)."""
-    strand = info["strand"]
     chrom = info["chrom"]
-    # Chromosome presence is validated up front by the caller; a genuine
-    # fetch failure propagates rather than being silently read as "no A".
-    if strand == "+":
+    # The caller validated chromosome presence; a genuine fetch failure
+    # propagates rather than being silently read as "no A".
+    if info["strand"] == "+":
         seq = fa.fetch(chrom, info["tx_end"], info["tx_end"] + window)
     else:
-        seq = fa.fetch(
+        seq = _reverse_complement(fa.fetch(
             chrom, max(0, info["tx_start"] - window - 1), info["tx_start"] - 1,
-        )
-        seq = seq.translate(_RC)[::-1]
-    seq = seq.upper()
-    return seq.count("A") >= a_run
+        ))
+    return seq.upper().count("A") >= a_run

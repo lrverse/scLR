@@ -9,15 +9,17 @@ one read::
 The base defaults to 2 (entropy in bits). A maximally-polyfunctional
 cell (uniform over ``K`` transcripts) has ``H = log_base(K)``; a cell
 that uses exactly one transcript has ``H = 0``. ``NaN`` when the
-per-cell per-gene total is zero (= gene not detected in that cell).
+per-cell per-gene total is below ``min_total_per_cell_gene``
+(= gene not detected in that cell).
 
 The result lands on the **gene** modality (one column per gene, one
 row per cell):
 
   - ``ldata.mod['gene'].layers["isoform_entropy"]``  — cells × genes dense
-    ``float32`` matrix (NaN for un-expressed (cell, gene) pairs).
+    ``float32`` matrix (NaN for un-expressed (cell, gene) pairs and for
+    genes with fewer than ``min_tx_per_gene`` transcripts).
   - ``ldata.mod['gene'].obs["isoform_entropy_mean"]`` — per-cell mean
-    entropy across genes with ≥ 2 detected isoforms in that cell.
+    over that cell's finite entries (NaN if it has none).
 
 When ``groupby`` is set, a per-cluster comparison + Mann-Whitney U
 test is run on the per-(cell, gene) entropies and the result lands at
@@ -36,6 +38,7 @@ quantified.
 
 from __future__ import annotations
 
+import math
 from typing import Literal, Optional, Sequence, Union
 
 import numpy as np
@@ -43,8 +46,13 @@ import pandas as pd
 import scipy.sparse as sp
 from scipy.stats import mannwhitneyu
 
-from sclr._resolvers import resolve_group_pairs, write_uns_payload
-from sclr._stats._fdr import bh_fdr
+from sclr._resolvers import (
+    resolve_gene_groups,
+    resolve_group_pairs,
+    resolve_modality,
+    write_uns_payload,
+)
+from sclr._stats._testing import bh_fdr
 from lrdata import LongData
 
 
@@ -100,9 +108,9 @@ def isoform_diversity(
     layer_added
         Output layer name on the gene modality.
     obs_col_added
-        Per-cell summary column on ``ldata.mod['gene'].obs`` — the cell's
-        mean entropy across genes with ≥ ``min_tx_per_gene``
-        detected isoforms.
+        Per-cell summary column on ``ldata.mod['gene'].obs`` — the
+        cell's mean entropy over the genes that have a finite entropy
+        in that cell (``NaN`` for a cell with none).
     key_added
         ``ldata.mod['gene'].uns`` key when ``groupby`` is set.
     write_results_uns
@@ -118,12 +126,23 @@ def isoform_diversity(
         When ``copy=False`` (default), mutates ``ldata`` in place;
         otherwise returns the copy.
 
+    Notes
+    -----
+    Counts come from the ``transcript`` modality and the result is
+    written onto the ``gene`` modality; the two are paired
+    **positionally**, which LongData's shared-``obs_names`` invariant
+    guarantees. Genes present in ``transcript.var['gene_id']`` but
+    absent from ``gene.var_names`` have nowhere to land and are
+    skipped.
+
     Raises
     ------
     ValueError
         ``base`` ≤ 0 / equal to 1; thresholds non-positive;
-        ``min_tx_per_gene`` < 2; missing ``var['gene_id']``;
-        ``groupby`` not in ``ldata.mod['gene'].obs``.
+        ``min_tx_per_gene`` < 2; ``transcript`` modality absent;
+        missing ``var['gene_id']``; ``layer`` not on the transcript
+        modality; ``groupby`` not in ``ldata.mod['gene'].obs``;
+        fewer than 2 groups in ``groupby``.
     """
     if copy:
         ldata = ldata.copy()
@@ -142,12 +161,8 @@ def isoform_diversity(
             f"{min_total_per_cell_gene}; must be ≥ 1."
         )
 
-    if "transcript" not in ldata.mod:
-
-
-        raise ValueError("tl.isoform_diversity" + f" requires modality {'transcript'!r}.")
-    tx = ldata.mod['transcript']
-    gene = ldata.mod['gene']
+    tx = resolve_modality(ldata, "transcript")
+    gene = resolve_modality(ldata, "gene")
     if "gene_id" not in tx.var.columns:
         raise ValueError(
             "isoform_diversity: mod['transcript'].var has no 'gene_id' "
@@ -175,64 +190,54 @@ def isoform_diversity(
     X_dense = X_dense.astype(np.float64, copy=False)
 
     # -----------------------------------------------------------------
-    # Per-gene index → list of transcript column indices in mod['transcript'].
+    # Per-gene index → transcript column indices in mod['transcript'],
+    # restricted to genes that have both enough isoforms and a home
+    # column on the gene modality.
     # -----------------------------------------------------------------
-    gene_ids = tx.var["gene_id"].astype(str).to_numpy()
-    gene_to_cols: dict[str, np.ndarray] = {}
-    for i, g in enumerate(gene_ids):
-        if not g:
-            continue
-        gene_to_cols.setdefault(g, []).append(i)
+    gene_var_idx = {str(g): i for i, g in enumerate(gene.var_names)}
     gene_to_cols = {
-        g: np.asarray(v, dtype=np.int64)
-        for g, v in gene_to_cols.items()
-        if len(v) >= min_tx_per_gene
+        g: cols
+        for g, cols in resolve_gene_groups(tx).items()
+        if cols.size >= min_tx_per_gene and g in gene_var_idx
     }
 
-    # Output entropy matrix on the "gene" modality: rows = cells (matches
-    # gene.obs), cols = genes in gene.var (NaN for genes without an
-    # entropy estimate — including single-iso genes).
-    n_cells, _ = gene.shape
-    n_genes_total = gene.n_vars
-    gene_var_idx = {str(g): i for i, g in enumerate(gene.var_names)}
+    # Rows = cells (shared with gene.obs by the LongData invariant),
+    # cols = genes in gene.var; NaN wherever no entropy estimate exists.
     entropy_layer = np.full(
-        (n_cells, n_genes_total), np.nan, dtype=np.float32,
+        (gene.n_obs, gene.n_vars), np.nan, dtype=np.float32,
     )
-
-    log_b = math_log_base(base)
+    log_b = math.log(base)
 
     # -----------------------------------------------------------------
     # Per-gene entropy computation.
     # -----------------------------------------------------------------
     for gene_id, cols in gene_to_cols.items():
-        g_idx = gene_var_idx.get(gene_id)
-        if g_idx is None:
-            # Gene present in transcript modality but absent from gene
-            # modality — drop honestly; the user can join later.
-            continue
         sub = X_dense[:, cols]
         totals = sub.sum(axis=1)
-        # Cells with total ≥ threshold are testable.
         valid = totals >= min_total_per_cell_gene
         if not valid.any():
             continue
         sub_v = sub[valid]
-        totals_v = totals[valid]
-        # Avoid divide-by-zero (impossible after valid mask, but guard).
         with np.errstate(invalid="ignore", divide="ignore"):
-            p = sub_v / totals_v[:, None]
-            # 0 * log(0) := 0 limit. Substitute 0 explicitly.
+            p = sub_v / totals[valid][:, None]
+            # 0 · log 0 := 0 (the limit), substituted explicitly
             p_log_p = np.where(p > 0, p * np.log(p), 0.0)
             entropy_v = -p_log_p.sum(axis=1) / log_b
-        entropy_layer[valid, g_idx] = entropy_v.astype(np.float32)
+        entropy_layer[valid, gene_var_idx[gene_id]] = entropy_v.astype(np.float32)
 
     # -----------------------------------------------------------------
     # Write outputs.
     # -----------------------------------------------------------------
     gene.layers[layer_added] = entropy_layer
-    # Per-cell mean across genes with a finite entropy.
-    with np.errstate(invalid="ignore"):
-        per_cell_mean = np.nanmean(entropy_layer, axis=1)
+    # Per-cell mean over the genes with a finite entropy. np.nanmean
+    # would warn ("Mean of empty slice") on cells that have none.
+    finite = np.isfinite(entropy_layer)
+    n_finite = finite.sum(axis=1)
+    per_cell_mean = np.where(
+        n_finite > 0,
+        np.where(finite, entropy_layer, 0.0).sum(axis=1) / np.maximum(n_finite, 1),
+        np.nan,
+    )
     gene.obs[obs_col_added] = per_cell_mean.astype(np.float32)
 
     # -----------------------------------------------------------------
@@ -258,22 +263,15 @@ def isoform_diversity(
         mask_b = (groups == g_b)
         if not mask_a.any() or not mask_b.any():
             continue
-        for gene_id, cols in gene_to_cols.items():
-            g_idx = gene_var_idx.get(gene_id)
-            if g_idx is None:
-                continue
-            ent = entropy_layer[:, g_idx]
+        for gene_id in gene_to_cols:
+            ent = entropy_layer[:, gene_var_idx[gene_id]]
             a = ent[mask_a]
             b = ent[mask_b]
             a = a[np.isfinite(a)]
             b = b[np.isfinite(b)]
             if a.size < 2 or b.size < 2:
                 continue
-            try:
-                res = mannwhitneyu(a, b, alternative="two-sided")
-            except ValueError:
-                # All identical values within group; test is undefined.
-                continue
+            res = mannwhitneyu(a, b, alternative="two-sided")
             rows.append({
                 "gene_id": gene_id,
                 "group_a": g_a, "group_b": g_b,
@@ -321,19 +319,10 @@ def isoform_diversity(
         feature_axis="gene",
         summary={
             "n_genes_tested": int(
-                df.reset_index()["gene_id"].nunique()
-            ) if len(df) else 0,
+                df.index.get_level_values("gene_id").nunique()
+            ),
             "n_pairs_tested": int(len(df)),
-            "n_sig_at_fdr_0_05": int(
-                (df["p_adj"] < 0.05).sum()
-            ) if len(df) else 0,
+            "n_sig_at_fdr_0_05": int((df["p_adj"] < 0.05).sum()),
         },
     )
     return ldata if copy else None
-
-
-def math_log_base(base: float) -> float:
-    """The natural-log divisor that converts ln to log_base. Pulled
-    out as a stub so callers can swap a logarithm helper later."""
-    import math
-    return math.log(base)

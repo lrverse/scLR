@@ -14,10 +14,10 @@ Class                       Meaning
                             mean ρ across converged groups > 0.1.
 ``overdispersed_contextual``Significant in some groups (0 < % < 50).
 ``sampling_like``           Not significant in any group.
-``untestable``              Every per-group DM fit failed to converge —
-                            the test result is unreliable, so the
-                            feature is excluded from BH-FDR and gets a
-                            NaN p_adj.
+``untestable``              No converged per-group fit: either every DM
+                            fit failed to converge, or no group cleared
+                            the coverage floor at all. Such rows are
+                            excluded from BH-FDR and get a NaN p_adj.
 ==========================  ==========================================
 
 Storage: the feature axis is gene (the LRT pools transcripts per
@@ -28,7 +28,7 @@ from transcript. Per-feature summary columns are mirrored onto
 
 from __future__ import annotations
 
-from typing import Literal, Optional, Union
+from typing import Literal, Optional
 
 import numpy as np
 import pandas as pd
@@ -41,9 +41,9 @@ from sclr._resolvers import (
     resolve_obs_groups,
     write_uns_payload,
 )
-from sclr._stats._coverage import gene_passes_coordination_filter
-from sclr._stats._dm import dm_lrt_overdispersion
-from sclr._stats._fdr import bh_fdr
+from sclr._stats._usage import gene_passes_coordination_filter
+from sclr._stats._models import dm_lrt_overdispersion
+from sclr._stats._testing import bh_fdr
 from lrdata import LongData
 
 
@@ -57,57 +57,79 @@ _ACCEPTED_CLASSES = (
     "untestable",
 )
 
+# Column order *and* dtype of the per_feature_group table, so the
+# no-result case is schema-identical to a populated one.
+_PER_FEATURE_GROUP_DTYPES = {
+    "feature_id": object,
+    "group": object,
+    "rho": np.float64,
+    "statistic": np.float64,
+    "p_value": np.float64,
+    "p_adj": np.float64,
+    "n_cells": np.int64,
+    "n_active_transcripts": np.int64,
+    "converged": bool,
+    "significant": bool,
+}
 
-def _classify_one_feature(
-    sub: pd.DataFrame,
-    *,
-    sig_majority_thresh: float = 0.5,
-    rho_mean_thresh: float = 0.1,
-) -> dict:
-    """Aggregate per-(group) rows for one feature into a 4-class label.
+# ``overdispersed_global`` thresholds, per the module docstring.
+_SIG_MAJORITY_THRESH = 0.5
+_RHO_MEAN_THRESH = 0.1
 
-    Parameters
-    ----------
-    sub
-        Rows belonging to one feature; columns include
-        ``converged`` (bool), ``significant`` (bool), ``rho`` (float).
-    sig_majority_thresh
-        Fraction of converged groups that must be significant for the
-        ``overdispersed_global`` label (default 0.5).
-    rho_mean_thresh
-        Mean-ρ-across-converged-groups floor for ``overdispersed_global``.
+
+def _classify_features(
+    per_df: pd.DataFrame, tested_features: list[str]
+) -> pd.DataFrame:
+    """Aggregate the per-(feature, group) rows into one 4-class label each.
+
+    Every id in ``tested_features`` gets a row, in that order — features
+    whose every group failed to converge (or produced no test at all)
+    land in ``untestable`` rather than vanishing. ``rho_mean`` /
+    ``rho_max`` / ``score`` are computed over the **converged** groups
+    only.
     """
-    n_total = int(len(sub))
-    conv = sub[sub["converged"]]
-    n_conv = int(len(conv))
-    if n_conv == 0:
-        return {
-            "classification": "untestable",
-            "rho_mean": float("nan"),
-            "rho_max": float("nan"),
-            "n_sig_groups": 0,
-            "n_tested_groups": n_total,
-            "n_converged_groups": 0,
-            "score": 0.0,
-        }
-    n_sig = int(conv["significant"].sum())
-    rho_mean = float(conv["rho"].mean())
-    rho_max = float(conv["rho"].max())
-    if n_sig >= n_conv * sig_majority_thresh and rho_mean > rho_mean_thresh:
-        cls = "overdispersed_global"
-    elif n_sig > 0:
-        cls = "overdispersed_contextual"
-    else:
-        cls = "sampling_like"
-    return {
-        "classification": cls,
-        "rho_mean": rho_mean,
-        "rho_max": rho_max,
-        "n_sig_groups": n_sig,
-        "n_tested_groups": n_total,
-        "n_converged_groups": n_conv,
-        "score": rho_mean * (n_sig / n_conv),
-    }
+    idx = pd.Index(tested_features, name="feature_id")
+    n_tested = (
+        per_df.groupby("feature_id", sort=False).size()
+        .reindex(idx, fill_value=0).to_numpy()
+    )
+    conv = per_df[per_df["converged"].to_numpy(dtype=bool)]
+    grouped = conv.groupby("feature_id", sort=False)
+    n_conv = grouped.size().reindex(idx, fill_value=0).to_numpy()
+    n_sig = (
+        grouped["significant"].sum().reindex(idx, fill_value=0)
+        .to_numpy(dtype=np.int64)
+    )
+    rho_mean = grouped["rho"].mean().reindex(idx).to_numpy(dtype=np.float64)
+    rho_max = grouped["rho"].max().reindex(idx).to_numpy(dtype=np.float64)
+
+    testable = n_conv > 0
+    sig_frac = np.divide(
+        n_sig, n_conv, out=np.zeros(len(idx), dtype=np.float64), where=testable,
+    )
+    classification = np.where(
+        ~testable,
+        "untestable",
+        np.where(
+            (n_sig >= n_conv * _SIG_MAJORITY_THRESH) & (rho_mean > _RHO_MEAN_THRESH),
+            "overdispersed_global",
+            np.where(n_sig > 0, "overdispersed_contextual", "sampling_like"),
+        ),
+    )
+    return pd.DataFrame(
+        {
+            "classification": pd.Categorical(
+                classification, categories=list(_ACCEPTED_CLASSES),
+            ),
+            "rho_mean": np.where(testable, rho_mean, np.nan),
+            "rho_max": np.where(testable, rho_max, np.nan),
+            "n_sig_groups": np.where(testable, n_sig, 0).astype(np.int64),
+            "n_tested_groups": n_tested.astype(np.int64),
+            "n_converged_groups": n_conv.astype(np.int64),
+            "score": np.where(testable, rho_mean * sig_frac, 0.0),
+        },
+        index=idx,
+    )
 
 
 def splicing_variability(
@@ -133,7 +155,7 @@ def splicing_variability(
       2. Require ≥ ``min_cells_per_group`` such cells and ≥ 2 active
          isoforms.
       3. Fit DM (Minka) and run the LRT against Multinomial via
-         :func:`sclr._stats._dm.dm_lrt_overdispersion`.
+         :func:`sclr._stats._models.dm_lrt_overdispersion`.
 
     BH-FDR is computed only on converged tests (a converged-mask BH):
     unconverged rows have systematically biased LR statistics and would
@@ -168,7 +190,7 @@ def splicing_variability(
         ranking would otherwise pick up).
     coordination_filter_kwargs
         Optional overrides for the cascade thresholds; see
-        :func:`sclr._stats._coverage.gene_passes_coordination_filter`.
+        :func:`sclr._stats._usage.gene_passes_coordination_filter`.
     classify
         If True (default), aggregate per-group rows into per-feature
         labels using the 4-class scheme.
@@ -181,6 +203,31 @@ def splicing_variability(
     -------
     LongData or None
         ``ldata`` if ``copy=True``, else ``None``.
+
+    Notes
+    -----
+    The payload is written to ``ldata.mod["gene"].uns[key_added]`` with
+    two tables:
+
+    - ``tables["per_feature_group"]`` — one row per tested (gene, group):
+      ``feature_id, group, rho, statistic, p_value, p_adj, n_cells,
+      n_active_transcripts, converged, significant``. ``p_adj`` is NaN
+      for unconverged rows (they are excluded from the BH denominator).
+    - ``tables["feature_classification"]`` — indexed by ``feature_id``,
+      one row per gene in the tested universe **in tested order**:
+      ``classification, rho_mean, rho_max, n_sig_groups,
+      n_tested_groups, n_converged_groups, score``.
+
+    When ``classify=True`` the first four classification columns are
+    also mirrored onto ``gene.var`` as ``variability_classification``,
+    ``variability_rho_mean``, ``variability_rho_max`` and
+    ``variability_n_sig_groups``.
+
+    ``summary`` reports the tested counts plus
+    ``n_group_tests_skipped_low_cells`` and
+    ``n_group_tests_skipped_degenerate`` — the (gene, group) cells that
+    produced no test at all, so a gap in ``per_feature_group`` is never
+    mistaken for a negative result.
     """
     if copy:
         ldata = ldata.copy()
@@ -215,31 +262,36 @@ def splicing_variability(
         )
 
     if coordination_filter:
-        kwargs = dict(coordination_filter_kwargs or {})
-        kept, _ = gene_passes_coordination_filter(
+        tested_genes, _ = gene_passes_coordination_filter(
             tx_ad,
             counts_layer=counts_layer,
             gene_groups=gene_groups,
-            **kwargs,
+            **(coordination_filter_kwargs or {}),
         )
-        tested_genes = kept
     else:
         tested_genes = list(gene_groups.keys())
 
+    # Hoisted out of the per-gene loop: the label comparison is over all
+    # cells and does not depend on the gene.
+    group_masks = {g: labels == g for g in groups}
+
     per_rows: list[dict] = []
+    n_skipped_low_cells = 0
+    n_skipped_degenerate = 0
     for gene_id in tested_genes:
-        idx = gene_groups[gene_id]
-        gene_counts_all = counts[:, idx]
-        totals = gene_counts_all.sum(axis=1)
+        gene_counts_all = counts[:, gene_groups[gene_id]]
+        covered = gene_counts_all.sum(axis=1) >= min_total_count
         for g in groups:
-            mask = (labels == g) & (totals >= min_total_count)
-            n_cells = int(mask.sum())
-            if n_cells < min_cells_per_group:
+            mask = group_masks[g] & covered
+            if int(mask.sum()) < min_cells_per_group:
+                n_skipped_low_cells += 1
                 continue
             res = dm_lrt_overdispersion(
                 gene_counts_all[mask], min_cells=min_cells_per_group
             )
             if res is None:
+                # Fewer than 2 isoforms carry any count in this group.
+                n_skipped_degenerate += 1
                 continue
             per_rows.append({
                 "feature_id": gene_id,
@@ -262,40 +314,19 @@ def splicing_variability(
         per_df["significant"] = (
             per_df["converged"] & (per_df["p_adj"] < fdr_threshold)
         ).fillna(False)
-        per_df = per_df[[
-            "feature_id", "group", "rho", "statistic", "p_value",
-            "p_adj", "n_cells", "n_active_transcripts", "converged",
-            "significant",
-        ]]
+        per_df = per_df[list(_PER_FEATURE_GROUP_DTYPES)]
     else:
-        per_df = pd.DataFrame(columns=[
-            "feature_id", "group", "rho", "statistic", "p_value",
-            "p_adj", "n_cells", "n_active_transcripts", "converged",
-            "significant",
-        ])
+        per_df = pd.DataFrame({
+            col: pd.Series(dtype=dt)
+            for col, dt in _PER_FEATURE_GROUP_DTYPES.items()
+        })
 
     tables: dict[str, pd.DataFrame] = {"per_feature_group": per_df}
 
     if classify:
-        class_rows: list[dict] = []
-        # Classify every gene that was tested (even those with 0 valid
-        # tests, which become "untestable") so the feature_classification
-        # table reflects the user's universe of interest.
-        tested_set = set(tested_genes)
-        seen_features = set(per_df["feature_id"].tolist()) if len(per_df) else set()
-        for gene_id in tested_set:
-            sub = per_df[per_df["feature_id"] == gene_id] if gene_id in seen_features else per_df.iloc[0:0]
-            row = _classify_one_feature(sub)
-            row["feature_id"] = gene_id
-            class_rows.append(row)
-        class_df = pd.DataFrame(class_rows).set_index("feature_id")
-        class_df = class_df[[
-            "classification", "rho_mean", "rho_max",
-            "n_sig_groups", "n_tested_groups", "n_converged_groups", "score",
-        ]]
-        class_df["classification"] = pd.Categorical(
-            class_df["classification"], categories=list(_ACCEPTED_CLASSES),
-        )
+        # Every tested gene gets a row — genes with no valid test become
+        # "untestable" rather than silently missing from the universe.
+        class_df = _classify_features(per_df, tested_genes)
         tables["feature_classification"] = class_df
 
         mirror_feature_summary(
@@ -311,7 +342,9 @@ def splicing_variability(
     summary = {
         "n_features_tested": int(len(tested_genes)),
         "n_feature_group_tests": int(len(per_df)),
-        "n_significant_feature_group_tests": int(per_df["significant"].sum()) if len(per_df) else 0,
+        "n_significant_feature_group_tests": int(per_df["significant"].sum()),
+        "n_group_tests_skipped_low_cells": n_skipped_low_cells,
+        "n_group_tests_skipped_degenerate": n_skipped_degenerate,
         "fdr_threshold": float(fdr_threshold),
     }
     if classify:

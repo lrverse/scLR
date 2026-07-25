@@ -90,23 +90,10 @@ def _resolve_n_components(
     return {m: int(seq[i]) for i, m in enumerate(modalities)}
 
 
-def _ensure_pca(
-    ldata: LongData, modality: str, rep_key: str, *,
-    n_components_hint: int, random_state: int,
+def _compute_pca(
+    ad, modality: str, *, n_components_hint: int, random_state: int,
 ) -> None:
-    """If ``rep_key`` is missing on the modality, compute a PCA via
-    :func:`scanpy.pp.pca` on ``.X``. Only triggered when
-    ``rep_key == 'X_pca'`` (we don't synthesise arbitrary user-named
-    embeddings)."""
-    ad = ldata.mod[modality]
-    if rep_key in ad.obsm:
-        return
-    if rep_key != "X_pca":
-        raise ValueError(
-            f"tl.wnn: modality {modality!r} has no obsm[{rep_key!r}]; "
-            f"compute it before calling, or pass rep_keys=None to "
-            "default to 'X_pca' (auto-computed)."
-        )
+    """Compute ``obsm['X_pca']`` on ``ad`` via :func:`scanpy.pp.pca`."""
     n_pcs = min(int(n_components_hint), ad.n_vars - 1, ad.n_obs - 1)
     if n_pcs < 2:
         raise ValueError(
@@ -116,17 +103,9 @@ def _ensure_pca(
     sc.pp.pca(ad, n_comps=n_pcs, random_state=random_state)
 
 
-def _slice_embedding(
-    ldata: LongData, modality: str, rep_key: str, n_comp: int,
-) -> np.ndarray:
-    """Pull the first ``n_comp`` components of ``obsm[rep_key]``,
-    aligned to ``ldata.obs_names``."""
-    ad = ldata.mod[modality]
-    if rep_key not in ad.obsm:
-        raise ValueError(
-            f"tl.wnn: obsm[{rep_key!r}] missing on modality {modality!r} "
-            "(auto-PCA disabled or already exhausted)."
-        )
+def _slice_embedding(ad, modality: str, rep_key: str, n_comp: int) -> np.ndarray:
+    """First ``n_comp`` components of ``ad.obsm[rep_key]``, in the
+    modality's own (== the container's) cell order."""
     arr = np.asarray(ad.obsm[rep_key], dtype=np.float64)
     if arr.ndim != 2:
         raise ValueError(
@@ -146,38 +125,42 @@ def _slice_embedding(
 # ---------------------------------------------------------------------------
 
 
+_LAPLACIAN_SHIFT = -1e-3
+
+
 def _spectral_embedding_from_graph(
     graph: sp.csr_matrix, *, n_components: int, random_state: int,
 ) -> np.ndarray:
-    """Cheap dense embedding from a sparse WNN graph via the leading
-    Laplacian eigenvectors.
+    """Dense embedding from a sparse WNN graph: the ``n_components``
+    smoothest non-trivial eigenvectors of the normalised Laplacian
+    ``L_sym = I − D^-1/2 · G · D^-1/2``.
 
-    This exists so the function has an ``obsm`` artefact consistent
-    with the rest of scLR's embedding API. Production users who want
-    a high-quality embedding should call ``sc.tl.umap(ldata,
-    neighbors_key=key_added)`` on the graph directly.
+    ``random_state`` seeds ARPACK's starting vector, which is what
+    makes the result reproducible — the eigenvectors are otherwise
+    only determined up to sign and up to within-eigenspace rotation.
+
+    Provided so the function has an ``obsm`` artefact consistent with
+    the rest of scLR's embedding API; analyses that want a
+    high-quality 2-D layout should run UMAP on the graph instead.
     """
     n = graph.shape[0]
-    # Symmetrise (graph from WNN top-K is row-wise top-K, not symmetric)
+    # The WNN top-K graph is row-wise top-K, hence asymmetric
     G = graph.maximum(graph.T).tocsr().astype(np.float64)
     deg = np.asarray(G.sum(axis=1)).ravel()
     deg = np.where(deg > 0, deg, 1.0)
     d_inv_sqrt = sp.diags(1.0 / np.sqrt(deg))
-    # Normalised Laplacian: L_sym = I − D^-1/2 · G · D^-1/2
-    L_sym = sp.eye(n) - d_inv_sqrt @ G @ d_inv_sqrt
+    L_sym = sp.eye(n, format="csr") - d_inv_sqrt @ G @ d_inv_sqrt
     n_comp = max(2, min(int(n_components), n - 2))
-    # Smallest eigenvalues of L_sym = largest of −L_sym = "smoothest" modes.
-    # eigsh with sigma=0 is more stable for small eigenvalues than which='SM'.
-    try:
-        _, vecs = eigsh(L_sym, k=n_comp + 1, sigma=0.0, which="LM")
-    except Exception:
-        # Fallback: ``which='SM'`` is less numerically stable but works on
-        # graphs where the shift-invert solve fails (e.g. disconnected
-        # components). Surfacing the lower-quality embedding beats raising.
-        _, vecs = eigsh(L_sym, k=n_comp + 1, which="SM")
-    # Drop the trivial constant eigenvector (eigenvalue ≈ 0)
-    vecs = vecs[:, 1:]
-    return np.asarray(vecs, dtype=np.float32)
+    # Shift-invert at a point strictly below the spectrum (L_sym is PSD
+    # with a 0 eigenvalue per connected component) keeps L_sym − σI
+    # positive definite, so the factorisation is well-posed even on a
+    # disconnected graph. eigsh returns eigenvalues in ascending order.
+    _, vecs = eigsh(
+        L_sym, k=n_comp + 1, sigma=_LAPLACIAN_SHIFT, which="LM",
+        v0=np.random.default_rng(random_state).standard_normal(n),
+    )
+    # Column 0 is the trivial constant mode (eigenvalue ≈ 0)
+    return np.asarray(vecs[:, 1:], dtype=np.float32)
 
 
 # ---------------------------------------------------------------------------
@@ -204,11 +187,13 @@ def wnn(
 ) -> Optional[LongData]:
     """Weighted Nearest Neighbors across k ≥ 2 modalities (Hao 2021).
 
-    LongData enforces a shared ``obs_names`` across modalities; this
-    function uses each modality's ``obsm[rep_keys[m]]`` reduction
+    LongData enforces a shared ``obs_names`` ordering across
+    modalities, so the per-modality reductions are stacked
+    **positionally** (row *i* is the same cell everywhere). Each
+    modality contributes its ``obsm[rep_keys[m]]`` reduction
     (defaulting to ``'X_pca'``, auto-computed via :func:`scanpy.pp.pca`
-    when missing) and produces a single WNN graph at the container
-    level.
+    when missing) and the result is a single WNN graph at the
+    container level.
 
     Outputs (written in place; see ``copy`` for the alternative)
     ------------------------------------------------------------
@@ -224,17 +209,21 @@ def wnn(
 
             {"connectivities_key": f"{key_added}_connectivities",
              "distances_key":      f"{key_added}_distances",
-             "params": {...}, "modalities": [...], "rep_keys": {...},
+             "params": {"method": "wnn", ...},
+             "modalities": [...], "rep_keys": {...},
              "n_components": {...}}
 
-        Pass ``key_added`` as ``neighbors_key`` to
-        :func:`scanpy.tl.umap` / :func:`scanpy.tl.leiden` to consume
-        the WNN graph directly.
+        ``sclr.tl.leiden``-style consumers take it directly:
+        ``sc.tl.leiden(ldata, neighbors_key=key_added)``.
+        :func:`scanpy.tl.umap` needs an ``AnnData`` (it reads ``.X``,
+        which a MuData container does not have) — run it on a modality
+        after copying the two ``obsp`` entries and this ``uns`` block
+        across, or use ``obsm[key_added]`` below.
     ``ldata.obsm[key_added]`` (when ``spectral_embedding=True``)
         Dense ``(n_cells, spectral_n_components)`` spectral embedding
-        of the WNN graph. Provided for API consistency with other
-        embedding outputs; production analyses should prefer UMAP on
-        the graph.
+        of the WNN graph, reproducible under ``random_state``.
+        Provided for API consistency with other embedding outputs;
+        production analyses should prefer UMAP on the graph.
 
     Parameters
     ----------
@@ -275,12 +264,21 @@ def wnn(
     spectral_n_components
         Dimensionality of the spectral embedding. Default 20.
     random_state
-        Seeds PCA when auto-computed. The WNN graph itself is
-        deterministic given the embeddings.
+        Seeds the auto-computed PCA and the spectral embedding's
+        ARPACK start vector. The WNN graph itself is deterministic
+        given the embeddings.
     key_added
         Prefix for all output keys.
     copy
         Standard scLR semantics.
+
+    Raises
+    ------
+    ValueError
+        Fewer than 2 modalities; a modality absent from ``ldata.mod``;
+        a requested ``rep_keys`` entry missing while ``auto_pca=False``
+        or while it is not ``'X_pca'``; a modality too small for PCA;
+        ``n_components[m]`` wider than the stored embedding.
     """
     if copy:
         ldata = ldata.copy()
@@ -298,24 +296,25 @@ def wnn(
     rep_map = _resolve_rep_keys(modalities, rep_keys)
     ncomp_map = _resolve_n_components(modalities, n_components)
 
+    embeddings = []
     for m in modalities:
         rep = rep_map[m]
         ad = resolve_modality(ldata, m)
         if rep not in ad.obsm:
-            if not auto_pca:
+            # Only 'X_pca' is synthesised; user-named reps must exist.
+            if not auto_pca or rep != "X_pca":
                 raise ValueError(
-                    f"tl.wnn: modality {m!r} has no obsm[{rep!r}] and "
-                    "auto_pca=False."
+                    f"tl.wnn: modality {m!r} has no obsm[{rep!r}] "
+                    f"(auto_pca={auto_pca}). Compute it before calling, "
+                    "or leave rep_keys=None to default to the "
+                    "auto-computed 'X_pca'."
                 )
-            _ensure_pca(
-                ldata, m, rep,
+            _compute_pca(
+                ad, m,
                 n_components_hint=ncomp_map[m],
                 random_state=random_state,
             )
-
-    embeddings = [
-        _slice_embedding(ldata, m, rep_map[m], ncomp_map[m]) for m in modalities
-    ]
+        embeddings.append(_slice_embedding(ad, m, rep, ncomp_map[m]))
 
     # The WNN computation lives in _stats; this layer only writes results
     wnn_obj = WeightedNearestNeighbors(
@@ -345,6 +344,10 @@ def wnn(
         "connectivities_key": conn_key,
         "distances_key": dist_key,
         "params": {
+            # scanpy's NeighborsView requires params['method']; naming it
+            # 'wnn' keeps the record honest (the graph is neither
+            # scanpy's 'umap' nor its 'gauss' construction).
+            "method": "wnn",
             "n_neighbors": int(n_neighbors),
             "n_neighbors_inner": int(n_neighbors_inner),
             "n_neighbors_bw": int(n_neighbors_bw),
@@ -356,6 +359,5 @@ def wnn(
         "modalities": list(modalities),
         "rep_keys": dict(rep_map),
         "n_components": dict(ncomp_map),
-        "use_rep": rep_map[modalities[0]],   # scanpy compatibility
     }
     return ldata if copy else None

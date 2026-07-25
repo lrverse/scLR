@@ -1,4 +1,13 @@
-"""Topology / shape utilities for transcript-level state."""
+"""Per-cell and per-gene isoform-usage summaries.
+
+Everything here takes the same three things — a transcript AnnData, a
+counts layer, and a ``gene_id -> column indices`` map — and reduces
+them to a usage statistic the differential and coordination tools
+consume: which transcript dominates a gene, the per-cell dominant
+fraction, isoform entropy, the divergence between two compositions,
+and the coverage cascade that decides whether a gene is worth testing
+at all.
+"""
 
 from __future__ import annotations
 
@@ -9,15 +18,14 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-
 __all__ = [
     "dominant_tx_per_gene",
     "dominant_fraction_matrix",
     "isoform_entropy_per_cell_gene",
     "jsd_squared",
     "is_dominant_switched",
+    "gene_passes_coordination_filter",
 ]
-
 
 def _get_layer(adata: AnnData, layer: Optional[str]) -> np.ndarray:
     """Pull a 2D float array from ``adata.X`` (layer=None) or layer."""
@@ -186,3 +194,85 @@ def is_dominant_switched(p_a: np.ndarray, p_b: np.ndarray) -> tuple[bool, int, i
     a = int(np.argmax(p_a))
     b = int(np.argmax(p_b))
     return a != b, a, b
+
+def gene_passes_coordination_filter(
+    tx_ad: AnnData,
+    *,
+    counts_layer: Optional[str],
+    gene_groups: dict[str, np.ndarray],
+    min_isoforms: int = 2,
+    min_cells_expressed: int = 50,
+    min_cells_multi_isoform: int = 20,
+    min_cells_per_isoform: int = 10,
+    min_isoforms_with_enough_cells: int = 2,
+) -> tuple[list[str], pd.DataFrame]:
+    """Cascade filter genes for coordination analysis.
+
+    Per-gene gates (a gene passes iff all are met):
+
+    - ``min_isoforms``: number of annotated isoforms.
+    - ``min_isoforms_with_enough_cells``: at least this many isoforms
+      individually detected in ≥ ``min_cells_per_isoform`` cells.
+    - ``min_cells_expressed``: the gene total ≥ 1 in this many cells.
+    - ``min_cells_multi_isoform``: at least 2 isoforms simultaneously
+      detected in this many cells.
+
+    Returns
+    -------
+    filtered_genes : list[str]
+        Gene ids that pass every gate, in input order.
+    stats : pandas.DataFrame
+        Per-gene cascade metrics indexed by gene_id (one row per
+        candidate gene with ≥ ``min_isoforms`` isoforms). Useful for
+        downstream diagnostics; emitted in
+        ``tx.uns['isoform_state']['tables']['coverage']``.
+    """
+    if counts_layer is None:
+        X = tx_ad.X
+    else:
+        X = tx_ad.layers[counts_layer]
+    if sp.issparse(X):
+        X_csc = sp.csc_matrix(X)
+    else:
+        X_csc = sp.csc_matrix(np.asarray(X))
+    cells_per_isoform = np.asarray((X_csc > 0).astype(np.int32).sum(axis=0)).ravel()
+
+    rows: list[dict] = []
+    keep: list[str] = []
+    for gene_id, idx in gene_groups.items():
+        idx = np.asarray(idx)
+        if len(idx) < min_isoforms:
+            continue
+        cpi = cells_per_isoform[idx]
+        n_qual = int(np.sum(cpi >= min_cells_per_isoform))
+        if n_qual < min_isoforms_with_enough_cells:
+            continue
+        sub = X_csc[:, idx]
+        total_per_cell = np.asarray(sub.sum(axis=1)).ravel()
+        n_expr = int(np.sum(total_per_cell >= 1))
+        if n_expr < min_cells_expressed:
+            continue
+        sub_bin = (sub > 0).astype(np.int32)
+        isoforms_per_cell = np.asarray(sub_bin.sum(axis=1)).ravel()
+        n_multi = int(np.sum(isoforms_per_cell >= 2))
+        if n_multi < min_cells_multi_isoform:
+            continue
+        keep.append(gene_id)
+        rows.append({
+            "gene_id": gene_id,
+            "n_isoforms": int(len(idx)),
+            "n_cells_expressed": n_expr,
+            "n_cells_multi_isoform": n_multi,
+            "n_qualifying_isoforms": n_qual,
+        })
+    stats = (
+        pd.DataFrame(rows).set_index("gene_id")
+        if rows
+        else pd.DataFrame(
+            columns=[
+                "n_isoforms", "n_cells_expressed",
+                "n_cells_multi_isoform", "n_qualifying_isoforms",
+            ]
+        )
+    )
+    return keep, stats

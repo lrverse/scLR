@@ -17,18 +17,18 @@ adapted to LongData. The pipeline:
    as in ``scasl/cluster.py::make_cluster_labels``:
 
    - ``spectral``: ``SpectralClustering(n_clusters=k,
-     affinity='nearest_neighbors', random_state=7)`` — sklearn
-     builds the KNN graph internally; we do NOT pass a precomputed
-     one (the previous draft did, which changed cluster outputs).
+     affinity='nearest_neighbors', random_state=…)`` — sklearn
+     builds the KNN graph internally; no precomputed graph is passed.
    - ``agglomerative``: ``AgglomerativeClustering(n_clusters=k)``
      (default Ward linkage).
-   - ``kmeans``: ``KMeans(n_clusters=k)`` — SCASL does not seed
-     KMeans, so neither do we by default; pass an explicit
-     ``random_state`` for reproducibility.
+   - ``kmeans``: ``KMeans(n_clusters=k)`` — SCASL leaves KMeans
+     unseeded, so ``kmeans_random_state`` defaults to ``None``; pass
+     an int for reproducible labels.
 
-Labels land in ``mod[on].obs[key_added]`` (Categorical) plus a
-companion ``mod[on].obs[key_added + '_colors']`` palette in scanpy
-style.
+Labels land in ``mod[on].obs[key_added]`` (Categorical), the
+per-category colour palette in ``mod[on].uns[key_added + '_colors']``
+(anndata/scanpy convention) and the call's parameters in
+``mod[on].uns[key_added + '_params']``.
 
 Notes on deviations from SCASL
 ------------------------------
@@ -45,11 +45,10 @@ Notes on deviations from SCASL
 
 from __future__ import annotations
 
-from typing import Literal, Optional, Union
+from typing import Literal, Optional
 
 import numpy as np
 import pandas as pd
-import scipy.sparse as sp
 
 from sclr._resolvers import resolve_modality
 from lrdata import LongData
@@ -58,67 +57,14 @@ from lrdata import LongData
 __all__ = ["cluster_by_splicing"]
 
 
-_PALETTE_FALLBACK = (
+_PALETTE = (
     "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
     "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf",
 )
 
 
-def _ensure_imputed(
-    ldata: LongData,
-    *,
-    on: str,
-    input_layer: str,
-    indicator_layer: Optional[str],
-    n_neighbors_impute: int,
-    n_iter_impute: int,
-    impute_random_state: Union[int, None],
-) -> None:
-    """If the requested imputed layer is missing, run
-    :func:`sclr.pp.knn_impute_psi` with sensible defaults. Idempotent
-    when the layer already exists."""
-    ad = resolve_modality(ldata, on)
-    if input_layer in ad.layers:
-        return
-    from sclr.pp.knn_impute_psi import knn_impute_psi
-    knn_impute_psi(
-        ldata, on=on, layer=None,
-        layer_added=input_layer,
-        indicator_layer_added=indicator_layer,
-        n_neighbors=n_neighbors_impute,
-        n_iter=n_iter_impute,
-        random_state=impute_random_state if impute_random_state is not None else 0,
-    )
-
-
-def _interleave_value_and_indicator(
-    values: np.ndarray, indicator: np.ndarray,
-) -> np.ndarray:
-    """Build SCASL's ``(n_cells, 2 · n_sites)`` interleaved matrix.
-
-    Mirrors ``scasl/normalize.py`` lines 107-110::
-
-        mat = np.zeros((m, n, 2))
-        mat[:, :, 0] = df_fillna.values.T * 1
-        mat[:, :, 1] = indicator.values.T * 1
-        mat = mat.reshape((m, n * 2))
-
-    Column layout: ``[value_0, indicator_0, value_1, indicator_1, ...]``.
-    """
-    if values.shape != indicator.shape:
-        raise ValueError(
-            f"_interleave: shapes differ — values={values.shape}, "
-            f"indicator={indicator.shape}."
-        )
-    m, n = values.shape
-    stacked = np.zeros((m, n, 2), dtype=np.float64)
-    stacked[:, :, 0] = values
-    stacked[:, :, 1] = indicator
-    return stacked.reshape(m, n * 2)
-
-
 def _resolve_feature_matrix(
-    ldata: LongData,
+    ad,
     *,
     on: str,
     input_layer: str,
@@ -127,79 +73,75 @@ def _resolve_feature_matrix(
 ) -> np.ndarray:
     """Pull the dense feature matrix that goes to PCA.
 
-    With ``use_indicator_features=True`` (SCASL canonical), the
-    indicator layer is required and is interleaved with the imputed
-    values. Without it, only the imputed values are used (the
-    previous scLR draft's behaviour).
+    With ``use_indicator_features=True`` (SCASL canonical) the
+    indicator layer is interleaved column-by-column with the imputed
+    values into ``(n_cells, 2 · n_sites)``, mirroring
+    ``scasl/normalize.py``'s ``mat[:, :, 0] = values;
+    mat[:, :, 1] = indicator; mat.reshape(m, n * 2)``. Without it only
+    the imputed values are used.
+
+    Residual ``NaN`` in ``input_layer`` (possible only when the caller
+    supplies a layer :func:`sclr.pp.knn_impute_psi` did not produce)
+    is rejected rather than quietly filled — see the note in
+    :func:`cluster_by_splicing`.
     """
-    ad = resolve_modality(ldata, on)
     if input_layer not in ad.layers:
         raise ValueError(
-            f"cluster_by_splicing: input_layer={input_layer!r} not in "
+            f"tl.cluster_by_splicing: input_layer={input_layer!r} not in "
             f"{on}.layers. Run sclr.pp.knn_impute_psi first or set "
             "auto_impute=True."
         )
-    imputed = np.asarray(ad.layers[input_layer], dtype=np.float64)
-    if np.isnan(imputed).any():
-        col_means = np.nanmean(imputed, axis=0)
-        col_means = np.where(np.isnan(col_means), 0.5, col_means)
-        idx = np.where(np.isnan(imputed))
-        imputed = imputed.copy()
-        imputed[idx] = col_means[idx[1]]
+    values = np.asarray(ad.layers[input_layer], dtype=np.float64)
+    n_nan = int(np.isnan(values).sum())
+    if n_nan:
+        raise ValueError(
+            f"tl.cluster_by_splicing: {on}.layers[{input_layer!r}] still "
+            f"holds {n_nan} NaN value(s); PCA cannot consume them. Pass "
+            "a layer produced by sclr.pp.knn_impute_psi (which fills "
+            "every position), or impute them yourself — silently "
+            "substituting a mean would change the clustering without "
+            "telling you."
+        )
     if not use_indicator_features:
-        return imputed
+        return values
     if indicator_layer is None or indicator_layer not in ad.layers:
         raise ValueError(
-            "cluster_by_splicing: use_indicator_features=True but "
+            "tl.cluster_by_splicing: use_indicator_features=True but "
             f"indicator_layer={indicator_layer!r} is missing from "
             f"{on}.layers. Either re-run pp.knn_impute_psi with "
             "indicator_layer_added=..., or pass "
             "use_indicator_features=False."
         )
     indicator = np.asarray(ad.layers[indicator_layer], dtype=np.float64)
-    return _interleave_value_and_indicator(imputed, indicator)
+    if indicator.shape != values.shape:
+        raise ValueError(
+            f"tl.cluster_by_splicing: layer shapes differ — "
+            f"{input_layer!r}={values.shape}, "
+            f"{indicator_layer!r}={indicator.shape}."
+        )
+    m, n = values.shape
+    return np.stack([values, indicator], axis=2).reshape(m, n * 2)
 
 
-def _cluster_spectral_scasl(
-    X_pca: np.ndarray, *, k: int, random_state: int,
+def _fit_predict(
+    X_pca: np.ndarray, *, cluster: str, k: int,
+    random_state: int, kmeans_random_state: Optional[int],
 ) -> np.ndarray:
-    """Spectral clustering with SCASL's exact constructor.
-
-    ``SpectralClustering(n_clusters=k, affinity='nearest_neighbors',
-    random_state=random_state)`` — sklearn builds its own KNN graph
-    (default ``n_neighbors=10``). We do NOT pass a precomputed graph;
-    matching SCASL ``cluster.py`` line 35.
-    """
-    from sklearn.cluster import SpectralClustering
-    model = SpectralClustering(
-        n_clusters=k,
-        affinity="nearest_neighbors",
-        random_state=random_state,
-    )
-    return model.fit_predict(X_pca)
-
-
-def _cluster_agglomerative_scasl(
-    X_pca: np.ndarray, *, k: int,
-) -> np.ndarray:
-    """Agglomerative clustering with SCASL's exact constructor
-    (default Ward linkage)."""
-    from sklearn.cluster import AgglomerativeClustering
-    model = AgglomerativeClustering(n_clusters=k)
-    return model.fit_predict(X_pca)
-
-
-def _cluster_kmeans_scasl(
-    X_pca: np.ndarray, *, k: int, random_state: Optional[int],
-) -> np.ndarray:
-    """K-Means clustering. SCASL passes no ``random_state`` — neither
-    do we by default. Callers that need reproducible labels can pass
-    an explicit ``random_state``."""
-    from sklearn.cluster import KMeans
-    if random_state is None:
-        model = KMeans(n_clusters=k)
+    """Run SCASL's clustering step. Imports are call-time so the
+    sklearn dependency stays lazy."""
+    if cluster == "spectral":
+        from sklearn.cluster import SpectralClustering
+        model = SpectralClustering(
+            n_clusters=k,
+            affinity="nearest_neighbors",
+            random_state=random_state,
+        )
+    elif cluster == "agglomerative":
+        from sklearn.cluster import AgglomerativeClustering
+        model = AgglomerativeClustering(n_clusters=k)
     else:
-        model = KMeans(n_clusters=k, random_state=random_state, n_init=10)
+        from sklearn.cluster import KMeans
+        model = KMeans(n_clusters=k, n_init=10, random_state=kmeans_random_state)
     return model.fit_predict(X_pca)
 
 
@@ -216,7 +158,7 @@ def cluster_by_splicing(
     auto_impute: bool = True,
     n_neighbors_impute: int = 5,
     n_iter_impute: int = 3,
-    impute_random_state: Union[int, None] = 0,
+    impute_random_state: Optional[int] = 0,
     random_state: int = 7,
     kmeans_random_state: Optional[int] = None,
     key_added: str = "splicing_cluster",
@@ -263,22 +205,37 @@ def cluster_by_splicing(
         if ``input_layer`` is missing. Set False to require the
         caller to pre-impute.
     n_neighbors_impute, n_iter_impute, impute_random_state
-        Forwarded to the auto-impute step.
+        Forwarded to :func:`sclr.pp.knn_impute_psi` when the
+        auto-impute step runs. ``impute_random_state=None`` leaves
+        that step unseeded.
     random_state
-        Seed for spectral clustering. Default 7 matches SCASL
-        ``cluster.py`` line 35. Agglomerative is deterministic.
+        Seed for the PCA and for spectral clustering. Default 7
+        matches SCASL ``cluster.py``. Agglomerative is deterministic;
+        KMeans has its own seed below.
     kmeans_random_state
-        Optional seed for KMeans. ``None`` (default) matches SCASL,
-        which passes no seed and accepts different labellings across
-        runs.
+        Seed for KMeans. ``None`` (default) matches SCASL, which
+        passes no seed and accepts different labellings across runs.
+        ``n_init=10`` is always used, so seeding changes only the
+        labelling, never the search effort.
     key_added
-        Column name to write into ``mod[on].obs``. A companion
-        ``mod[on].obs[key_added + '_colors']`` list is written
-        (scanpy convention).
+        ``mod[on].obs`` column for the labels (Categorical, levels
+        ``sc0``…``sc{k-1}``). The matching per-category palette goes
+        to ``mod[on].uns[key_added + '_colors']`` and the call's
+        parameters to ``mod[on].uns[key_added + '_params']``.
     pca_key
         ``mod[on].obsm`` key for the PCA matrix.
     copy
         Standard scLR semantics.
+
+    Raises
+    ------
+    ValueError
+        ``on`` / ``cluster`` outside their allowed sets;
+        ``input_layer`` missing with ``auto_impute=False``;
+        ``input_layer`` still holding ``NaN`` (PCA has no missing-data
+        model and this function will not guess a fill value);
+        ``use_indicator_features=True`` with no usable
+        ``indicator_layer``.
     """
     if copy:
         ldata = ldata.copy()
@@ -300,16 +257,18 @@ def cluster_by_splicing(
                 f"{on}.layers and auto_impute=False. Run "
                 "sclr.pp.knn_impute_psi(ldata, on=..., layer_added=...) first."
             )
-        _ensure_imputed(
-            ldata, on=on, input_layer=input_layer,
-            indicator_layer=indicator_layer,
-            n_neighbors_impute=n_neighbors_impute,
-            n_iter_impute=n_iter_impute,
-            impute_random_state=impute_random_state,
+        from sclr.pp.knn_impute_psi import knn_impute_psi
+        knn_impute_psi(
+            ldata, on=on, layer=None,
+            layer_added=input_layer,
+            indicator_layer_added=indicator_layer,
+            n_neighbors=n_neighbors_impute,
+            n_iter=n_iter_impute,
+            random_state=impute_random_state,
         )
 
     features = _resolve_feature_matrix(
-        ldata, on=on, input_layer=input_layer,
+        ad, on=on, input_layer=input_layer,
         indicator_layer=indicator_layer,
         use_indicator_features=use_indicator_features,
     )
@@ -321,25 +280,16 @@ def cluster_by_splicing(
     X_pca = pca.fit_transform(features).astype(np.float32)
     ad.obsm[pca_key] = X_pca
 
-    if cluster == "spectral":
-        labels = _cluster_spectral_scasl(X_pca, k=k, random_state=random_state)
-    elif cluster == "agglomerative":
-        labels = _cluster_agglomerative_scasl(X_pca, k=k)
-    else:
-        labels = _cluster_kmeans_scasl(
-            X_pca, k=k, random_state=kmeans_random_state,
-        )
+    labels = _fit_predict(
+        X_pca, cluster=cluster, k=k,
+        random_state=random_state, kmeans_random_state=kmeans_random_state,
+    )
 
-    cat = pd.Categorical(
-        [f"sc{int(lab)}" for lab in labels],
-        categories=[f"sc{i}" for i in range(int(labels.max()) + 1)],
-        ordered=False,
-    )
-    ad.obs[key_added] = cat
-    ad.obs[f"{key_added}_colors"] = list(
-        _PALETTE_FALLBACK[i % len(_PALETTE_FALLBACK)]
-        for i in cat.codes
-    )
+    categories = [f"sc{i}" for i in range(int(labels.max()) + 1)]
+    ad.obs[key_added] = pd.Categorical.from_codes(labels, categories=categories)
+    ad.uns[f"{key_added}_colors"] = [
+        _PALETTE[i % len(_PALETTE)] for i in range(len(categories))
+    ]
 
     ad.uns[f"{key_added}_params"] = {
         "on": str(on),

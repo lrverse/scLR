@@ -10,10 +10,10 @@ groups. The only differences from APA are:
     ``tes_position`` rather than ``polya_position``;
   - the result payload key defaults to ``"alt_tss"`` / ``"alt_tes"``.
 
-Both functions delegate to the same per-gene scoring kernel
-(:func:`sclr.tl.apa._apa_one_gene`) — composition-DTU on a
-(cells × sibling-sites) submatrix per gene, with χ² / DM-LRT / Fisher
-+ top-K methods.
+Both functions are thin modality bindings of
+:func:`sclr.tl.apa._composition_test` — the same resolve-counts →
+group-by-gene → per-pair χ² / DM-LRT / Fisher → BH-within-pair →
+payload pipeline that backs :func:`sclr.tl.apa_test`.
 
 Methods
 -------
@@ -29,22 +29,23 @@ Methods
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Optional
 
-import numpy as np
-import pandas as pd
-import scipy.sparse as sp
-
-from sclr._resolvers import write_uns_payload
 from lrdata import LongData
-from sclr.tl._utils import apply_bh_per_pair, gene_tx_groups, resolve_group_pairs
-from sclr.tl.apa import _apa_one_gene
+from sclr.tl._composition import CompositionMethod, _composition_test
 
 
 __all__ = ["alt_tss_test", "alt_tes_test"]
 
 
-AltEndMethod = Literal["chi2", "dirichlet_multinomial", "em", "fisher"]
+#: Retained as the documented name for these functions' ``method``.
+AltEndMethod = CompositionMethod
+
+
+_GENE_ID_HINT = (
+    "Build the modality via lr.bam.recover_tss_tes_from_bam(...) (which "
+    "always populates gene_id) or attach an AnnData with the column present."
+)
 
 
 def alt_tss_test(
@@ -62,23 +63,26 @@ def alt_tss_test(
 ) -> Optional[LongData]:
     """Per-gene differential alt-"tss" usage between cell groups.
 
-    See module docstring for the method choices. Reads ``mod['tss']``;
-    raises if absent.
+    Reads ``mod['tss']``; raises if absent. Parameter semantics are
+    those of :func:`sclr.tl.apa_test` (see it for ``method``,
+    ``reference``, ``layer`` count-gate, and the coverage filters).
 
-    Result lives at ``ldata.mod["tss"].uns[key_added]`` with the addon §2.7
-    payload contract: a DataFrame indexed by
-    ``(gene_id, group_a, group_b)`` with columns
-    ``statistic`` / ``p_value`` / ``p_adj`` / ``delta_pi`` /
-    ``top_site_id`` / ``n_sites_tested`` / ``n_reads_a`` /
-    ``n_reads_b`` / ``test_used``.
+    Result lives at ``ldata.mod["tss"].uns[key_added]`` as the canonical
+    payload; ``tables["results"]`` is indexed by
+    ``(gene_id, group_a, group_b)`` with columns ``statistic`` /
+    ``p_value`` / ``p_adj`` / ``delta_pi`` / ``top_site_id`` /
+    ``n_sites_tested`` / ``n_reads_a`` / ``n_reads_b`` / ``test_used``.
+    Untestable (gene, pair) combinations are absent from the table and
+    counted in ``summary``.
     """
-    return _alt_end_test(
+    return _composition_test(
         ldata, groupby,
         modality="tss",
+        caller="tl.alt_tss_test",
+        gene_id_hint=_GENE_ID_HINT,
         method=method, reference=reference, layer=layer,
         min_reads=min_reads, min_sites_per_gene=min_sites_per_gene,
-        top_k_sites=top_k_sites,
-        key_added=key_added, copy=copy,
+        top_k_sites=top_k_sites, key_added=key_added, copy=copy,
     )
 
 
@@ -98,159 +102,15 @@ def alt_tes_test(
     """Per-gene differential alt-"tes" (alt-polyA-cleavage) usage between
     cell groups. Symmetric with :func:`alt_tss_test` on ``mod['tes']``.
 
-    Result lives at ``ldata.mod["tes"].uns[key_added]``.
+    Result lives at ``ldata.mod["tes"].uns[key_added]`` with the same
+    table schema as :func:`alt_tss_test`.
     """
-    return _alt_end_test(
+    return _composition_test(
         ldata, groupby,
         modality="tes",
+        caller="tl.alt_tes_test",
+        gene_id_hint=_GENE_ID_HINT,
         method=method, reference=reference, layer=layer,
         min_reads=min_reads, min_sites_per_gene=min_sites_per_gene,
-        top_k_sites=top_k_sites,
-        key_added=key_added, copy=copy,
+        top_k_sites=top_k_sites, key_added=key_added, copy=copy,
     )
-
-
-def _alt_end_test(
-    ldata: LongData,
-    groupby: str,
-    *,
-    modality: str,
-    method: AltEndMethod,
-    reference: Optional[str],
-    layer: Optional[str],
-    min_reads: int,
-    min_sites_per_gene: int,
-    top_k_sites: int,
-    key_added: str,
-    copy: bool,
-) -> Optional[LongData]:
-    """Shared per-gene compositional test for "tss" / "tes" modalities.
-
-    Mirrors :func:`sclr.tl.apa_test`'s structure; the only difference
-    is which modality is read and where the payload lands. Per-gene
-    scoring delegates to :func:`sclr.tl.apa._apa_one_gene` (already
-    generic over the modality)."""
-    if copy:
-        ldata = ldata.copy()
-
-    if modality not in ldata.mod:
-
-
-        raise ValueError(f"tl.alt_{modality}_test" + f" requires modality {modality!r}.")
-    mod = ldata.mod[modality]
-
-    if "gene_id" not in mod.var.columns:
-        raise ValueError(
-            f"tl.alt_{modality}_test requires var['gene_id'] on "
-            f"mod[{modality!r}]. Build the modality via "
-            "lr.bam.recover_tss_tes_from_bam(...) (which always populates "
-            "gene_id) or attach an AnnData with the column present."
-        )
-    if groupby not in ldata.mod["gene"].obs.columns:
-        raise ValueError(
-            f"tl.alt_{modality}_test: groupby={groupby!r} not in "
-            "gene.obs.columns."
-        )
-
-    method_resolved = "dirichlet_multinomial" if method == "em" else method
-    if method_resolved not in ("chi2", "dirichlet_multinomial", "fisher"):
-        raise ValueError(
-            f"tl.alt_{modality}_test: method={method!r}; expected one of "
-            "{chi2, dirichlet_multinomial, em, fisher}."
-        )
-
-    if layer is None:
-        X = mod.X
-    else:
-        if layer not in mod.layers:
-            raise ValueError(
-                f"tl.alt_{modality}_test: layer {layer!r} not found in "
-                f"mod[{modality!r}].layers (have: {list(mod.layers)!r})."
-            )
-        X = mod.layers[layer]
-    X_dense = X.toarray() if sp.issparse(X) else np.asarray(X)
-    X_dense = X_dense.astype(np.float64)
-
-    groups = ldata.mod["gene"].obs[groupby].astype(str).to_numpy()
-    if len(groups) != mod.n_obs:
-        raise ValueError(
-            f"tl.alt_{modality}_test: gene.obs has {len(groups)} cells but "
-            f"mod[{modality!r}] has {mod.n_obs}. Use pp.sync or rebuild "
-            "the modality against the current LongData."
-        )
-    group_labels = sorted(pd.unique(groups).tolist())
-    if len(group_labels) < 2:
-        raise ValueError(
-            f"tl.alt_{modality}_test: need ≥2 groups in obs[{groupby!r}]; "
-            f"got {group_labels!r}."
-        )
-    pairs = resolve_group_pairs(group_labels, reference)
-
-    gene_to_idx = gene_tx_groups(mod.var["gene_id"])
-    site_ids = list(mod.var_names)
-
-    rows: list[dict] = []
-    for gene, idx in gene_to_idx.items():
-        if not gene:
-            # Sites with empty gene_id are not testable — skip.
-            continue
-        if len(idx) < min_sites_per_gene:
-            continue
-        gene_counts = X_dense[:, idx]
-        for g_a, g_b in pairs:
-            mask_a = (groups == g_a)
-            mask_b = (groups == g_b)
-            if not mask_a.any() or not mask_b.any():
-                continue
-            row = _apa_one_gene(
-                gene_counts=gene_counts,
-                mask_a=mask_a, mask_b=mask_b,
-                method=method_resolved,
-                min_reads=min_reads,
-                top_k_sites=top_k_sites,
-                site_ids=[site_ids[int(i)] for i in idx],
-            )
-            if row is None:
-                continue
-            row["gene_id"] = gene
-            row["group_a"] = g_a
-            row["group_b"] = g_b
-            rows.append(row)
-
-    if rows:
-        df = pd.DataFrame(rows)
-        df = apply_bh_per_pair(df, p_col="p_value")
-        ordered_cols = [
-            "gene_id", "group_a", "group_b",
-            "statistic", "p_value", "p_adj", "delta_pi",
-            "top_site_id", "n_sites_tested",
-            "n_reads_a", "n_reads_b", "test_used",
-        ]
-        keep = [c for c in ordered_cols if c in df.columns]
-        df = df[keep].set_index(["gene_id", "group_a", "group_b"])
-    else:
-        df = pd.DataFrame(
-            columns=[
-                "statistic", "p_value", "p_adj", "delta_pi",
-                "top_site_id", "n_sites_tested",
-                "n_reads_a", "n_reads_b", "test_used",
-            ]
-        )
-
-    write_uns_payload(
-        mod,
-        key_added,
-        params={
-            "method": method,
-            "groupby": groupby,
-            "reference": reference,
-            "layer": layer,
-            "min_reads": min_reads,
-            "min_sites_per_gene": min_sites_per_gene,
-            "top_k_sites": top_k_sites,
-        },
-        tables={"results": df},
-        source_modality=modality,
-        feature_axis="gene",
-    )
-    return ldata if copy else None

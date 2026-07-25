@@ -29,25 +29,32 @@ Methods
 ``"fisher"``
     Fisher's exact on the (groups × top-K polyA-sites) table — uses
     the same top-K + "other" collapsing as :func:`sclr.tl.die`. Best
-    for very small totals.
+    for very small totals; cost grows steeply with K and with the
+    table total, and unlike ``tl.die(method="auto")`` there is no
+    size-based escape hatch.
+
+Shared kernel
+-------------
+``mod["tss"]`` / ``mod["tes"]`` carry exactly the same contract as
+``mod["apa"]`` (count matrix + ``var["gene_id"]``), so
+:func:`sclr.tl.alt_tss_test` / :func:`sclr.tl.alt_tes_test` are the
+same binding against a different modality key. The driver they share
+lives in :mod:`sclr.tl._composition`.
 """
 
 from __future__ import annotations
 
-from typing import Literal, Optional
-
-import numpy as np
-import pandas as pd
-import scipy.sparse as sp
+from typing import Optional
 
 from lrdata import LongData
-from sclr._resolvers import resolve_counts_matrix, resolve_obs_groups
-from sclr.tl._utils import apply_bh_per_pair, gene_tx_groups, resolve_group_pairs
-from sclr.tl.die import _die_one_gene
-from sclr.tl.dtu import _dtu_chi2, _dtu_dirichlet_multinomial
+from sclr.tl._composition import CompositionMethod, _composition_test
 
 
-APATestMethod = Literal["chi2", "dirichlet_multinomial", "em", "fisher"]
+__all__ = ["apa_test"]
+
+
+#: Retained as the documented name for apa_test's ``method``.
+APATestMethod = CompositionMethod
 
 
 def apa_test(
@@ -72,29 +79,31 @@ def apa_test(
         it with :func:`sclr.read_scalpel` or
         :func:`sclr.bam.recover_apa_from_bam`.
     groupby
-        Column in ``ldata.mod["gene"].obs`` providing cell group labels.
+        Cell-group column, resolved by :func:`sclr._resolvers.resolve_obs_groups`
+        (``ldata.obs`` → ``mod["apa"].obs`` → ``mod["gene"].obs``). Labels
+        are compared as strings, so integer / categorical columns work.
     method
         ``"chi2"`` — χ² on (groups × sites) contingency. Default.
         ``"dirichlet_multinomial"`` or ``"em"`` — DM-LRT (handles
         SCALPEL EM-fractional counts and sparse / shallow regimes).
-        ``"fisher"`` — Fisher exact on top-K sites + "other"
-        column. Slow for K > 5 or large totals — auto-falls-back
-        to χ² then.
+        ``"fisher"`` — Fisher exact on top-K sites + "other" column.
     reference
         If given, one-vs-rest with ``reference`` as ``group_a``.
         ``None`` → all unordered pairs.
     layer
         Layer on ``mod["apa"]`` to read counts from. ``None`` (default)
-        reads ``.X``. Set ``layer="counts"`` to be explicit; use
-        ``layer="proportion"`` only for diagnostics — proportions
-        sum to 1 within gene so the test loses identifiability.
+        reads ``.X``. Must hold non-negative integer-like counts
+        (fractional EM counts are accepted); ``"proportion"`` /
+        ``"log1p"`` layers are rejected by the count gate.
     min_reads
         Minimum total counts at the gene IN EACH GROUP. Genes below
-        threshold on either side are skipped for that comparison.
+        threshold on either side are skipped for that comparison and
+        counted in ``summary["n_skipped_untestable"]``.
     min_sites_per_gene
         Skip genes with fewer than this many registered polyA sites
         (the test on a single site is meaningless — that's just gene
-        expression).
+        expression). Skips are counted in
+        ``summary["n_skipped_min_sites"]``.
     top_k_sites
         Only used when ``method="fisher"``: cap the contingency table
         at top-K sites by pooled count, plus an "other" residual
@@ -104,218 +113,41 @@ def apa_test(
     copy
         Standard semantics.
 
+    Returns
+    -------
+    LongData or None
+        ``ldata`` when ``copy=True``, else ``None``.
+
     Results
     -------
-    Written under ``ldata.mod["apa"].uns[key_added]``::
+    ``ldata.mod["apa"].uns[key_added]`` is the canonical payload
+    (``params`` / ``source_modality="apa"`` / ``feature_axis="gene"`` /
+    ``tables`` / ``summary``) whose ``tables["results"]`` is a DataFrame
+    indexed by ``(gene_id, group_a, group_b)`` with columns
+    ``statistic``, ``p_value``, ``p_adj`` (BH within each pair),
+    ``delta_pi``, ``top_site_id``, ``n_sites_tested``, ``n_reads_a``,
+    ``n_reads_b``, ``test_used``.
 
-        {
-            "params": {...},
-            "results": pd.DataFrame indexed by (gene_id, group_a, group_b)
-                       with columns [statistic, p_value, p_adj,
-                                     delta_pi, top_site_id?,
-                                     n_sites_tested, n_reads_a,
-                                     n_reads_b, test_used]
-        }
+    A (gene, pair) that fails a coverage filter, or whose contingency
+    table is degenerate, is **absent** from the table rather than
+    recorded as NaN — so "not in the table" never means "tested and not
+    significant". ``summary`` carries the per-reason skip counts.
     """
-    if copy:
-        ldata = ldata.copy()
-
-    if "apa" not in ldata.mod:
-
-
-        raise ValueError("tl.apa_test requires modality 'apa'.")
-    apa_ad = ldata.mod["apa"]
-
-    if "gene_id" not in apa_ad.var.columns:
-        raise ValueError(
-            "tl.apa_test requires var['gene_id'] on the 'apa' modality. "
+    return _composition_test(
+        ldata, groupby,
+        modality="apa",
+        caller="tl.apa_test",
+        gene_id_hint=(
             "read_scalpel and bam.recover_apa_from_bam both populate it; "
             "if you attached an apa AnnData manually, ensure the column "
             "is present."
-        )
-    if groupby not in ldata.mod["gene"].obs.columns:
-        raise ValueError(
-            f"tl.apa_test: groupby={groupby!r} not in gene.obs.columns."
-        )
-    # Resolve method alias.
-    method_resolved = "dirichlet_multinomial" if method == "em" else method
-    if method_resolved not in ("chi2", "dirichlet_multinomial", "fisher"):
-        raise ValueError(
-            f"tl.apa_test: method={method!r}; expected one of "
-            f"{{chi2, dirichlet_multinomial, em, fisher}}."
-        )
-
-    # Counts matrix — chi² / Fisher / DM are all count-based tests.
-    X_dense = resolve_counts_matrix(
-        apa_ad, layer,
-        caller="tl.apa_test",
-        require_nonnegative_int=True,
+        ),
+        method=method, reference=reference, layer=layer,
+        min_reads=min_reads, min_sites_per_gene=min_sites_per_gene,
+        top_k_sites=top_k_sites, key_added=key_added, copy=copy,
     )
-
-    groups = resolve_obs_groups(ldata, groupby, modality="apa").to_numpy()
-    group_labels = sorted(pd.unique(groups).tolist())
-    if len(group_labels) < 2:
-        raise ValueError(
-            f"tl.apa_test: need ≥2 groups in obs[{groupby!r}]; got "
-            f"{group_labels!r}."
-        )
-    pairs = resolve_group_pairs(group_labels, reference)
-
-    gene_to_idx = gene_tx_groups(apa_ad.var["gene_id"])
-    site_ids = list(apa_ad.var_names)
-
-    rows: list[dict] = []
-    for gene, idx in gene_to_idx.items():
-        if not gene:
-            # Sites with empty gene_id (intergenic / unmapped) — skip.
-            continue
-        if len(idx) < min_sites_per_gene:
-            continue
-        gene_counts = X_dense[:, idx]
-        for g_a, g_b in pairs:
-            mask_a = (groups == g_a)
-            mask_b = (groups == g_b)
-            if not mask_a.any() or not mask_b.any():
-                continue
-            row = _apa_one_gene(
-                gene_counts=gene_counts,
-                mask_a=mask_a, mask_b=mask_b,
-                method=method_resolved,
-                min_reads=min_reads,
-                top_k_sites=top_k_sites,
-                site_ids=[site_ids[int(i)] for i in idx],
-            )
-            if row is None:
-                continue
-            row["gene_id"] = gene
-            row["group_a"] = g_a
-            row["group_b"] = g_b
-            rows.append(row)
-
-    if rows:
-        df = pd.DataFrame(rows)
-        df = apply_bh_per_pair(df, p_col="p_value")
-        ordered_cols = [
-            "gene_id", "group_a", "group_b",
-            "statistic", "p_value", "p_adj", "delta_pi",
-            "top_site_id", "n_sites_tested",
-            "n_reads_a", "n_reads_b", "test_used",
-        ]
-        keep = [c for c in ordered_cols if c in df.columns]
-        df = df[keep].set_index(["gene_id", "group_a", "group_b"])
-    else:
-        df = pd.DataFrame(
-            columns=["statistic", "p_value", "p_adj", "delta_pi",
-                     "top_site_id", "n_sites_tested",
-                     "n_reads_a", "n_reads_b", "test_used"]
-        )
-
-    if df.index.name is None and not isinstance(df.index, pd.MultiIndex):
-        df.index = pd.Index(df.index, name="gene_id")
-    from sclr._resolvers import write_uns_payload
-    write_uns_payload(
-        apa_ad,
-        key_added,
-        params={
-            "method": method,
-            "groupby": groupby,
-            "reference": reference,
-            "layer": layer,
-            "min_reads": min_reads,
-            "min_sites_per_gene": min_sites_per_gene,
-            "top_k_sites": top_k_sites,
-        },
-        tables={"results": df},
-        source_modality="apa",
-        feature_axis="gene",
-    )
-    return ldata if copy else None
 
 
 # ---------------------------------------------------------------------------
-# Internals
+# Shared kernel (also drives tl.alt_tss_test / tl.alt_tes_test)
 # ---------------------------------------------------------------------------
-
-
-def _apa_one_gene(
-    *,
-    gene_counts: np.ndarray,
-    mask_a: np.ndarray,
-    mask_b: np.ndarray,
-    method: str,
-    min_reads: int,
-    top_k_sites: int,
-    site_ids: list[str],
-) -> Optional[dict]:
-    """Run the chosen test for one gene's (cells × sites) submatrix."""
-    counts_a = gene_counts[mask_a].sum(axis=0)
-    counts_b = gene_counts[mask_b].sum(axis=0)
-    n_a = float(counts_a.sum())
-    n_b = float(counts_b.sum())
-    if n_a < min_reads or n_b < min_reads:
-        return None
-
-    if method == "chi2":
-        res = _dtu_chi2(gene_counts, mask_a, mask_b)
-        if res is None:
-            return None
-        # Repack to "apa" naming + add reads / test_used / top_site_id.
-        delta = (
-            counts_b / max(n_b, 1e-12) - counts_a / max(n_a, 1e-12)
-        )
-        j = int(np.abs(delta).argmax())
-        return {
-            "statistic": res["statistic"],
-            "p_value": res["p_value"],
-            "delta_pi": res["effect_size"],
-            "top_site_id": site_ids[j],
-            "n_sites_tested": int(gene_counts.shape[1]),
-            "n_reads_a": n_a,
-            "n_reads_b": n_b,
-            "test_used": "chi2",
-        }
-
-    if method == "dirichlet_multinomial":
-        res = _dtu_dirichlet_multinomial(gene_counts, mask_a, mask_b)
-        if res is None:
-            return None
-        delta = (
-            counts_b / max(n_b, 1e-12) - counts_a / max(n_a, 1e-12)
-        )
-        j = int(np.abs(delta).argmax())
-        return {
-            "statistic": res["statistic"],
-            "p_value": res["p_value"],
-            "delta_pi": res["effect_size"],
-            "top_site_id": site_ids[j],
-            "n_sites_tested": int(gene_counts.shape[1]),
-            "n_reads_a": n_a,
-            "n_reads_b": n_b,
-            "test_used": "dirichlet_multinomial",
-        }
-
-    if method == "fisher":
-        # Reuse DIE's top-K + Fisher path, then repack naming.
-        res = _die_one_gene(
-            a_per_iso=counts_a,
-            b_per_iso=counts_b,
-            tx_subset_ids=site_ids,
-            top_k_isoforms=top_k_sites,
-            method="fisher",
-            fisher_max_total=50_000,
-        )
-        if res is None:
-            return None
-        return {
-            "statistic": res["statistic"]
-                if not pd.isna(res["statistic"]) else np.nan,
-            "p_value": res["p_value"],
-            "delta_pi": res["delta_pi"],
-            "top_site_id": res["top_isoform_id"],
-            "n_sites_tested": res["n_isoforms_tested"],
-            "n_reads_a": n_a,
-            "n_reads_b": n_b,
-            "test_used": res["test_used"],
-        }
-
-    return None

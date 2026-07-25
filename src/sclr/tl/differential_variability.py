@@ -13,7 +13,7 @@ This is **distinct** from :func:`tl.dtu(method='dirichlet_multinomial')`:
 - ``tl.differential_variability`` tests whether the *cell-to-cell
   dispersion* differs (one ρ per group, plus their difference).
 
-Both share the Minka DM fitter from :mod:`sclr._stats._dm`.
+Both share the Minka DM fitter from :mod:`sclr._stats._models`.
 
 Storage: feature axis is gene → results land in
 ``ldata.mod["gene"].uns[key_added]``. Selected summaries are mirrored onto
@@ -31,17 +31,36 @@ from sclr._resolvers import (
     mirror_feature_summary,
     resolve_counts_matrix,
     resolve_gene_groups,
+    resolve_group_labels,
     resolve_modality,
-    resolve_obs_groups,
     write_uns_payload,
 )
-from sclr._stats._coverage import gene_passes_coordination_filter
-from sclr._stats._dm import rho_only
-from sclr._stats._fdr import bh_fdr
+from sclr._stats._usage import gene_passes_coordination_filter
+from sclr._stats._models import rho_only
+from sclr._stats._testing import bh_fdr
 from lrdata import LongData
 
 
 __all__ = ["differential_variability"]
+
+
+# Column order *and* dtype of the per_feature table, so the no-result
+# case is schema-identical to a populated one.
+_PER_FEATURE_DTYPES = {
+    "rho_a": np.float64,
+    "rho_b": np.float64,
+    "delta_rho": np.float64,
+    "n_cells_a": np.int64,
+    "n_cells_b": np.int64,
+    "p_value": np.float64,
+    "p_adj": np.float64,
+    "n_null_valid": np.int64,
+    "significant": bool,
+    "direction": object,
+}
+
+# A permutation null this thin cannot support a two-sided p-value.
+_MIN_NULL_REPLICATES = 10
 
 
 def differential_variability(
@@ -95,6 +114,30 @@ def differential_variability(
         Result key under ``ldata.mod["gene"].uns``.
     copy
         Standard scLR semantics.
+
+    Returns
+    -------
+    LongData or None
+        ``ldata`` if ``copy=True``, else ``None``.
+
+    Notes
+    -----
+    The payload is written to ``ldata.mod["gene"].uns[key_added]`` with
+    a single table, ``tables["per_feature"]``, indexed by ``feature_id``
+    with columns ``rho_a, rho_b, delta_rho, n_cells_a, n_cells_b,
+    p_value, p_adj, n_null_valid, significant, direction``.
+    ``direction`` is ``"ns"``, ``"<group_b>><group_a>"`` or
+    ``"<group_a>><group_b>"``. ``delta_rho``, ``p_adj`` and
+    ``direction`` are also mirrored onto ``gene.var`` as
+    ``diffvar_delta_rho`` / ``diffvar_p_adj`` / ``diffvar_direction``.
+
+    A gene reaches the table only if both conditions clear
+    ``min_cells_per_group``, both observed DM fits return a ρ, and at
+    least 10 permutation replicates yielded a Δρ. ``summary`` counts
+    each of those three drop-outs separately
+    (``n_features_skipped_low_cells``, ``n_features_skipped_fit_failed``,
+    ``n_features_skipped_unstable_null``) so an absent gene is never
+    read as a null result.
     """
     if copy:
         ldata = ldata.copy()
@@ -119,7 +162,10 @@ def differential_variability(
         require_nonnegative_int=True,
     )
     gene_groups = resolve_gene_groups(tx_ad)
-    labels = resolve_obs_groups(ldata, condition, modality="transcript").astype(str).to_numpy()
+    labels = resolve_group_labels(
+        ldata, condition, caller="tl.differential_variability",
+        modality="transcript",
+    )
     mask_a = labels == str(group_a)
     mask_b = labels == str(group_b)
     if not mask_a.any() or not mask_b.any():
@@ -145,21 +191,23 @@ def differential_variability(
     )
 
     rows: list[dict] = []
+    n_skipped_low_cells = 0
+    n_skipped_fit_failed = 0
+    n_skipped_unstable_null = 0
     for gene_id in tested_genes:
-        idx = gene_groups[gene_id]
-        c_all = counts[:, idx]
-        totals = c_all.sum(axis=1)
-        valid_a = mask_a & (totals >= min_total_count)
-        valid_b = mask_b & (totals >= min_total_count)
-        ca = c_all[valid_a]
-        cb = c_all[valid_b]
+        c_all = counts[:, gene_groups[gene_id]]
+        covered = c_all.sum(axis=1) >= min_total_count
+        ca = c_all[mask_a & covered]
+        cb = c_all[mask_b & covered]
         if ca.shape[0] < min_cells_per_group or cb.shape[0] < min_cells_per_group:
+            n_skipped_low_cells += 1
             continue
-        # max_iter must match the null replicates below (200) so the
-        # observed and permuted ρ estimators are identically converged.
+        # Pin max_iter so the observed and permuted ρ come from
+        # identically-truncated Minka fits.
         ra = rho_only(ca, min_cells=min_cells_per_group, max_iter=200)
         rb = rho_only(cb, min_cells=min_cells_per_group, max_iter=200)
         if ra is None or rb is None:
+            n_skipped_fit_failed += 1
             continue
         delta_obs = rb - ra
 
@@ -168,13 +216,14 @@ def differential_variability(
         null_deltas: list[float] = []
         for _ in range(n_perms):
             perm_idx = rng.permutation(len(combined))
-            pa = combined[perm_idx[:n_a]]
-            pb = combined[perm_idx[n_a:]]
-            ra_p = rho_only(pa, min_cells=min_cells_per_group, max_iter=200)
-            rb_p = rho_only(pb, min_cells=min_cells_per_group, max_iter=200)
+            ra_p = rho_only(combined[perm_idx[:n_a]],
+                            min_cells=min_cells_per_group, max_iter=200)
+            rb_p = rho_only(combined[perm_idx[n_a:]],
+                            min_cells=min_cells_per_group, max_iter=200)
             if ra_p is not None and rb_p is not None:
                 null_deltas.append(rb_p - ra_p)
-        if len(null_deltas) < 10:
+        if len(null_deltas) < _MIN_NULL_REPLICATES:
+            n_skipped_unstable_null += 1
             continue
         null_arr = np.asarray(null_deltas)
         pval = float(
@@ -204,20 +253,20 @@ def differential_variability(
                 f"{group_a}>{group_b}",
             ),
         )
-        per = per[[
-            "rho_a", "rho_b", "delta_rho", "n_cells_a", "n_cells_b",
-            "p_value", "p_adj", "n_null_valid", "significant", "direction",
-        ]]
+        per = per[list(_PER_FEATURE_DTYPES)]
     else:
-        per = pd.DataFrame(columns=[
-            "rho_a", "rho_b", "delta_rho", "n_cells_a", "n_cells_b",
-            "p_value", "p_adj", "n_null_valid", "significant", "direction",
-        ], index=pd.Index([], name="feature_id"))
+        per = pd.DataFrame(
+            {col: pd.Series(dtype=dt) for col, dt in _PER_FEATURE_DTYPES.items()},
+            index=pd.Index([], name="feature_id"),
+        )
 
     summary = {
         "n_features_tested": int(len(tested_genes)),
         "n_features_with_test": int(len(per)),
-        "n_features_significant": int(per["significant"].sum()) if len(per) else 0,
+        "n_features_significant": int(per["significant"].sum()),
+        "n_features_skipped_low_cells": n_skipped_low_cells,
+        "n_features_skipped_fit_failed": n_skipped_fit_failed,
+        "n_features_skipped_unstable_null": n_skipped_unstable_null,
         "group_a": str(group_a),
         "group_b": str(group_b),
         "condition": str(condition),
@@ -236,7 +285,10 @@ def differential_variability(
             "n_perms": n_perms,
             "fdr_threshold": fdr_threshold,
             "coordination_filter": coordination_filter,
-            "random_state": int(random_state) if isinstance(random_state, int) else None,
+            "random_state": (
+                int(random_state) if isinstance(random_state, int)
+                else "<numpy.random.Generator>"
+            ),
         },
         tables={"per_feature": per},
         source_modality="transcript",

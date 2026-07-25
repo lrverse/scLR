@@ -4,11 +4,18 @@ Two methods that both write the embedding to ``ldata.obsm[key_added]``:
 
 - ``"concat_pca"`` (default): concatenate the per-modality matrices
   (read from each modality's chosen layer or .X), run PCA via scanpy.
-  Always available — only depends on scanpy.
+  Always available — only depends on scanpy. Missing values are
+  **mean-imputed** (see :func:`joint_embedding`); PCA cannot consume
+  ``NaN``.
 - ``"mofa"``: MOFA+ (Argelaguet et al. 2020) Bayesian group factor
   analysis via :mod:`mofapy2`. Lazy-imported; install with
-  ``pip install sclr[mofa]``. Also writes per-modality loadings
-  (``W``) and variance-explained tables to ``ldata.uns[key_added]``.
+  ``pip install sclr[mofa]``. Handles missing values natively inside
+  the ELBO instead of imputing them, and additionally writes
+  per-modality loadings (``W``) and variance-explained tables to
+  ``ldata.uns[key_added]``.
+
+Both methods pair cells **positionally** across modalities, which is
+exactly what LongData's shared-``obs_names`` invariant guarantees.
 
 For Weighted Nearest Neighbors (Hao 2021 / Seurat v4 WNN) across
 ``k ≥ 2`` modalities, call :func:`sclr.tl.wnn` directly — its
@@ -18,12 +25,14 @@ dense embedding matrix, so it has its own dedicated entry point.
 
 from __future__ import annotations
 
+import warnings
 from typing import Literal, Mapping, Optional, Sequence, Union
 
 import numpy as np
 import scanpy as sc
 import scipy.sparse as sp
 
+from sclr._resolvers import resolve_modality
 from lrdata import LongData
 
 JointEmbeddingMethod = Literal["concat_pca", "mofa"]
@@ -67,30 +76,50 @@ def joint_embedding(
         data). A single string applies to all modalities; a sequence
         aligns with ``modalities`` order; a mapping is keyed by
         modality name. Valid values: ``"gaussian"``, ``"poisson"``
-        (raw counts), ``"bernoulli"`` (binary). Ignored when
-        ``method="concat_pca"``.
+        (raw counts), ``"bernoulli"`` (binary). Rejected with a
+        ``ValueError`` when ``method="concat_pca"``.
     key_added
-        Written to ``ldata.obsm[key_added]``. For MOFA, also written
-        to ``ldata.uns[key_added]`` with keys ``W`` (dict of
-        per-modality loadings), ``r2_total`` and ``r2_per_factor``
-        (variance explained), and ``params``.
+        Written to ``ldata.obsm[key_added]`` and mirrored onto
+        ``ldata.mod['gene'].obsm[key_added]`` (same array, so scanpy
+        tools that take an AnnData can consume it). Provenance goes to
+        ``ldata.uns[key_added]``, always carrying ``method``,
+        ``modalities`` and ``params``; the MOFA branch adds ``W`` (dict
+        of per-modality loadings), ``r2_total`` / ``r2_per_factor``
+        (variance explained), ``likelihoods``, ``n_factors_active`` and
+        ``n_factors_requested``, the concat_pca branch adds
+        ``n_features`` and ``n_missing_imputed``.
+
+    Notes
+    -----
+    Missing values (``NaN`` — e.g. PSI on the ``event`` modality under
+    insufficient coverage) are handled differently per method:
+
+    - ``concat_pca`` z-scores each feature over its **observed** entries
+      only and then sets missing entries to the feature mean (``0`` in
+      z-space), because PCA has no missing-data model. The number of
+      imputed entries is recorded in
+      ``ldata.uns[key_added]['n_missing_imputed']`` — a large count
+      means the embedding leans on imputation and ``method="mofa"``
+      is the better choice.
+    - ``mofa`` passes ``NaN`` straight through: mofapy2 skips missing
+      entries inside the ELBO, which is its main advantage here.
 
     Raises
     ------
     ValueError
-        Any modality in ``modalities`` is absent.
+        Any modality in ``modalities`` is absent; ``likelihoods`` given
+        with ``method="concat_pca"``; ``layer`` missing on a modality;
+        ``method="wnn"`` (removed — use :func:`sclr.tl.wnn` directly);
+        unknown ``method``.
     ImportError
-        ``method="mofa"`` and ``mofapy2`` not installed.
-    ValueError
-        ``method="wnn"`` — removed; use :func:`sclr.tl.wnn` directly.
+        ``method="mofa"`` and ``mofapy2`` not installed. Never falls
+        back to another method.
     """
     if copy:
         ldata = ldata.copy()
 
     for m in modalities:
-        if m not in ldata.mod:
-
-            raise ValueError("tl.joint_embedding" + f" requires modality {m!r}.")
+        resolve_modality(ldata, m)
 
     if method == "concat_pca":
         if likelihoods is not None:
@@ -98,7 +127,7 @@ def joint_embedding(
                 "tl.joint_embedding: `likelihoods` is MOFA-only; "
                 "drop it when method='concat_pca'."
             )
-        emb = _concat_pca(ldata, modalities, n_components, layer)
+        emb = _concat_pca(ldata, modalities, n_components, layer, key_added)
     elif method == "mofa":
         emb = _mofa(
             ldata, modalities, n_components, layer, likelihoods, key_added,
@@ -114,15 +143,52 @@ def joint_embedding(
             f"tl.joint_embedding: method={method!r} unknown."
         )
 
-    # Store on the MuData root and on the gene modality for scanpy compat
+    # Cells are paired positionally — LongData guarantees identical
+    # obs_names ordering between the container and every modality.
     ldata.obsm[key_added] = emb
-    ldata.mod["gene"].obsm[key_added] = emb
+    resolve_modality(ldata, "gene").obsm[key_added] = emb
     return ldata if copy else None
 
 
+def _pull_matrix(
+    ldata: LongData, modality: str, layer: Optional[str], caller: str,
+) -> np.ndarray:
+    """Dense ``.X`` / ``.layers[layer]`` of one modality, ``NaN`` kept."""
+    ad = resolve_modality(ldata, modality)
+    if layer is None:
+        X = ad.X
+    else:
+        if layer not in ad.layers:
+            raise ValueError(
+                f"tl.joint_embedding({caller}): layer {layer!r} not on "
+                f"modality {modality!r} (have: {list(ad.layers)!r})."
+            )
+        X = ad.layers[layer]
+    return X.toarray() if sp.issparse(X) else np.asarray(X)
+
+
 # ---------------------------------------------------------------------------
-# concat_pca — minimum-dep fallback
+# concat_pca — scanpy-only path
 # ---------------------------------------------------------------------------
+
+
+def _zscore_observed(X: np.ndarray) -> tuple[np.ndarray, int]:
+    """Per-feature z-score over observed entries, ``NaN`` → feature mean.
+
+    Returns ``(z, n_missing)``. Moments are computed from the observed
+    entries alone, so one missing value no longer poisons the whole
+    feature; missing entries then land on ``0``, the feature mean in
+    z-space. A feature with no observed entry becomes all-zero.
+    """
+    observed = ~np.isnan(X)
+    n_observed = observed.sum(axis=0)
+    denom = np.maximum(n_observed, 1)
+    mean = np.where(observed, X, 0.0).sum(axis=0) / denom
+    var = np.where(observed, (X - mean) ** 2, 0.0).sum(axis=0) / denom
+    std = np.sqrt(var)
+    std = np.where(std > 0, std, 1.0)
+    z = np.where(observed, (X - mean) / std, 0.0)
+    return z.astype(np.float32), int(X.size - observed.sum())
 
 
 def _concat_pca(
@@ -130,28 +196,17 @@ def _concat_pca(
     modalities: Sequence[str],
     n_components: int,
     layer: Optional[str],
+    key_added: str,
 ) -> np.ndarray:
     blocks = []
+    n_missing = 0
     for m in modalities:
-        ad = ldata.mod[m]
-        if layer is None:
-            X = ad.X
-        else:
-            if layer not in ad.layers:
-                raise ValueError(
-                    f"tl.joint_embedding(concat_pca): layer {layer!r} not "
-                    f"on modality {m!r}."
-                )
-            X = ad.layers[layer]
-        X_dense = X.toarray() if sp.issparse(X) else np.asarray(X)
-        # z-score per feature (within modality) to balance variance scales
-        std = X_dense.std(axis=0, ddof=0)
-        std = np.where(std > 0, std, 1.0)
-        X_norm = (X_dense - X_dense.mean(axis=0)) / std
-        # replace any NaN (from event modality) with zero — well-defined
-        # imputation that keeps PCA happy
-        X_norm = np.nan_to_num(X_norm, nan=0.0)
-        blocks.append(X_norm.astype(np.float32))
+        # z-score within modality so the block variances are comparable
+        block, missing = _zscore_observed(
+            _pull_matrix(ldata, m, layer, "concat_pca")
+        )
+        blocks.append(block)
+        n_missing += missing
     concat = np.hstack(blocks)
     # scanpy/sklearn arpack requires n_comps < min(n_samples, n_features).
     n_comp = min(n_components, concat.shape[1] - 1, concat.shape[0] - 1)
@@ -159,6 +214,13 @@ def _concat_pca(
         raise ValueError(
             "tl.joint_embedding(concat_pca): too few features / cells for PCA."
         )
+    ldata.uns[key_added] = {
+        "method": "concat_pca",
+        "modalities": list(modalities),
+        "n_features": {m: int(b.shape[1]) for m, b in zip(modalities, blocks)},
+        "n_missing_imputed": n_missing,
+        "params": {"layer": layer, "n_components": int(n_comp)},
+    }
     pca = sc.tl.pca(concat, n_comps=n_comp, return_info=False)
     return np.asarray(pca, dtype=np.float32)
 
@@ -252,22 +314,11 @@ def _mofa(
     data_mat: list[list[np.ndarray]] = []
     feature_names: list[list[str]] = []
     for m in modalities:
-        ad = ldata.mod[m]
-        if layer is None:
-            X = ad.X
-        else:
-            if layer not in ad.layers:
-                raise ValueError(
-                    f"tl.joint_embedding(mofa): layer {layer!r} not on "
-                    f"modality {m!r}."
-                )
-            X = ad.layers[layer]
-        X_dense = X.toarray() if sp.issparse(X) else np.asarray(X)
-        # MOFA wants float; do NOT nan_to_num — mofapy2 skips missing
-        # entries inside the ELBO natively (this is one of its core
-        # advantages over concat_pca).
-        data_mat.append([X_dense.astype(np.float64)])
-        feature_names.append(list(ad.var_names))
+        # NaN is passed through deliberately: mofapy2 skips missing
+        # entries inside the ELBO, which concat_pca cannot do.
+        X = _pull_matrix(ldata, m, layer, "mofa")
+        data_mat.append([X.astype(np.float64)])
+        feature_names.append(list(resolve_modality(ldata, m).var_names))
 
     # n_components is an *upper bound*; ARD prunes dead factors during
     # training. Cap at n_obs - 1 so the rank constraint holds.
@@ -312,14 +363,13 @@ def _mofa(
     #    raises RuntimeWarnings at S∈{0,1} although the limit is 0;
     #    mute these benign numerical warnings rather than letting them
     #    pollute the caller's stream every iteration.
-    import warnings as _warnings
     try:
-        with _warnings.catch_warnings():
-            _warnings.filterwarnings(
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
                 "ignore", category=RuntimeWarning,
                 message="divide by zero encountered in log",
             )
-            _warnings.filterwarnings(
+            warnings.filterwarnings(
                 "ignore", category=RuntimeWarning,
                 message="invalid value encountered in multiply",
             )
@@ -357,7 +407,7 @@ def _mofa(
             "ard_factors": True,
             "ard_weights": True,
             "convergence_mode": "fast",
-            "mofapy2_version": _safe_mofapy2_version(),
+            "mofapy2_version": _mofapy2_version(),
         },
     }
     return Z
@@ -380,7 +430,9 @@ def _mofa_variance_explained(
       reporting convention.
 
     All sums skip ``NaN`` cells (mofapy2's native missing-data
-    handling), matching the ELBO bookkeeping.
+    handling), matching the ELBO bookkeeping. A view whose observed
+    entries carry no variance at all reports ``r2_total = 0`` and an
+    all-zero ``r2_per_factor`` (the ratio is otherwise 0/0).
     """
     Z = np.asarray(ep.model.getNodes()["Z"].getExpectation(), dtype=np.float64)
     W_list = ep.model.getNodes()["W"].getExpectation()
@@ -409,7 +461,7 @@ def _mofa_variance_explained(
     return r2_total, r2_per_factor
 
 
-def _safe_mofapy2_version() -> str:
-    """Best-effort mofapy2 version string for provenance."""
-    import mofapy2  # already imported above; cheap re-import for version
-    return getattr(mofapy2, "__version__", "unknown")
+def _mofapy2_version() -> str:
+    """mofapy2 version string for provenance."""
+    import mofapy2  # already in sys.modules by the time this is called
+    return str(mofapy2.__version__)

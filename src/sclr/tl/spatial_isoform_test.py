@@ -6,17 +6,21 @@ non-random** way across a tissue, given coordinates in
 
 - ``method='moran'`` (default, native) — Moran's I with permutation
   null on a K-nearest-neighbour spatial weight matrix. NaN-tolerant.
-  Optional cluster-aware permutation (per Slide-tags [49]) constrains
-  the shuffle to within-cell-type, stripping global cell-type spatial
-  patterns from the p-value.
-- ``method='hsic-ir' / 'hsic-ic' / 'hsic-gc' / 'glmm'`` — delegated to
+  Optional cluster-aware permutation constrains the shuffle to
+  within-cell-type, stripping global cell-type spatial patterns from
+  the p-value.
+- ``method='hsic-ir' / 'hsic-ic' / 'hsic-gc'`` — delegated to
   :mod:`sclr.ext.splisosm` (the published SPLISOSM implementation,
   Su et al. Nat Biotech 2026). Requires the optional ``[spatial]``
   extras; raises ``ImportError`` with install hint if missing — no
   silent fallback.
+- ``method='glmm'`` — accepted by the argument validator but not
+  implemented: SPLISOSM's GLMM path is upstream-only, so the call
+  raises :class:`NotImplementedError` (installing ``[spatial]`` does
+  not enable it).
 
 Storage: results land on the **feature-axis** modality (``gene`` for
-HSIC-IR on transcripts grouped by gene; ``event`` for event-level
+transcript-level tests grouped by gene; ``event`` for event-level
 tests; ``junction`` for junction-level tests).
 """
 
@@ -35,12 +39,12 @@ from sclr._resolvers import (
     resolve_obs_groups,
     write_uns_payload,
 )
-from sclr._stats._fdr import bh_fdr
+from sclr._stats._testing import bh_fdr
 from sclr._stats._spatial import (
     knn_spatial_weights,
     morans_I_permutation_p,
 )
-from sclr._stats._topology import (
+from sclr._stats._usage import (
     dominant_fraction_matrix,
     dominant_tx_per_gene,
 )
@@ -54,19 +58,19 @@ _MORAN = "moran"
 _HSIC_METHODS = ("hsic-ir", "hsic-ic", "hsic-gc")
 _VALID_METHODS = (_MORAN, *_HSIC_METHODS, "glmm")
 
+# tested modality -> modality the results are stored on
+_FEATURE_AXIS = {"transcript": "gene", "event": "event", "junction": "junction"}
+
 
 def _build_feature_matrix(
-    ldata: LongData, *, modality: str, group_iso_by: Optional[str],
-    layer: Optional[str], min_total_count: int,
-) -> tuple[pd.DataFrame, str]:
+    ldata: LongData, *, modality: str, layer: Optional[str],
+    min_total_count: int,
+) -> pd.DataFrame:
     """Build the (cells × features) matrix appropriate for spatial Moran.
 
-    Returns
-    -------
-    (feature_matrix, feature_axis)
-        ``feature_axis`` is the modality on which the result should
-        be stored (gene for transcript-grouped tests; event / junction
-        otherwise).
+    For ``modality="transcript"`` this is the per-gene dominant-isoform
+    fraction (feature axis = gene); for ``event`` / ``junction`` it is
+    the modality's own matrix taken as-is.
     """
     if modality == "transcript":
         tx_ad = resolve_modality(ldata, "transcript")
@@ -75,33 +79,19 @@ def _build_feature_matrix(
         dom = dominant_tx_per_gene(
             tx_ad, counts_layer=layer, gene_groups=gene_groups,
         )
-        fm = dominant_fraction_matrix(
+        return dominant_fraction_matrix(
             tx_ad, counts_layer=layer, gene_groups=gene_groups,
             dominant_tx=dom, min_total_count=min_total_count,
             genes=list(gene_ad.var_names),
         )
-        return fm, "gene"
-    if modality == "event":
-        ad = resolve_modality(ldata, "event")
+    if modality in ("event", "junction"):
+        ad = resolve_modality(ldata, modality)
         X = ad.X if layer is None else ad.layers[layer]
         arr = X.toarray() if sp.issparse(X) else np.asarray(X)
-        fm = pd.DataFrame(
+        return pd.DataFrame(
             np.asarray(arr, dtype=np.float64),
             index=ad.obs_names, columns=ad.var_names,
         )
-        return fm, "event"
-    if modality == "junction":
-        ad = resolve_modality(ldata, "junction")
-        if layer is None:
-            X = ad.X
-        else:
-            X = ad.layers[layer]
-        arr = X.toarray() if sp.issparse(X) else np.asarray(X)
-        fm = pd.DataFrame(
-            np.asarray(arr, dtype=np.float64),
-            index=ad.obs_names, columns=ad.var_names,
-        )
-        return fm, "junction"
     raise ValueError(
         f"spatial_isoform_test: unsupported modality={modality!r}."
     )
@@ -112,9 +102,9 @@ def _resolve_spatial_coords(
 ) -> np.ndarray:
     """Extract a (n_cells, 2) coordinate matrix from the obsm slot.
 
-    Per Principle 12 the function never fabricates coordinates; if
-    ``spatial_key`` is absent in both the modality and the top-level
-    LongData obsm, it raises with a precise error.
+    Never fabricates coordinates; if ``spatial_key`` is absent in the
+    modality, the top-level LongData and the gene modality alike, it
+    raises with a precise error.
     """
     ad = resolve_modality(ldata, modality)
     if spatial_key in ad.obsm:
@@ -168,7 +158,6 @@ def _run_native_moran(
 
 
 def _run_splisosm(
-    feature_matrix: pd.DataFrame,
     *,
     coords: np.ndarray,
     method: str,
@@ -180,8 +169,11 @@ def _run_splisosm(
 ) -> pd.DataFrame:
     """Pass-through to ``sclr.ext.splisosm`` for the HSIC kernels.
 
-    SPLISOSM owns the kernel arithmetic — we just adapt the result
-    table to the scLR canonical column shape.
+    SPLISOSM owns the kernel arithmetic; this only adapts the returned
+    table to the scLR canonical column shape (``feature_id`` /
+    ``method`` / ``statistic`` / ``p_value``) and raises when the
+    installed version emits something that cannot be matched back to
+    features.
     """
     from sclr.ext.splisosm import hsic_test
     raw = hsic_test(
@@ -194,8 +186,9 @@ def _run_splisosm(
         random_state=random_state,
     )
     if "feature_id" not in raw.columns:
-        if raw.index.name and raw.index.name in ("feature_id", "gene_id", "event_id"):
-            raw = raw.reset_index().rename(columns={raw.index.name: "feature_id"})
+        idx_name = raw.index.name
+        if idx_name in ("feature_id", "gene_id", "event_id"):
+            raw = raw.reset_index().rename(columns={idx_name: "feature_id"})
         else:
             raise ValueError(
                 "spatial_isoform_test: splisosm output must carry a "
@@ -213,8 +206,7 @@ def _run_splisosm(
         )
     raw["method"] = method
     keep = ["feature_id", "method", "statistic", "p_value"]
-    raw = raw[[c for c in keep if c in raw.columns]]
-    return raw
+    return raw[[c for c in keep if c in raw.columns]]
 
 
 def spatial_isoform_test(
@@ -247,9 +239,10 @@ def spatial_isoform_test(
         per-junction proportion / CLR (feature axis = junction).
     method
         ``"moran"`` (default) — native Moran's-I with KNN weights.
-        ``"hsic-ir"`` / ``"hsic-ic"`` / ``"hsic-gc"`` / ``"glmm"`` —
-        delegated to SPLISOSM via :mod:`sclr.ext.splisosm`. Requires
-        the ``[spatial]`` extras.
+        ``"hsic-ir"`` / ``"hsic-ic"`` / ``"hsic-gc"`` — delegated to
+        SPLISOSM via :mod:`sclr.ext.splisosm`; requires the
+        ``[spatial]`` extras. ``"glmm"`` is reserved but unimplemented
+        and always raises :class:`NotImplementedError`.
     spatial_key
         ``obsm`` key for coordinates. Looked up in the target modality
         first, then ``ldata.obsm``, then ``gene.obsm``.
@@ -265,18 +258,26 @@ def spatial_isoform_test(
         own analytical null.
     cluster_constrain
         Optional ``obs`` column whose labels constrain the moran
-        permutation (per-cluster shuffle, Slide-tags [49] style).
+        permutation to a within-cluster shuffle, so cluster-driven
+        spatial structure does not by itself produce significance.
     min_total_count
         Per-(cell, gene) total threshold below which the dominant-tx
         fraction is NaN (transcript mode only).
     bandwidth
         SPLISOSM kernel bandwidth; ``None`` uses the package default.
     random_state
-        Seed (int) or pre-built generator.
+        Seed (int) or pre-built generator; ``params['random_state']``
+        echoes the int seed, or ``None`` when a generator was supplied.
+        SPLISOSM only accepts an int seed, so on the HSIC paths a seed is
+        drawn from the generator and that drawn value is recorded.
     fdr_threshold
         BH-FDR threshold for the ``significant`` column.
     key_added
-        Result key under the feature-axis modality's ``uns``.
+        Result key under the feature-axis modality's ``uns``. Holds the
+        single table ``tables['per_feature']``, indexed by
+        ``feature_id`` with columns ``method`` / ``statistic`` /
+        ``p_value`` / ``p_adj`` / ``significant`` (moran also adds
+        ``n_valid``).
     copy
         Standard scLR semantics.
     """
@@ -287,10 +288,17 @@ def spatial_isoform_test(
             f"spatial_isoform_test: unknown method={method!r} "
             f"(expected one of {_VALID_METHODS})."
         )
-    feature_matrix, feature_axis = _build_feature_matrix(
-        ldata, modality=modality, group_iso_by="gene",
-        layer=layer, min_total_count=min_total_count,
+    if method == "glmm":
+        raise NotImplementedError(
+            "spatial_isoform_test: method='glmm' requires the SPLISOSM "
+            "GLMM path, which is upstream-only at present. Use "
+            "method='moran' (native) or 'hsic-ir' / 'hsic-ic' / 'hsic-gc' "
+            "(splisosm)."
+        )
+    feature_matrix = _build_feature_matrix(
+        ldata, modality=modality, layer=layer, min_total_count=min_total_count,
     )
+    feature_axis = _FEATURE_AXIS[modality]
     coords = _resolve_spatial_coords(
         ldata, modality=modality, spatial_key=spatial_key,
     )
@@ -307,8 +315,11 @@ def spatial_isoform_test(
         )
 
     rng = (
-        np.random.default_rng(random_state)
-        if not isinstance(random_state, np.random.Generator) else random_state
+        random_state if isinstance(random_state, np.random.Generator)
+        else np.random.default_rng(random_state)
+    )
+    seed = (
+        int(random_state) if isinstance(random_state, (int, np.integer)) else None
     )
 
     cluster_labels = None
@@ -325,58 +336,40 @@ def spatial_isoform_test(
             cluster_labels=cluster_labels,
             rng=rng,
         )
-    elif method in _HSIC_METHODS:
-        # Build the right tensor depending on the kernel; HSIC-IR needs
-        # per-gene isoform ratios, HSIC-IC needs per-transcript counts,
-        # HSIC-GC needs per-gene totals.
+    else:
+        # SPLISOSM takes an int seed only; draw one when the caller handed us
+        # a generator, and record whatever we actually pass on.
+        if seed is None:
+            seed = int(rng.integers(2**31 - 1))
+        # Each HSIC kernel consumes a different tensor: IR per-gene isoform
+        # ratios, IC per-transcript counts, GC per-gene totals.
+        arrays: dict[str, Optional[np.ndarray]] = {
+            "isoform_ratio": None, "isoform_count": None, "gene_count": None,
+        }
         if method == "hsic-ic":
-            tx_ad = resolve_modality(ldata, "transcript")
-            isoform_count = resolve_counts_matrix(
-                tx_ad, layer, caller="spatial_isoform_test(hsic-ic)",
+            arrays["isoform_count"] = resolve_counts_matrix(
+                resolve_modality(ldata, "transcript"), layer,
+                caller="spatial_isoform_test(hsic-ic)",
                 require_nonnegative_int=True,
-            )
-            result = _run_splisosm(
-                feature_matrix, coords=coords, method=method,
-                isoform_count=isoform_count, isoform_ratio=None,
-                gene_count=None, bandwidth=bandwidth,
-                random_state=int(random_state) if isinstance(random_state, int) else 0,
             )
         elif method == "hsic-gc":
-            gene_ad = resolve_modality(ldata, "gene")
-            gene_count = resolve_counts_matrix(
-                gene_ad, layer, caller="spatial_isoform_test(hsic-gc)",
+            arrays["gene_count"] = resolve_counts_matrix(
+                resolve_modality(ldata, "gene"), layer,
+                caller="spatial_isoform_test(hsic-gc)",
                 require_nonnegative_int=True,
             )
-            result = _run_splisosm(
-                feature_matrix, coords=coords, method=method,
-                isoform_count=None, isoform_ratio=None,
-                gene_count=gene_count, bandwidth=bandwidth,
-                random_state=int(random_state) if isinstance(random_state, int) else 0,
+        else:
+            arrays["isoform_ratio"] = _build_isoform_ratio_tensor(
+                ldata, layer=layer,
             )
-        else:  # hsic-ir
-            # SPLISOSM's HSIC-IR expects (n_cells, n_genes, K_max) ratio
-            # tensor with NaN for missing slots — building this is the
-            # caller's responsibility when not in transcript mode.
-            isoform_ratio = _build_isoform_ratio_tensor(ldata, layer=layer)
-            result = _run_splisosm(
-                feature_matrix, coords=coords, method=method,
-                isoform_count=None, isoform_ratio=isoform_ratio,
-                gene_count=None, bandwidth=bandwidth,
-                random_state=int(random_state) if isinstance(random_state, int) else 0,
-            )
-    else:  # glmm
-        raise NotImplementedError(
-            "spatial_isoform_test: method='glmm' requires the SPLISOSM "
-            "GLMM path, which is upstream-only at present. Use "
-            "method='moran' (native) or 'hsic-ir' / 'hsic-ic' / 'hsic-gc' "
-            "(splisosm)."
+        result = _run_splisosm(
+            coords=coords, method=method, bandwidth=bandwidth,
+            random_state=seed, **arrays,
         )
 
     if not result.empty:
         result["p_adj"] = bh_fdr(result["p_value"].to_numpy())
-        result["significant"] = (
-            (result["p_adj"] < fdr_threshold).fillna(False)
-        )
+        result["significant"] = result["p_adj"] < fdr_threshold
         result = result.set_index("feature_id")
     else:
         result = pd.DataFrame(columns=[
@@ -396,9 +389,7 @@ def spatial_isoform_test(
             "cluster_constrain": cluster_constrain,
             "min_total_count": min_total_count,
             "bandwidth": bandwidth,
-            "random_state": (
-                int(random_state) if isinstance(random_state, int) else None
-            ),
+            "random_state": seed,
             "fdr_threshold": fdr_threshold,
         },
         tables={"per_feature": result},
@@ -440,6 +431,5 @@ def _build_isoform_ratio_tensor(
         sub = X[:, cols]
         totals = sub.sum(axis=1)
         mask = totals > 0
-        # Ratios for cells with any coverage, NaN otherwise
         tensor[mask, j, :cols.size] = sub[mask] / totals[mask, None]
     return tensor

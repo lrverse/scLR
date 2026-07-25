@@ -21,10 +21,17 @@ from sclr._resolvers import (
     resolve_group_pairs,
     write_uns_payload,
 )
-from sclr._stats._fdr import apply_bh_per_pair
+from sclr._stats._testing import apply_bh_per_pair
 
 
 __all__ = ["differential_utr3_length"]
+
+
+_ID_COLUMNS = ["gene_id", "group_a", "group_b"]
+_VALUE_COLUMNS = [
+    "median_utr3_a", "median_utr3_b", "delta_utr3",
+    "n_cells_a", "n_cells_b", "statistic", "p_value", "p_adj", "significant",
+]
 
 
 def differential_utr3_length(
@@ -52,8 +59,9 @@ def differential_utr3_length(
     ldata
         :class:`LongData` after :func:`sclr.pp.utr3_length_matrix`.
     groupby
-        Column in ``ldata.obs`` or ``mod["gene"].obs`` defining the
-        groups.
+        Cell-group column, resolved by
+        :func:`sclr._resolvers.resolve_obs_groups` (``ldata.obs`` →
+        ``mod["gene"].obs``).
     layer
         Layer in ``mod["gene"].layers`` holding the UTR3 matrix.
         Default ``"utr3_length"`` (written by
@@ -64,7 +72,7 @@ def differential_utr3_length(
     reference
         Required when ``contrasts="one_vs_rest"``.
     min_cells_per_group
-        Minimum number of cells with a valid UTR3 value in each group
+        Minimum number of cells with a finite UTR3 value in each group
         for the gene to be tested.
     min_delta
         Minimum absolute median UTR3 difference (nt) to consider
@@ -78,6 +86,25 @@ def differential_utr3_length(
     Returns
     -------
     LongData or None
+        ``ldata`` when ``copy=True``, else ``None``.
+
+    Results
+    -------
+    ``ldata.mod["gene"].uns[key_added]`` is the canonical payload; its
+    ``tables["results"]`` is indexed by ``(gene_id, group_a, group_b)``
+    with columns ``median_utr3_a``, ``median_utr3_b``, ``delta_utr3``
+    (= ``median_utr3_a − median_utr3_b``; positive ⇒ group A has the
+    longer 3' UTR), ``n_cells_a``, ``n_cells_b``, ``statistic``,
+    ``p_value``, ``p_adj`` (BH within each pair) and ``significant``
+    (``p_adj < 0.05`` **and** ``|delta_utr3| >= min_delta``).
+
+    A (gene, pair) is **omitted** from the table — not written as NaN —
+    when either group has fewer than ``min_cells_per_group`` finite
+    values, or when every observation on both sides is tied to a single
+    value (Mann–Whitney has no discriminating information there). The
+    two counts are reported in ``summary`` as
+    ``n_skipped_min_cells`` / ``n_skipped_no_variance``, so an absent
+    gene is never mistaken for a tested-and-null gene.
 
     Raises
     ------
@@ -114,16 +141,9 @@ def differential_utr3_length(
     labels = resolve_obs_groups(ldata, groupby, modality="gene").astype(str)
     pairs = resolve_group_pairs(labels, reference=reference, contrasts=contrasts)
 
-    params = {
-        "groupby": groupby,
-        "layer": layer,
-        "contrasts": contrasts,
-        "reference": reference,
-        "min_cells_per_group": min_cells_per_group,
-        "min_delta": min_delta,
-    }
-
-    all_rows = []
+    n_skipped_min_cells = 0
+    n_skipped_no_variance = 0
+    rows = []
     for group_a, group_b in pairs:
         mask_a = (labels == group_a).values
         mask_b = (labels == group_b).values
@@ -131,85 +151,69 @@ def differential_utr3_length(
             col = utr3_mat[:, i]
             vals_a = col[mask_a]
             vals_b = col[mask_b]
-            na = np.isfinite(vals_a)
-            nb = np.isfinite(vals_b)
-            vals_a = vals_a[na]
-            vals_b = vals_b[nb]
+            vals_a = vals_a[np.isfinite(vals_a)]
+            vals_b = vals_b[np.isfinite(vals_b)]
             if len(vals_a) < min_cells_per_group or len(vals_b) < min_cells_per_group:
+                n_skipped_min_cells += 1
                 continue
-            # Mann-Whitney is undefined when every observation is tied to a
-            # single value; skip only that degenerate case, don't mask
-            # other errors.
+            # Mann-Whitney carries no information when every observation is
+            # tied to a single value; skip only that degenerate case, don't
+            # mask other errors.
             if np.ptp(np.concatenate([vals_a, vals_b])) == 0:
+                n_skipped_no_variance += 1
                 continue
             u_stat, p_value = mannwhitneyu(
                 vals_a, vals_b, alternative="two-sided",
             )
             med_a = float(np.median(vals_a))
             med_b = float(np.median(vals_b))
-            delta = med_a - med_b
-            all_rows.append({
+            rows.append({
                 "gene_id": gene_id,
                 "group_a": group_a,
                 "group_b": group_b,
                 "median_utr3_a": med_a,
                 "median_utr3_b": med_b,
-                "delta_utr3": delta,
+                "delta_utr3": med_a - med_b,
                 "n_cells_a": len(vals_a),
                 "n_cells_b": len(vals_b),
                 "statistic": float(u_stat),
                 "p_value": float(p_value),
             })
 
-    if not all_rows:
-        _write_empty(gene_ad, key_added, params=params)
-        return ldata if copy else None
-
-    results = pd.DataFrame(all_rows)
-    # FDR correction per pair
+    results = pd.DataFrame(
+        rows,
+        columns=_ID_COLUMNS
+        + [c for c in _VALUE_COLUMNS if c not in ("p_adj", "significant")],
+    )
     results = apply_bh_per_pair(results, p_col="p_value")
     results["significant"] = (
         (results["p_adj"] < 0.05) & (results["delta_utr3"].abs() >= min_delta)
     )
-
-    results = results.set_index(["gene_id", "group_a", "group_b"])
-
-    summary = {
-        "n_genes_tested": int(results.index.get_level_values("gene_id").nunique()),
-        "n_comparisons": len(results),
-        "n_significant": int(results["significant"].sum()),
-        "method": "Mann-Whitney U",
-    }
+    results = results[_ID_COLUMNS + _VALUE_COLUMNS].set_index(_ID_COLUMNS)
 
     write_uns_payload(
         gene_ad, key_added,
-        params=params,
+        params={
+            "groupby": groupby,
+            "layer": layer,
+            "contrasts": contrasts,
+            "reference": reference,
+            "min_cells_per_group": min_cells_per_group,
+            "min_delta": min_delta,
+        },
         tables={"results": results},
         source_modality="gene",
         feature_axis="gene",
-        summary=summary,
+        summary={
+            "n_genes_tested": int(
+                results.index.get_level_values("gene_id").nunique()
+            ),
+            "n_comparisons": int(len(results)),
+            "n_significant": int(results["significant"].sum()),
+            "n_skipped_min_cells": int(n_skipped_min_cells),
+            "n_skipped_no_variance": int(n_skipped_no_variance),
+            "method": "Mann-Whitney U",
+        },
     )
 
     return ldata if copy else None
-
-
-def _write_empty(gene_ad, key_added: str, params: dict) -> None:
-    from sclr._resolvers import write_uns_payload as _wup
-    results = pd.DataFrame(columns=[
-        "median_utr3_a", "median_utr3_b", "delta_utr3",
-        "n_cells_a", "n_cells_b", "statistic", "p_value",
-        "p_adj", "significant",
-    ], index=pd.MultiIndex(
-        levels=[[], [], []],
-        codes=[[], [], []],
-        names=["gene_id", "group_a", "group_b"],
-    ))
-    _wup(
-        gene_ad, key_added,
-        params=params,
-        tables={"results": results},
-        source_modality="gene",
-        feature_axis="gene",
-        summary={"n_genes_tested": 0, "n_comparisons": 0,
-                 "n_significant": 0, "method": "Mann-Whitney U"},
-    )

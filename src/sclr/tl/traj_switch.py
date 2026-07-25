@@ -15,12 +15,13 @@ Algorithm — separation of concerns
   likelihood-ratio (pooled vs split). The χ² df-2 LRT gives the
   ``p_value`` field.
 
-- **Localization** (data-adaptive, smoothed): only *after* the BB-LRT
-  is significant, bin all in-lineage cells by pseudotime, compute
-  per-bin mean ``π_challenger = challenger / (incumbent + challenger)``,
-  apply Savitzky-Golay smoothing, and report the first pseudotime ``t*``
-  at which the smoothed curve crosses 0.5 upward. ``t*`` is the
-  ``switch_point_pseudotime`` field.
+- **Localization** (data-adaptive, smoothed): only for genes whose
+  dominance actually flipped, bin all in-lineage cells by pseudotime,
+  compute per-bin mean ``π_challenger = challenger / (incumbent +
+  challenger)``, apply Savitzky-Golay smoothing, and report the first
+  pseudotime ``t*`` at which the smoothed curve crosses 0.5 upward.
+  ``t*`` is the ``switch_point_pseudotime`` field. Significance plays no
+  part in it.
 
 The two concerns are **deliberately decoupled**: the p-value uses no
 smoothing (so its degrees of freedom are honest), and the switch-point
@@ -61,15 +62,25 @@ import scipy.sparse as sp
 from scipy.signal import savgol_filter
 from scipy.stats import chi2
 
-from sclr._resolvers import resolve_gene_groups, write_uns_payload
-from sclr._stats._beta_binomial import bb_lrt_pooled_vs_split
-from sclr._stats._fdr import bh_fdr
+from sclr._resolvers import (
+    resolve_gene_groups,
+    resolve_modality,
+    write_uns_payload,
+)
+from sclr._stats._models import bb_lrt_pooled_vs_split
+from sclr._stats._testing import bh_fdr
 from lrdata import LongData
 
 __all__ = ["traj_switch"]
 
 
 SmoothingMethod = Literal["savgol", "none"]
+
+# Split-half needs enough cells on each half of each side that a
+# two-parameter Beta-Binomial is fit to signal rather than to noise.
+# Everything about the min_cells_per_gene_per_lineage floor follows from
+# this one number — see the parameter docstring for the derivation.
+_MIN_CELLS_PER_SPLIT_HALF = 5
 
 
 # ---------------------------------------------------------------------------
@@ -133,13 +144,27 @@ def traj_switch(
         early + 30 % late = 60 % of cells used in the test, the
         middle 40 % is excluded so the contrast is sharp).
     min_cells_per_gene_per_lineage
-        Per-(gene, lineage) cell-count floor. After filtering to cells
-        with ``gene_total ≥ min_gene_total_per_cell`` (see next), the
-        gene is skipped on that lineage if fewer than this many cells
-        survive. Split-half selection halves each side, so each half of
-        the early / late subset must be ``≥ 5`` cells; the floor is
-        validated to be ``≥ ceil(10 / min(early_quantile, late_quantile))``
-        at config time.
+        Per-(gene, lineage) cell-count floor, default ``40``. After
+        filtering to cells with ``gene_total ≥ min_gene_total_per_cell``
+        (see next), the gene is skipped on that lineage when fewer than
+        this many cells survive; the tally lands in
+        ``summary['n_genes_skipped_per_lineage']``.
+
+        The floor itself is validated at config time against
+        ``ceil(10 / min(early_quantile, late_quantile))``. Derivation:
+        the early subset holds ``early_quantile · n_cells`` cells,
+        split-half halves it, and each half must hold at least
+        ``5`` cells — below that a two-parameter Beta-Binomial is fit to
+        noise. So ``early_quantile · n_cells / 2 ≥ 5``, i.e.
+        ``n_cells ≥ 10 / early_quantile``; symmetrically for the late
+        side, hence the ``min(...)``. At the default quantiles that
+        minimum is ``ceil(10 / 0.3) = 34``, and the default floor of
+        ``40`` sits above it with headroom.
+
+        This floor is the most common reason ``traj_switch`` returns
+        few or no rows: lower it (while keeping it ≥ the derived
+        minimum, which means widening the quantiles too) or accept that
+        those genes are too sparsely detected on that lineage.
     min_gene_total_per_cell
         A per-cell-per-gene filter applied *before* dominance pair
         selection. Cells with fewer than this many summed transcript
@@ -158,18 +183,21 @@ def traj_switch(
         ``"none"`` uses the raw bin means.
     smoothing_window, smoothing_polyorder
         Forwarded to :func:`~scipy.signal.savgol_filter`. ``window``
-        must be odd and ``> polyorder``. Auto-clamped to the number of
-        valid bins when smaller (clamp surfaces in summary;
-        per-(gene, lineage) clamps are not warned to avoid log spam).
+        must be odd and ``> polyorder``. Auto-clamped down to the number
+        of non-empty bins on genes that have fewer; the clamp is not
+        warned per (gene, lineage) to avoid log spam.
     fdr_threshold
         BH-FDR threshold for the ``significant`` flag. BH is applied
         **per lineage stratum** (so each lineage gets honest local FDR
         rather than mixing strata).
     random_state
         Seed for the split-half partition that separates pair selection
-        from the BB-LRT. Each (gene, lineage) derives a distinct but
-        deterministic split from this seed, so results are fully
-        reproducible across runs. Default ``0``.
+        from the BB-LRT. Each (gene, lineage) derives its own stream by
+        XOR-ing this seed with a BLAKE2b digest of ``"gene\\0lineage"``,
+        so the split — and therefore every p-value — is bit-reproducible
+        across runs, processes and machines, while remaining independent
+        between genes. It is the only source of randomness in the
+        function. Default ``0``.
     key_added
         Key written into ``ldata.mod['gene'].uns[key_added]``.
     copy
@@ -186,29 +214,34 @@ def traj_switch(
 
     ``is_switched`` (bool)
         Dominance flipped between early and late subsets
-        (``incumbent_isoform_id != challenger_isoform_id``).
+        (``incumbent_isoform_id != challenger_isoform_id``), decided on
+        the split-half *selection* half.
     ``switch_point_pseudotime`` (float)
         Pseudotime ``t*`` where the smoothed challenger π crosses 0.5
         upward. ``NaN`` if ``is_switched`` is False, or if localisation
         had too few bins / never crossed.
     ``incumbent_isoform_id`` (str)
-        Dominant transcript in the early subset.
+        Dominant transcript in the early subset's selection half.
     ``challenger_isoform_id`` (str)
-        Dominant transcript in the late subset (== incumbent when no flip).
+        Dominant transcript in the late subset's selection half
+        (== incumbent when no flip).
     ``delta_pi`` (float)
         ``late_pi_challenger − early_pi_challenger`` on the
-        (incumbent, challenger) sub-pool. ``NaN`` for non-switched rows.
+        (incumbent, challenger) sub-pool, measured on the split-half
+        *test* half — the same cells the LRT statistic saw. ``NaN`` for
+        non-switched rows and when that sub-pool has no reads.
     ``statistic`` (float)
         Beta-binomial pooled-vs-split LRT statistic (twice the NLL gap).
-        ``NaN`` for non-switched rows.
+        ``NaN`` for non-switched rows, and for switched rows whose
+        Beta-Binomial could not be fit (see ``summary``).
     ``p_value`` (float)
-        χ² df=2 right-tail probability of ``statistic``. ``NaN`` for
-        non-switched rows.
+        χ² df=2 right-tail probability of ``statistic``. ``NaN``
+        wherever ``statistic`` is NaN.
     ``p_adj`` (float)
-        BH-FDR adjusted ``p_value``, applied **per lineage stratum**.
-        ``NaN`` on non-switched rows.
+        BH-FDR adjusted ``p_value``, applied **per lineage stratum**
+        over the rows that have a finite ``p_value``. ``NaN`` elsewhere.
     ``significant`` (bool)
-        ``p_adj < fdr_threshold``. False on non-switched rows.
+        ``p_adj < fdr_threshold``. False wherever ``p_adj`` is NaN.
     ``n_cells_early`` / ``n_cells_late`` (int)
         Per-(gene, lineage) early / late subset sizes (after the
         ``min_gene_total_per_cell`` filter).
@@ -217,13 +250,20 @@ def traj_switch(
         the lineage for this gene.
     ``incumbent_pi_at_early`` (float)
         Pooled fraction of the incumbent across all transcripts of the
-        gene, in the early subset.
+        gene, over the whole early subset.
     ``challenger_pi_at_late`` (float)
         Pooled fraction of the challenger across all transcripts of the
-        gene, in the late subset.
+        gene, over the whole late subset.
     ``test_used`` (str)
         Always ``"beta_binomial_lrt"`` in v0.2 (kept for forward
         compatibility with alternative test backends).
+
+    A switched gene whose Beta-Binomial refuses to fit (the
+    incumbent/challenger pair has fewer than two cells with a positive
+    denominator on a side, or the optimizer diverges) still gets a row —
+    with ``is_switched=True`` and NaN ``statistic`` / ``p_value`` /
+    ``p_adj``. "Flip detected, not testable" is therefore always
+    distinguishable from "tested, no flip"; neither is silently dropped.
 
     Beyond ``tables['results']`` the payload also exposes:
 
@@ -233,8 +273,11 @@ def traj_switch(
       ``lineages``, ``n_cells_per_lineage``,
       ``n_cells_per_lineage_skipped``,
       ``n_genes_with_results_per_lineage``,
-      ``n_switched_per_lineage``, ``n_significant_per_lineage``,
-      ``n_total_rows``.
+      ``n_genes_single_transcript``,
+      ``n_genes_skipped_per_lineage`` (dropped by the per-gene cell
+      floor), ``n_genes_bb_not_fit_per_lineage`` (row present, LRT not
+      evaluable), ``n_switched_per_lineage``,
+      ``n_significant_per_lineage``, ``n_total_rows``.
     - addon §2.7 envelope keys (``schema_version``, ``source_modality``,
       ``feature_axis``).
 
@@ -258,16 +301,18 @@ def traj_switch(
     Warns
     -----
     UserWarning
-        Emitted (per lineage) when a lineage's cell count is below
+        Per lineage, when its cell count is below
         ``min_cells_per_gene_per_lineage`` so that every gene in that
-        lineage is skipped. The function still completes and writes
-        an (empty-for-that-lineage) results table. Hint includes
-        actual cell count and which threshold to lower.
+        lineage is skipped. The hint includes the actual cell count and
+        which threshold to lower.
+    UserWarning
+        Once, when at least one lineage was iterated but the results
+        table came out empty. The message names how many genes fell to
+        each cause and which knob controls it.
     """
     if copy:
         ldata = ldata.copy()
 
-    # --- Validate everything that can be validated up-front -----------------
     _validate_inputs(
         ldata=ldata,
         pseudotime_key=pseudotime_key,
@@ -292,6 +337,12 @@ def traj_switch(
     counts_dense = _materialise_counts(tx_ad, layer)
     tx_names = list(tx_ad.var_names.astype(str))
     gene_to_idx = resolve_gene_groups(tx_ad)
+    # A single-transcript gene cannot flip; filter once rather than per
+    # lineage so the count is reported once too.
+    testable_genes = [
+        (gene_id, idx) for gene_id, idx in gene_to_idx.items() if idx.size >= 2
+    ]
+    n_genes_single_transcript = len(gene_to_idx) - len(testable_genes)
 
     lineages, lineage_cell_masks, n_cells_per_lineage_skipped = _resolve_lineages(
         ldata=ldata,
@@ -300,26 +351,20 @@ def traj_switch(
         min_cells_per_gene_per_lineage=min_cells_per_gene_per_lineage,
     )
 
-    # --- Per (lineage, gene) loop ------------------------------------------
     rows: list[dict] = []
-    n_genes_with_results: dict[str, int] = {L: 0 for L in lineages}
+    n_genes_with_results = {L: 0 for L in lineages}
+    n_genes_skipped = {L: 0 for L in lineages}
+    n_genes_bb_not_fit = {L: 0 for L in lineages}
     for lineage in lineages:
-        cells_mask = lineage_cell_masks[lineage]
-        cell_indices = np.flatnonzero(cells_mask)
-        pt_lineage = pt[cell_indices]
-        counts_lineage = counts_dense[cell_indices]
+        cell_indices = np.flatnonzero(lineage_cell_masks[lineage])
+        # Sort all in-lineage cells by pseudotime once — every gene
+        # re-uses this ordering after applying its own
+        # min_gene_total_per_cell filter (a boolean mask preserves order).
+        cell_indices = cell_indices[np.argsort(pt[cell_indices], kind="stable")]
+        pt_sorted = pt[cell_indices]
+        counts_sorted = counts_dense[cell_indices]
 
-        # We sort all in-lineage cells by pseudotime once — every
-        # gene re-uses this ordering after applying its own
-        # min_gene_total_per_cell filter.
-        order = np.argsort(pt_lineage, kind="stable")
-        pt_sorted = pt_lineage[order]
-        counts_sorted = counts_lineage[order]
-
-        for gene_id, tx_idx_array in gene_to_idx.items():
-            if tx_idx_array.size < 2:
-                # No flip possible with a single transcript.
-                continue
+        for gene_id, tx_idx_array in testable_genes:
             row = _test_one_gene(
                 gene_id=gene_id,
                 lineage=lineage,
@@ -338,9 +383,12 @@ def traj_switch(
                 random_state=random_state,
             )
             if row is None:
+                n_genes_skipped[lineage] += 1
                 continue
             rows.append(row)
             n_genes_with_results[lineage] += 1
+            if row["is_switched"] and np.isnan(row["statistic"]):
+                n_genes_bb_not_fit[lineage] += 1
 
     results_df = _assemble_results(rows, fdr_threshold=fdr_threshold)
     summary = _build_summary(
@@ -348,8 +396,21 @@ def traj_switch(
         lineage_cell_masks=lineage_cell_masks,
         n_cells_per_lineage_skipped=n_cells_per_lineage_skipped,
         n_genes_with_results=n_genes_with_results,
+        n_genes_single_transcript=n_genes_single_transcript,
+        n_genes_skipped=n_genes_skipped,
+        n_genes_bb_not_fit=n_genes_bb_not_fit,
         results_df=results_df,
     )
+    if lineages and results_df.empty:
+        warnings.warn(
+            _empty_result_hint(
+                n_genes_single_transcript=n_genes_single_transcript,
+                n_genes_skipped=n_genes_skipped,
+                min_cells_per_gene_per_lineage=min_cells_per_gene_per_lineage,
+            ),
+            UserWarning,
+            stacklevel=2,
+        )
 
     write_uns_payload(
         ldata.mod['gene'],
@@ -409,10 +470,7 @@ def _validate_inputs(
             "only two states, no top-K selection) and is planned for a "
             "follow-up release."
         )
-    if "transcript" not in ldata.mod:
-
-        raise ValueError("tl.traj_switch" + f" requires modality {'transcript'!r}.")
-    tx_ad = ldata.mod['transcript']
+    tx_ad = resolve_modality(ldata, "transcript")
     if "gene_id" not in tx_ad.var.columns:
         raise ValueError(
             "tl.traj_switch: transcript modality lacks var['gene_id']. "
@@ -469,22 +527,22 @@ def _validate_inputs(
             "≤ 1 (default 0.3 + 0.3 = 0.6 with a 40 % middle exclusion "
             "zone gives the sharpest contrast)."
         )
-    # Split-half halves each side, and the per-gene guard hard-requires
-    # ≥ 5 cells in each *half* (so ≥ 10 cells per side). Derive the
-    # minimum here so the user discovers the constraint at config time,
-    # not silently per-gene.
+    # Split-half halves each side, and each half must keep
+    # _MIN_CELLS_PER_SPLIT_HALF cells. Derive the floor here so the user
+    # discovers the constraint at config time, not silently per gene.
     smaller_q = min(early_quantile, late_quantile)
-    required_min = int(np.ceil(10.0 / smaller_q))
+    required_min = int(np.ceil(2 * _MIN_CELLS_PER_SPLIT_HALF / smaller_q))
     if min_cells_per_gene_per_lineage < required_min:
         raise ValueError(
             f"tl.traj_switch: min_cells_per_gene_per_lineage="
             f"{min_cells_per_gene_per_lineage} is too small for "
             f"early_quantile={early_quantile} / late_quantile="
-            f"{late_quantile}. Split-half needs ≥ 5 cells in each half of "
-            f"each side (≥ 10 cells per side), so "
-            f"min_cells_per_gene_per_lineage must be ≥ {required_min} "
-            "(= ceil(10 / min(early, late))). Either raise the cell-count "
-            "floor or widen the quantile fractions."
+            f"{late_quantile}. Split-half needs ≥ {_MIN_CELLS_PER_SPLIT_HALF} "
+            f"cells in each half of each side (≥ {2 * _MIN_CELLS_PER_SPLIT_HALF} "
+            f"cells per side), so min_cells_per_gene_per_lineage must be ≥ "
+            f"{required_min} (= ceil({2 * _MIN_CELLS_PER_SPLIT_HALF} / "
+            "min(early, late))). Either raise the cell-count floor or widen "
+            "the quantile fractions."
         )
     if min_gene_total_per_cell < 1:
         raise ValueError(
@@ -530,9 +588,8 @@ def _materialise_counts(tx_ad, layer: Optional[str]) -> np.ndarray:
     X = tx_ad.X if layer is None else tx_ad.layers[layer]
     if sp.issparse(X):
         X = X.toarray()
-    arr = np.asarray(X)
-    # Cast to float64 once: BB-LRT and π averaging both need it.
-    return arr.astype(np.float64, copy=False)
+    # BB-LRT and π averaging both need float64; cast once.
+    return np.asarray(X).astype(np.float64, copy=False)
 
 
 # ---------------------------------------------------------------------------
@@ -562,10 +619,8 @@ def _resolve_lineages(
         because its cell count fell below
         ``min_cells_per_gene_per_lineage``. Surfaces in summary.
     """
-    n_cells = ldata.mod['gene'].n_obs
     if lineage_key is None:
-        mask = pt_finite_mask.copy()
-        n_cells_in_lineage = int(mask.sum())
+        n_cells_in_lineage = int(pt_finite_mask.sum())
         if n_cells_in_lineage < min_cells_per_gene_per_lineage:
             warnings.warn(
                 f"tl.traj_switch: only {n_cells_in_lineage} cells have a finite "
@@ -577,26 +632,16 @@ def _resolve_lineages(
                 stacklevel=3,
             )
             return [], {}, {"all": n_cells_in_lineage}
-        return ["all"], {"all": mask}, {}
+        return ["all"], {"all": pt_finite_mask.copy()}, {}
 
-    lin_col = ldata.mod['gene'].obs[lineage_key].astype("object")
-    # Use the categorical category order if available — keeps lineage
-    # ordering stable across runs.
-    lin_dtype = ldata.mod['gene'].obs[lineage_key].dtype
-    if isinstance(lin_dtype, pd.CategoricalDtype):
-        all_lineages_ordered = [str(c) for c in lin_dtype.categories]
+    lin_col = ldata.mod['gene'].obs[lineage_key]
+    lin_present = lin_col.notna().to_numpy()
+    lin_str = lin_col.astype(str).to_numpy()
+    if isinstance(lin_col.dtype, pd.CategoricalDtype):
+        # Declared category order keeps lineage ordering stable across runs.
+        all_lineages_ordered = [str(c) for c in lin_col.dtype.categories]
     else:
-        # First-observed order, stable.
-        seen: list[str] = []
-        seen_set: set[str] = set()
-        for v in lin_col.to_numpy():
-            if v is None or (isinstance(v, float) and np.isnan(v)):
-                continue
-            s = str(v)
-            if s not in seen_set:
-                seen.append(s)
-                seen_set.add(s)
-        all_lineages_ordered = seen
+        all_lineages_ordered = [str(v) for v in pd.unique(lin_str[lin_present])]
 
     if not all_lineages_ordered:
         raise ValueError(
@@ -604,17 +649,11 @@ def _resolve_lineages(
             "values; nothing to test."
         )
 
-    lin_str = np.where(
-        lin_col.isna().to_numpy(),
-        "",
-        lin_col.astype(str).to_numpy(),
-    )
-
     kept_lineages: list[str] = []
     kept_masks: dict[str, np.ndarray] = {}
     skipped: dict[str, int] = {}
     for L in all_lineages_ordered:
-        mask = (lin_str == L) & pt_finite_mask
+        mask = lin_present & (lin_str == L) & pt_finite_mask
         n_cells_in_lineage = int(mask.sum())
         if n_cells_in_lineage < min_cells_per_gene_per_lineage:
             skipped[L] = n_cells_in_lineage
@@ -638,6 +677,32 @@ def _resolve_lineages(
 # ---------------------------------------------------------------------------
 
 
+def _split_half_rng(*, gene_id: str, lineage: str, random_state: int):
+    """Deterministic per-(gene, lineage) generator derived from ``random_state``.
+
+    Python's builtin ``hash()`` is salted per process, so a stable digest
+    is used instead — otherwise the split, and hence the p-value, would
+    change between runs of the same code on the same data.
+    """
+    digest = hashlib.blake2b(
+        f"{gene_id}\x00{lineage}".encode(), digest_size=8
+    ).digest()
+    seed = (int(random_state) ^ int.from_bytes(digest, "little")) & 0xFFFF_FFFF
+    return np.random.default_rng(seed)
+
+
+def _pooled_fraction(counts_block: np.ndarray, tx_local: int) -> float:
+    """Share of ``tx_local`` in the total counts of ``counts_block``.
+
+    NaN when the block holds no reads at all — an undefined proportion is
+    reported as undefined, never as 0.
+    """
+    total = float(counts_block.sum())
+    if total <= 0.0:
+        return float("nan")
+    return float(counts_block[:, tx_local].sum() / total)
+
+
 def _test_one_gene(
     *,
     gene_id: str,
@@ -658,136 +723,83 @@ def _test_one_gene(
 ) -> Optional[dict]:
     """Run the BB-LRT + switch-point localisation for one (gene, lineage).
 
-    Returns a single result dict, or ``None`` if the gene is skipped on
-    this lineage (too few cells after the per-cell gene-total filter, or
-    the BB-LRT degenerated). A returned row may still have
-    ``is_switched=False`` — that is a recorded *negative* result, not
-    a skip.
+    Returns a single result dict, or ``None`` when the gene has fewer
+    than ``min_cells_per_gene_per_lineage`` cells left after the
+    per-cell gene-total filter — the one and only skip path, tallied by
+    the caller. A returned row may carry ``is_switched=False`` (a
+    recorded *negative*) or ``is_switched=True`` with a NaN statistic
+    (flip detected, Beta-Binomial not fittable); neither is a skip.
     """
-    # Slice the gene's transcripts out of the cells-in-lineage block.
-    counts_gene = counts_sorted[:, tx_idx_array]  # (n_cells_in_lineage, n_transcripts_for_gene)
-    gene_totals = counts_gene.sum(axis=1)
-    valid_cells_mask = gene_totals >= min_gene_total_per_cell
+    counts_gene = counts_sorted[:, tx_idx_array]
+    valid_cells_mask = counts_gene.sum(axis=1) >= min_gene_total_per_cell
     n_valid = int(valid_cells_mask.sum())
     if n_valid < min_cells_per_gene_per_lineage:
         return None
 
+    # pt_sorted is ascending over the whole lineage and a boolean mask
+    # preserves order, so counts_v / pt_v stay pseudotime-ordered.
     counts_v = counts_gene[valid_cells_mask]
     pt_v = pt_sorted[valid_cells_mask]
-    # pt_sorted was already in ascending order on the full lineage; the
-    # boolean mask preserves that order — pt_v is still ascending.
 
-    # Subset sizes — input validation in _validate_inputs guarantees
-    # that n_valid (≥ min_cells_per_gene_per_lineage ≥ ceil(10/min(q))) is
-    # large enough that both split-half sides end up with ≥ 5 cells, so
-    # the LRT retains informative power.
     n_early = max(1, int(round(n_valid * early_quantile)))
     n_late = max(1, int(round(n_valid * late_quantile)))
-    # Defensive clamp against pathological rounding (e.g. early+late = 1
-    # exactly and n_valid is small).
+    # When early_quantile + late_quantile == 1 and both sides round up,
+    # the two slices would overlap by one cell; clamp the early side.
+    # _validate_inputs guarantees the clamped n_early and n_late are both
+    # ≥ 2 * _MIN_CELLS_PER_SPLIT_HALF, so each split half stays large
+    # enough for the Beta-Binomial.
     n_early = min(n_early, n_valid - n_late)
-    if n_early < 1 or n_late < 1:
-        return None
 
     early_counts = counts_v[:n_early]
     late_counts = counts_v[n_valid - n_late:]
 
-    # Split-half to avoid post-selection bias: use one random half to
-    # pick the (incumbent, challenger) pair and the other to test it.
-    # Seed from a stable digest (Python's builtin hash() is salted per
-    # process, so it would make the split — and thus the p-value —
-    # non-reproducible across runs); XOR with random_state so each gene
-    # gets a distinct-but-deterministic split.
-    _digest = hashlib.blake2b(
-        f"{gene_id}\x00{lineage}".encode(), digest_size=8
-    ).digest()
-    _seed = (int(random_state) ^ int.from_bytes(_digest, "little")) & 0xFFFF_FFFF
-    rng_split = np.random.default_rng(_seed)
+    # Split-half avoids post-selection bias: one random half picks the
+    # (incumbent, challenger) pair, the other tests it.
+    rng_split = _split_half_rng(
+        gene_id=gene_id, lineage=lineage, random_state=random_state,
+    )
     early_idx = rng_split.permutation(n_early)
     late_idx = rng_split.permutation(n_late)
     half_early = n_early // 2
     half_late = n_late // 2
-    if half_early < 5 or half_late < 5:
-        return None  # too few cells for split-half
 
-    # Selection half.
-    sel_early = early_counts[early_idx[:half_early]]
-    sel_late = late_counts[late_idx[:half_late]]
-    early_sum = sel_early.sum(axis=0)
-    late_sum = sel_late.sum(axis=0)
+    early_sum = early_counts[early_idx[:half_early]].sum(axis=0)
+    late_sum = late_counts[late_idx[:half_late]].sum(axis=0)
     incumbent_local = int(np.argmax(early_sum))
     challenger_local = int(np.argmax(late_sum))
 
-    # Build the base row with metadata that is always recorded.
-    incumbent_tx_id = tx_names[int(tx_idx_array[incumbent_local])]
-    challenger_tx_id = tx_names[int(tx_idx_array[challenger_local])]
-    base_row = {
+    row = {
         "gene_id": gene_id,
         "lineage": lineage,
-        "incumbent_isoform_id": incumbent_tx_id,
-        "challenger_isoform_id": challenger_tx_id,
+        "incumbent_isoform_id": tx_names[int(tx_idx_array[incumbent_local])],
+        "challenger_isoform_id": tx_names[int(tx_idx_array[challenger_local])],
         "n_cells_early": int(n_early),
         "n_cells_late": int(n_late),
         "n_cells_lineage": int(n_valid),
         "test_used": "beta_binomial_lrt",
+        "is_switched": incumbent_local != challenger_local,
+        "switch_point_pseudotime": np.nan,
+        "delta_pi": np.nan,
+        "statistic": np.nan,
+        "p_value": np.nan,
+        "incumbent_pi_at_early": _pooled_fraction(early_counts, incumbent_local),
+        "challenger_pi_at_late": _pooled_fraction(late_counts, challenger_local),
     }
-
-    if incumbent_local == challenger_local:
-        # Same dominant transcript both ends — by definition no
-        # dominance flip. Record an explicit negative row.
-        early_total = float(early_sum.sum())
-        late_total = float(late_sum.sum())
-        return {
-            **base_row,
-            "is_switched": False,
-            "switch_point_pseudotime": np.nan,
-            "delta_pi": np.nan,
-            "statistic": np.nan,
-            "p_value": np.nan,
-            "incumbent_pi_at_early": (
-                float(early_sum[incumbent_local] / early_total)
-                if early_total > 0 else np.nan
-            ),
-            "challenger_pi_at_late": (
-                float(late_sum[challenger_local] / late_total)
-                if late_total > 0 else np.nan
-            ),
-        }
+    if not row["is_switched"]:
+        return row
 
     # Test half — independent of the selection half.
     test_early = early_counts[early_idx[half_early:]]
     test_late = late_counts[late_idx[half_late:]]
+    k_early = test_early[:, challenger_local]
+    n_early_arr = test_early[:, incumbent_local] + k_early
+    k_late = test_late[:, challenger_local]
+    n_late_arr = test_late[:, incumbent_local] + k_late
 
-    # Dominance flipped → run the BB-LRT on the test half.
-    k_early = test_early[:, challenger_local].astype(np.float64)
-    n_early_arr = (
-        test_early[:, incumbent_local] + test_early[:, challenger_local]
-    ).astype(np.float64)
-    k_late = test_late[:, challenger_local].astype(np.float64)
-    n_late_arr = (
-        test_late[:, incumbent_local] + test_late[:, challenger_local]
-    ).astype(np.float64)
-
-    stat = bb_lrt_pooled_vs_split(k_early, n_early_arr, k_late, n_late_arr)
-    if stat is None:
-        # BB-LRT helper returns None when either side has < 2 cells with
-        # positive denominator — that means the (incumbent, challenger)
-        # pair is so sparse that BB cannot be fit. Skip the gene with a
-        # `None` return so the caller doesn't include a misleading row.
-        return None
-
-    p_value = float(chi2.sf(stat, df=2))
-
-    early_pi_chal = float(k_early.sum() / max(n_early_arr.sum(), 1e-12))
-    late_pi_chal = float(k_late.sum() / max(n_late_arr.sum(), 1e-12))
-    incumbent_pi_early = float(
-        early_counts[:, incumbent_local].sum() / max(early_sum.sum(), 1e-12)
+    row["delta_pi"] = _safe_ratio(k_late.sum(), n_late_arr.sum()) - _safe_ratio(
+        k_early.sum(), n_early_arr.sum()
     )
-    challenger_pi_late = float(
-        late_counts[:, challenger_local].sum() / max(late_sum.sum(), 1e-12)
-    )
-
-    switch_point = _locate_switch_point(
+    row["switch_point_pseudotime"] = _locate_switch_point(
         pt_sorted=pt_v,
         incumbent_counts=counts_v[:, incumbent_local],
         challenger_counts=counts_v[:, challenger_local],
@@ -797,16 +809,18 @@ def _test_one_gene(
         smoothing_polyorder=smoothing_polyorder,
     )
 
-    return {
-        **base_row,
-        "is_switched": True,
-        "switch_point_pseudotime": switch_point,
-        "delta_pi": late_pi_chal - early_pi_chal,
-        "statistic": float(stat),
-        "p_value": p_value,
-        "incumbent_pi_at_early": incumbent_pi_early,
-        "challenger_pi_at_late": challenger_pi_late,
-    }
+    stat = bb_lrt_pooled_vs_split(k_early, n_early_arr, k_late, n_late_arr)
+    if stat is not None:
+        row["statistic"] = float(stat)
+        row["p_value"] = float(chi2.sf(stat, df=2))
+    return row
+
+
+def _safe_ratio(numerator: float, denominator: float) -> float:
+    """``numerator / denominator``, or NaN when the denominator is empty."""
+    if denominator <= 0.0:
+        return float("nan")
+    return float(numerator) / float(denominator)
 
 
 # ---------------------------------------------------------------------------
@@ -835,37 +849,29 @@ def _locate_switch_point(
       significant — can happen if the change is in dispersion rather
       than in mean direction; reported as NaN, not silently rounded).
 
-    Linear interpolation is used between adjacent bins to refine ``t*``
-    so the result is finer than bin width.
+    Linear interpolation between adjacent bins refines ``t*`` below bin
+    width.
 
-    Smoothing fallback
-    ------------------
-    When ``smoothing == "savgol"`` and the per-(gene, lineage) cell
-    count is small enough that the clamped Savitzky-Golay window
-    collapses to ``<= smoothing_polyorder`` (or below 3 samples), this
-    function silently falls back to the **raw bin means** rather than
-    returning NaN. The decision is deliberate: switch-point estimation
-    is a *summary* aid (the BB-LRT carries the significance, see
-    :func:`traj_switch` module docstring) and a coarse-but-real crossing
-    is more useful than NaN. The fallback only kicks in for genes whose
-    valid-cell count is barely above ``3 * n_pseudotime_bins``; in that
-    regime the smoothed and raw curves agree to within sampling noise.
+    When ``smoothing="savgol"`` and the clamped window collapses to
+    ``<= smoothing_polyorder`` (or below 3 samples), the raw bin means
+    are used instead of returning NaN: the switch point is a *summary*
+    aid — the BB-LRT carries significance — and a coarse-but-real
+    crossing beats a missing one. That only happens just above the
+    ``3 * n_bins`` cell floor, where smoothed and raw curves agree to
+    within sampling noise.
     """
     n_valid = len(pt_sorted)
     if n_valid < 3 * n_bins:
         return float("nan")
 
-    # Quantile binning so each bin has roughly equal cell count even
+    # Quantile binning so each bin holds roughly equal cell count even
     # when pseudotime is non-uniformly distributed.
-    edges = np.quantile(pt_sorted, np.linspace(0.0, 1.0, n_bins + 1))
-    edges = np.unique(edges)
+    edges = np.unique(np.quantile(pt_sorted, np.linspace(0.0, 1.0, n_bins + 1)))
     if len(edges) < 3:
-        # Pseudotime is so concentrated that quantile edges collapse;
-        # nothing to interpolate.
         return float("nan")
 
-    # bin_idx ∈ [0, len(edges)-2]; right-most edge needs careful
-    # handling so the largest pseudotime lands in the last bin.
+    # bin_idx ∈ [0, len(edges)-2]; excluding the outer edges from the
+    # search keeps the largest pseudotime inside the last bin.
     bin_idx = np.searchsorted(edges[1:-1], pt_sorted, side="right")
     n_actual_bins = len(edges) - 1
 
@@ -888,10 +894,8 @@ def _locate_switch_point(
     pi_raw = pi_chal_per_bin[valid_bin]
     pt_bin = pt_per_bin[valid_bin]
 
+    pi_smoothed = pi_raw
     if smoothing == "savgol":
-        # Clamp window to the available bin count. The clamped window
-        # must still be odd and > polyorder, else fall through to raw
-        # bin means.
         effective_window = min(smoothing_window, len(pi_raw))
         if effective_window % 2 == 0:
             effective_window -= 1
@@ -901,12 +905,7 @@ def _locate_switch_point(
                 window_length=effective_window,
                 polyorder=smoothing_polyorder,
             )
-        else:
-            pi_smoothed = pi_raw
-    else:
-        pi_smoothed = pi_raw
 
-    # First upward crossing of 0.5.
     diff = pi_smoothed - 0.5
     upward = (diff[:-1] < 0.0) & (diff[1:] >= 0.0)
     if not upward.any():
@@ -918,8 +917,7 @@ def _locate_switch_point(
     v1 = float(pi_smoothed[cross_idx + 1])
     if v1 == v0:
         return 0.5 * (t0 + t1)
-    frac = (0.5 - v0) / (v1 - v0)
-    return float(t0 + frac * (t1 - t0))
+    return float(t0 + (0.5 - v0) / (v1 - v0) * (t1 - t0))
 
 
 # ---------------------------------------------------------------------------
@@ -956,35 +954,28 @@ def _assemble_results(
     ``(gene_id, lineage)`` — even when ``rows`` is empty, so downstream
     code can introspect ``.columns`` without a special case.
     """
+    ordered_cols = ["gene_id", "lineage", *_RESULT_COLS]
     if not rows:
-        # Empty frame still carries the canonical schema so downstream
-        # code can introspect columns without a special-case check.
-        empty = pd.DataFrame(
-            columns=("gene_id", "lineage") + _RESULT_COLS,
-        )
-        empty = empty.set_index(["gene_id", "lineage"])
-        return empty
+        return pd.DataFrame(columns=ordered_cols).set_index(["gene_id", "lineage"])
 
     df = pd.DataFrame(rows)
     df["p_adj"] = np.nan
     df["significant"] = False
 
-    # BH per lineage (independent stratum). Only ``is_switched`` rows
-    # have a p_value to adjust; the negative-result rows keep NaN.
-    for lineage_label, sub in df.groupby("lineage", sort=False):
-        mask = sub["is_switched"].to_numpy() & sub["p_value"].notna().to_numpy()
-        if not mask.any():
+    # BH per lineage (independent stratum). Only rows that actually got
+    # a statistic have a p_value to adjust; negatives and non-fittable
+    # flips keep NaN and never inflate the FDR denominator.
+    for _lineage, sub in df.groupby("lineage", sort=False):
+        idx = sub.index[sub["p_value"].notna().to_numpy()]
+        if idx.empty:
             continue
-        pvals = sub.loc[sub.index[mask], "p_value"].to_numpy()
-        adj = bh_fdr(pvals)
-        df.loc[sub.index[mask], "p_adj"] = adj
-        sig = adj < fdr_threshold
-        df.loc[sub.index[mask], "significant"] = sig
+        adj = bh_fdr(df.loc[idx, "p_value"].to_numpy())
+        df.loc[idx, "p_adj"] = adj
+        df.loc[idx, "significant"] = adj < fdr_threshold
 
-    ordered_cols = ["gene_id", "lineage", *_RESULT_COLS]
-    df = df[[c for c in ordered_cols if c in df.columns]]
-    df = df.set_index(["gene_id", "lineage"])
-    return df
+    # Explicit selection, not reindex: a missing field is a bug in
+    # _test_one_gene and should raise here, not become a silent NaN column.
+    return df[ordered_cols].set_index(["gene_id", "lineage"])
 
 
 def _build_summary(
@@ -993,36 +984,64 @@ def _build_summary(
     lineage_cell_masks: dict[str, np.ndarray],
     n_cells_per_lineage_skipped: dict[str, int],
     n_genes_with_results: dict[str, int],
+    n_genes_single_transcript: int,
+    n_genes_skipped: dict[str, int],
+    n_genes_bb_not_fit: dict[str, int],
     results_df: pd.DataFrame,
 ) -> dict:
     """Build the per-payload summary block (lineage cell counts + tallies)."""
-    n_cells_per_lineage = {
-        L: int(lineage_cell_masks[L].sum()) for L in lineages
-    }
-    if results_df.empty:
-        n_switched_per_lineage = {L: 0 for L in lineages}
-        n_significant_per_lineage = {L: 0 for L in lineages}
-    else:
-        present = set(results_df.index.get_level_values("lineage").unique())
-        n_switched_per_lineage = {}
-        n_significant_per_lineage = {}
-        for L in lineages:
-            if L not in present:
-                # Lineage was iterated but every gene was skipped under
-                # the per-cell filter — explicit, not a swallowed error.
-                n_switched_per_lineage[L] = 0
-                n_significant_per_lineage[L] = 0
-                continue
-            sub = results_df.xs(L, level="lineage")
-            n_switched_per_lineage[L] = int(sub["is_switched"].sum())
-            n_significant_per_lineage[L] = int(sub["significant"].sum())
+    n_switched = {L: 0 for L in lineages}
+    n_significant = {L: 0 for L in lineages}
+    if not results_df.empty:
+        by_lineage = results_df.groupby(level="lineage", sort=False)
+        # Lineages absent from the frame were iterated but had every gene
+        # skipped — they keep their explicit zero, not a missing key.
+        n_switched.update(
+            by_lineage["is_switched"].sum().astype(int).to_dict()
+        )
+        n_significant.update(
+            by_lineage["significant"].sum().astype(int).to_dict()
+        )
     return {
         "n_lineages_tested": len(lineages),
         "lineages": list(lineages),
-        "n_cells_per_lineage": n_cells_per_lineage,
+        "n_cells_per_lineage": {
+            L: int(lineage_cell_masks[L].sum()) for L in lineages
+        },
         "n_cells_per_lineage_skipped": dict(n_cells_per_lineage_skipped),
         "n_genes_with_results_per_lineage": dict(n_genes_with_results),
-        "n_switched_per_lineage": n_switched_per_lineage,
-        "n_significant_per_lineage": n_significant_per_lineage,
+        "n_genes_single_transcript": int(n_genes_single_transcript),
+        "n_genes_skipped_per_lineage": dict(n_genes_skipped),
+        "n_genes_bb_not_fit_per_lineage": dict(n_genes_bb_not_fit),
+        "n_switched_per_lineage": n_switched,
+        "n_significant_per_lineage": n_significant,
         "n_total_rows": int(len(results_df)),
     }
+
+
+def _empty_result_hint(
+    *,
+    n_genes_single_transcript: int,
+    n_genes_skipped: dict[str, int],
+    min_cells_per_gene_per_lineage: int,
+) -> str:
+    """Actionable message for a run that iterated lineages but produced no rows."""
+    n_floor = sum(n_genes_skipped.values())
+    if n_floor:
+        return (
+            "tl.traj_switch: no (gene, lineage) produced a result row. "
+            f"{n_floor} (gene, lineage) pairs fell below "
+            f"min_cells_per_gene_per_lineage={min_cells_per_gene_per_lineage} "
+            "after the min_gene_total_per_cell filter. Lower that floor "
+            "(and widen early_quantile / late_quantile so it stays above "
+            "ceil(10 / min(early, late))), or accept that these genes are "
+            "too sparsely detected. Per-lineage counts are in "
+            "uns[key_added]['summary']['n_genes_skipped_per_lineage']."
+        )
+    return (
+        "tl.traj_switch: no (gene, lineage) produced a result row and none "
+        f"was skipped for cell count — all {n_genes_single_transcript} genes "
+        "in var['gene_id'] have a single transcript, so no dominance flip is "
+        "definable. Check that the transcript modality is grouped by the "
+        "gene ids you expect."
+    )

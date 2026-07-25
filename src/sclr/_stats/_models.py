@@ -1,10 +1,17 @@
-"""Dirichlet-Multinomial likelihoods, Minka fit, LRTs.
+"""Over-dispersed count-composition models: Dirichlet-Multinomial and
+Beta-Binomial.
+
+Both answer the same question — is a bounded count composition more
+variable than its one-parameter null — and both expose the same three
+pieces: a log-likelihood, a fitter, and a pooled-vs-split LRT that a
+caller sums across features. They live together so the pair stays
+consistent; the DM works on a K-way composition, the BB on a single
+success/total ratio.
 
 Multinomial-coefficient terms cancel in every LRT here and are dropped
-from both log-likelihoods. The Minka fitter uses a log-likelihood
-plateau convergence criterion so the α→∞ Multinomial boundary
-(where absolute-α never settles but the likelihood does asymptote)
-is handled correctly.
+from both DM log-likelihoods. The BB keeps its binomial coefficient
+(:func:`log_binom_coeff`) because the optimizer needs a real NLL, but
+computes it once per fit rather than once per objective evaluation.
 """
 
 from __future__ import annotations
@@ -12,9 +19,9 @@ from __future__ import annotations
 from typing import Optional
 
 import numpy as np
+from scipy.optimize import minimize
 from scipy.special import digamma, gammaln
 from scipy.stats import chi2
-
 
 __all__ = [
     "multinomial_loglik",
@@ -23,8 +30,11 @@ __all__ = [
     "rho_only",
     "dm_lrt_overdispersion",
     "dm_lrt_pooled_vs_split",
+    "log_binom_coeff",
+    "bb_neg_loglik",
+    "fit_bb_nll",
+    "bb_lrt_pooled_vs_split",
 ]
-
 
 def multinomial_loglik(counts: np.ndarray, p: np.ndarray) -> float:
     """Multinomial log-likelihood, multinomial coefficient dropped.
@@ -64,6 +74,34 @@ def dirichlet_multinomial_loglik(
         - n_cells * float(np.sum(gammaln(alpha)))
     )
     return ll
+
+
+def _value_multiplicity(
+    counts: np.ndarray,
+) -> Optional[tuple[np.ndarray, np.ndarray]]:
+    """Rewrite ``counts`` as distinct values × per-column multiplicity.
+
+    Both ``ψ`` and ``logΓ`` are evaluated at ``counts[c, k] + α_k`` on
+    every Minka sweep, but they only ever see as many distinct
+    arguments as there are distinct count *values* — and read counts
+    are small integers, so a few dozen values typically stand in for
+    thousands of cells.
+
+    Returns ``(values[:, None], multiplicity)`` with
+    ``multiplicity[v, k]`` = how many cells hold ``values[v]`` in
+    column *k*, or ``None`` when deduplication would not at least halve
+    the rows. That happens with fractional EM counts, where every entry
+    is distinct and the rewrite is pure overhead.
+    """
+    n_cells = counts.shape[0]
+    values, inverse = np.unique(counts, return_inverse=True)
+    if 2 * len(values) > n_cells:
+        return None
+    inverse = inverse.reshape(counts.shape)
+    mult = np.stack([
+        np.bincount(col, minlength=len(values)) for col in inverse.T
+    ], axis=1).astype(np.float64)
+    return values[:, None], mult
 
 
 def fit_dm_minka(
@@ -109,22 +147,43 @@ def fit_dm_minka(
     # well-defined for both sparse and dense composition input
     p_hat = np.clip(counts.sum(axis=0) / max(total, 1e-300), 1e-10, None)
     alpha = p_hat * 10.0
-    ll_old = dirichlet_multinomial_loglik(counts, alpha)
     converged = False
 
+    dedup = _value_multiplicity(counts)
+    if dedup is None:
+        def sweep_numer(a):
+            return (digamma(counts + a) - digamma(a)).sum(axis=0)
+
+        def loglik(a):
+            return dirichlet_multinomial_loglik(counts, a)
+    else:
+        values, mult = dedup
+
+        def sweep_numer(a):
+            return (mult * digamma(values + a)).sum(axis=0) - n_cells * digamma(a)
+
+        def loglik(a):
+            a_sum = a.sum()
+            return (
+                n_cells * gammaln(a_sum)
+                - float(np.sum(gammaln(n + a_sum)))
+                + float(np.sum(mult * gammaln(values + a)))
+                - n_cells * float(np.sum(gammaln(a)))
+            )
+
+    ll_old = loglik(alpha)
     for it in range(max_iter):
         alpha_sum = alpha.sum()
         denom = float(np.sum(digamma(n + alpha_sum) - digamma(alpha_sum)))
         if abs(denom) < 1e-300:
             break
-        for k in range(K):
-            numer = float(
-                np.sum(digamma(counts[:, k] + alpha[k]) - digamma(alpha[k]))
-            )
-            alpha[k] = max(alpha[k] * numer / denom, 1e-10)
+        # Each component's numerator depends only on its own α_k, and
+        # denom is fixed before the sweep, so the K updates are
+        # independent and go in one pass.
+        alpha = np.maximum(alpha * sweep_numer(alpha) / denom, 1e-10)
 
         if (it + 1) % ll_check_every == 0 or it + 1 == max_iter:
-            ll_new = dirichlet_multinomial_loglik(counts, alpha)
+            ll_new = loglik(alpha)
             denom_ll = max(abs(ll_old), 1.0)
             if abs(ll_new - ll_old) / denom_ll < tol:
                 converged = True
@@ -242,3 +301,91 @@ def dm_lrt_pooled_vs_split(
         "alpha_a": alpha_a,
         "alpha_b": alpha_b,
     }
+
+def log_binom_coeff(k: np.ndarray, n: np.ndarray) -> np.ndarray:
+    """``log C(n, k)`` per observation — the parameter-free part of the
+    Beta-Binomial log-likelihood.
+
+    Split out so an optimizer can compute it once instead of on every
+    objective evaluation; it is the same three ``gammaln`` calls the
+    likelihood would otherwise repeat per step.
+    """
+    return gammaln(n + 1) - gammaln(k + 1) - gammaln(n - k + 1)
+
+
+def bb_neg_loglik(
+    params: np.ndarray,
+    k: np.ndarray,
+    n: np.ndarray,
+    log_binom: Optional[np.ndarray] = None,
+) -> float:
+    """Negative log-likelihood of a Beta-Binomial with (μ, ρ) log-odds.
+
+    ``params = [logit(μ), logit(ρ)]``. Returns ``+inf`` if μ or ρ leave
+    (0, 1) numerically. ``log_binom`` optionally supplies a precomputed
+    :func:`log_binom_coeff`; omitting it computes the same values.
+    """
+    mu = 1.0 / (1.0 + np.exp(-params[0]))
+    rho = 1.0 / (1.0 + np.exp(-params[1]))
+    if rho >= 1.0 or rho <= 0.0:
+        return np.inf
+    a = mu * (1.0 - rho) / rho
+    b = (1.0 - mu) * (1.0 - rho) / rho
+    if log_binom is None:
+        log_binom = log_binom_coeff(k, n)
+    return -float(
+        (
+            log_binom
+            + gammaln(k + a) + gammaln(n - k + b) - gammaln(n + a + b)
+            + gammaln(a + b) - gammaln(a) - gammaln(b)
+        ).sum()
+    )
+
+
+def fit_bb_nll(k: np.ndarray, n: np.ndarray) -> float:
+    """Fit BB(μ, ρ) and return NLL at MLE for one cell of (k, n) pairs.
+
+    Returns ``+inf`` when the optimizer reports failure — callers treat
+    ``inf`` as "skip this transcript". This is the only legitimate
+    inf-returning helper in scLR.
+    """
+    k = np.asarray(k, dtype=np.float64)
+    n = np.asarray(n, dtype=np.float64)
+    if (n == 0).all():
+        return 0.0
+    p_init = (float(k.sum()) + 0.5) / (float(n.sum()) + 1.0)
+    x0 = [np.log(p_init / (1.0 - p_init)), np.log(0.1 / 0.9)]
+    res = minimize(
+        bb_neg_loglik,
+        x0,
+        args=(k, n, log_binom_coeff(k, n)),
+        method="Nelder-Mead",
+        options={"xatol": 1e-4, "fatol": 1e-4, "maxiter": 200},
+    )
+    return float(res.fun) if res.success else float("inf")
+
+
+def bb_lrt_pooled_vs_split(
+    k_a: np.ndarray, n_a: np.ndarray, k_b: np.ndarray, n_b: np.ndarray,
+) -> Optional[float]:
+    """Pooled-vs-split BB LRT contribution for one transcript.
+
+    Returns ``2 · (NLL_pooled − NLL_split)`` — additive across
+    transcripts in a per-gene LRT. None if either side has < 2
+    cells with positive denominator.
+    """
+    keep_a = n_a > 0
+    keep_b = n_b > 0
+    if int(keep_a.sum()) < 2 or int(keep_b.sum()) < 2:
+        return None
+    nll_pool = fit_bb_nll(
+        np.concatenate([k_a[keep_a], k_b[keep_b]]),
+        np.concatenate([n_a[keep_a], n_b[keep_b]]),
+    )
+    nll_split = fit_bb_nll(k_a[keep_a], n_a[keep_a]) + fit_bb_nll(
+        k_b[keep_b], n_b[keep_b]
+    )
+    stat = 2.0 * (nll_pool - nll_split)
+    if not np.isfinite(stat):
+        return None
+    return float(max(stat, 0.0))

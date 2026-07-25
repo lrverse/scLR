@@ -25,7 +25,7 @@ def switch_grid(
     switch_df: Optional[pd.DataFrame] = None,
     *,
     key: str = "switch",
-    value_col: str = "delta_pi",
+    value_col: str = "delta_pi_max",
     sig_col: str = "p_adj",
     alpha: float = 0.05,
     group_col_a: str = "group_a",
@@ -53,8 +53,9 @@ def switch_grid(
     key
         Look up ``ldata.mod['gene'].uns[key]`` for the switch result.
     value_col
-        Per-row magnitude column; default ``"delta_pi"``. Used by
-        ``aggregator="mean_abs"`` / ``"max_abs"``.
+        Per-row magnitude column; default ``"delta_pi_max"``, the name
+        :func:`tl.switch` writes. Read only by ``aggregator="mean_abs"``
+        / ``"max_abs"``, and only required then.
     sig_col, alpha
         Significance call: ``sig_col < alpha``. Default 0.05.
     group_col_a, group_col_b
@@ -86,7 +87,9 @@ def switch_grid(
     matplotlib.axes.Axes
     """
     df = _resolve_switch_df(ldata, switch_df, key)
-    required = (group_col_a, group_col_b, value_col, sig_col)
+    required = [group_col_a, group_col_b, sig_col]
+    if aggregator != "count_significant":
+        required.append(value_col)
     missing = [c for c in required if c not in df.columns]
     if missing:
         raise ValueError(

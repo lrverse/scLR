@@ -32,12 +32,12 @@ import pandas as pd
 import pytest
 from scipy.stats import beta, norm, spearmanr
 
-from sclr._stats._correlation import (
+from sclr._stats._association import (
     fisher_z_combine,
     pairwise_spearman_nan_aware,
     spearman_per_group,
 )
-from sclr._stats._permutation import perm_p_with_clopper_pearson_upper
+from sclr._stats._testing import perm_p_with_clopper_pearson_upper
 
 
 # ===========================================================================

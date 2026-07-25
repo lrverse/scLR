@@ -32,7 +32,11 @@ from sclr.core.spatial_io import (
 )
 
 # Import subpackages so `import sclr as lr; lr.pp.compute_qc(...)` works.
-from sclr import bam, ext, pl, pp, tl  # noqa: E402
+# ``resources`` belongs here too: every other reference to it is a
+# call-time import (to keep the package import light), so without this
+# line ``sclr.resources`` is bound only once some code path happens to
+# have run — which made access to it depend on what ran first.
+from sclr import bam, ext, pl, pp, resources, tl  # noqa: E402
 
 __all__ = [
     "LongData",
@@ -61,5 +65,6 @@ __all__ = [
     "read_visium_lr",
     "read_visium_sr",
     "read_wf_single_cell",
+    "resources",
     "tl",
 ]

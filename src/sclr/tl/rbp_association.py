@@ -27,11 +27,24 @@ Storage
 -------
 Result lives at ``ldata.uns[key_added]`` (top-level on the LongData,
 not inside any modality) because the tool combines transcript-derived
-target features with gene_sr/gene expression of RBP candidates.
+target features with gene_sr/gene expression of RBP candidates. The
+single table is ``tables["per_target_rbp"]``, keyed by
+``(target_id, rbp)``.
+
+Untested is not un-associated
+-----------------------------
+An RBP symbol absent from ``mod[expression_modality].var_names``, a
+requested ``target_features`` id with no dominant-tx fraction, and a
+module whose member genes are all uncovered each produce **no row** in
+the result. Every one of those drops raises a :class:`UserWarning`
+naming the count and examples, and ``params`` records
+``n_rbps_resolved`` vs ``n_rbps_in_expression``, so a missing pair can
+always be told apart from a tested-but-null one.
 """
 
 from __future__ import annotations
 
+import warnings
 from typing import Literal, Optional, Sequence, Union
 
 import numpy as np
@@ -45,16 +58,38 @@ from sclr._resolvers import (
     resolve_rbp_list,
     write_uns_payload,
 )
-from sclr._stats._fdr import bh_fdr
-from sclr._stats._rbp import (
+from sclr._stats._testing import bh_fdr
+from sclr._stats._association import (
     rbp_differential_correlation,
     rbp_target_correlation,
 )
-from sclr._stats._topology import dominant_fraction_matrix, dominant_tx_per_gene
+from sclr._stats._usage import dominant_fraction_matrix, dominant_tx_per_gene
 from lrdata import LongData
 
 
 __all__ = ["rbp_association"]
+
+
+def _warn_unmatched(kind: str, requested: Sequence[str], found: Sequence[str],
+                    where: str) -> None:
+    """Report requested ids that did not match, so drops are never silent.
+
+    A gene symbol that misses ``var_names`` produces no row at all in
+    the result table, which is indistinguishable from "tested, no
+    association" unless we say so.
+    """
+    found_set = set(found)
+    missing = [g for g in requested if g not in found_set]
+    if not missing:
+        return
+    warnings.warn(
+        f"rbp_association: {len(missing)}/{len(requested)} {kind} not found "
+        f"in {where} and therefore not tested (e.g. {missing[:8]!r}). This is "
+        "usually a symbol/id convention mismatch (HGNC symbol vs Ensembl id, "
+        "or human vs mouse casing).",
+        UserWarning,
+        stacklevel=3,
+    )
 
 
 def _expression_matrix(
@@ -68,10 +103,20 @@ def _expression_matrix(
 
     `layer=None` reads ``.X``; a string reads ``.layers[layer]``. RBP
     gene names not present in ``mod[expression_modality].var_names``
-    are silently dropped; the function returns the available subset.
+    are dropped with a :class:`UserWarning` naming the count and a
+    sample of the misses; the function returns the available subset.
     """
     ad = resolve_modality(ldata, expression_modality)
-    avail = [g for g in rbp_genes if g in ad.var_names]
+    if not ad.var_names.is_unique:
+        raise ValueError(
+            f"rbp_association: mod[{expression_modality!r}].var_names contains "
+            "duplicates, so an RBP symbol cannot be resolved to one column. "
+            "Deduplicate first (e.g. `ad.var_names_make_unique()`)."
+        )
+    var_names = set(ad.var_names)
+    avail = [g for g in rbp_genes if g in var_names]
+    _warn_unmatched("RBP gene symbol(s)", rbp_genes, avail,
+                    f"mod[{expression_modality!r}].var_names")
     if not avail:
         return pd.DataFrame(index=ad.obs_names)
     if layer is None:
@@ -84,10 +129,11 @@ def _expression_matrix(
                 f"{sorted(ad.layers.keys())})."
             )
         X = ad.layers[layer]
+    cols = ad.var.index.get_indexer(avail)
     if sp.issparse(X):
-        Xv = np.asarray(X[:, ad.var.index.get_indexer(avail)].todense(), dtype=np.float64)
+        Xv = X[:, cols].toarray().astype(np.float64, copy=False)
     else:
-        Xv = np.asarray(X)[:, ad.var.index.get_indexer(avail)].astype(np.float64)
+        Xv = np.asarray(X)[:, cols].astype(np.float64)
     return pd.DataFrame(Xv, index=ad.obs_names, columns=avail)
 
 
@@ -104,7 +150,10 @@ def _module_activity_matrix(
     Reads modules from ``ldata.mod["gene"].uns[target_key]["tables"]["modules"]``
     (long-form: module, feature_id) and the dominant-fraction matrix
     from either the cached gene layer or recomputed transiently from
-    transcript counts.
+    transcript counts. Columns are named ``module_<id>``, matching
+    ``coordinated_splicing``'s own ``module_activity`` table. Modules
+    whose members all lack a dominant-tx fraction are reported via a
+    :class:`UserWarning` rather than dropped in silence.
     """
     mod_ad = resolve_modality(ldata, feature_modality)
     if target_key not in mod_ad.uns:
@@ -132,13 +181,24 @@ def _module_activity_matrix(
             genes=list(mod_ad.var_names),
         )
 
-    # Per-module mean across member genes (NaN-tolerant)
+    known = set(dfm.columns)
     out_cols: dict[str, pd.Series] = {}
+    dropped: list[int] = []
     for mid, sub in modules_df.groupby("module"):
-        members = [g for g in sub["feature_id"] if g in dfm.columns]
+        members = [g for g in sub["feature_id"] if g in known]
         if not members:
+            dropped.append(mid)
             continue
         out_cols[f"module_{int(mid)}"] = dfm[members].mean(axis=1, skipna=True)
+    if dropped:
+        warnings.warn(
+            f"rbp_association: {len(dropped)} module(s) {dropped!r} have no "
+            "member gene with a dominant-tx fraction and were not tested. "
+            "Their absence from the result table is a coverage gap, not a "
+            "lack of association.",
+            UserWarning,
+            stacklevel=3,
+        )
     if not out_cols:
         return pd.DataFrame(index=mod_ad.obs_names)
     return pd.DataFrame(out_cols)
@@ -151,23 +211,31 @@ def _feature_usage_matrix(
     counts_layer: Optional[str] = None,
     cached_dominant_layer: Optional[str] = None,
 ) -> pd.DataFrame:
-    """Per-cell dominant-tx fraction for an explicit list of gene_ids."""
+    """Per-cell dominant-tx fraction for an explicit list of gene_ids.
+
+    Requested ids with no dominant-tx fraction are reported via a
+    :class:`UserWarning` rather than dropped in silence.
+    """
     gene_ad = resolve_modality(ldata, "gene")
     if cached_dominant_layer is not None and cached_dominant_layer in gene_ad.layers:
         arr = np.asarray(gene_ad.layers[cached_dominant_layer], dtype=np.float64)
         dfm = pd.DataFrame(arr, index=gene_ad.obs_names, columns=gene_ad.var_names)
-        return dfm.loc[:, [g for g in feature_ids if g in dfm.columns]]
+        avail = [g for g in feature_ids if g in dfm.columns]
+        _warn_unmatched("target feature(s)", feature_ids, avail,
+                        f"gene.layers[{cached_dominant_layer!r}] columns")
+        return dfm.loc[:, avail]
     tx_ad = resolve_modality(ldata, "transcript")
     gene_groups = resolve_gene_groups(tx_ad)
     dom = dominant_tx_per_gene(
         tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
     )
-    dfm = dominant_fraction_matrix(
+    avail = [g for g in feature_ids if g in dom.index]
+    _warn_unmatched("target feature(s)", feature_ids, avail,
+                    "the transcript-derived dominant-tx table")
+    return dominant_fraction_matrix(
         tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
-        dominant_tx=dom, min_total_count=3,
-        genes=[g for g in feature_ids if g in dom.index],
+        dominant_tx=dom, min_total_count=3, genes=avail,
     )
-    return dfm
 
 
 def _event_psi_matrix(
@@ -184,7 +252,7 @@ def _event_psi_matrix(
         return pd.DataFrame(index=event_ad.obs_names)
     X = event_ad.X
     if sp.issparse(X):
-        arr = np.asarray(X.todense(), dtype=np.float64)
+        arr = X.toarray().astype(np.float64, copy=False)
     else:
         arr = np.asarray(X, dtype=np.float64)
     return pd.DataFrame(arr, index=event_ad.obs_names,
@@ -214,12 +282,20 @@ def rbp_association(
 ) -> Optional[LongData]:
     """Per-(target, RBP) Spearman association (NOT a causal claim).
 
+    A significant row means the RBP's expression co-varies with the
+    target's splicing readout across cells. It does **not** mean the
+    RBP regulates, binds, or causes that splicing change: the two could
+    share an upstream driver, or track the same cell-state gradient.
+    Column names are deliberately correlational
+    (``spearman_r`` / ``r_diff`` / ``delta_expr``).
+
     Parameters
     ----------
     target
         - ``"module"`` — correlate each coordination-module activity
           with every RBP. Requires ``target_key`` pointing at a
-          ``coordinated_splicing`` result.
+          ``coordinated_splicing`` result (default
+          ``"coordinated_splicing"``).
         - ``"feature"`` — correlate per-gene dominant-tx fraction
           with every RBP. Requires ``target_features``.
         - ``"event"`` — correlate per-event PSI (ψ) from
@@ -239,21 +315,67 @@ def rbp_association(
         Layer name on the expression modality (``None`` = ``.X``).
         Recommended: ``"log1p"`` for compositional smoothness.
     rbp_list
-        Built-in list name or list of gene symbols.
+        Built-in list name (see :data:`sclr.resources.BUILTIN_RBP_LISTS`)
+        or an explicit list of gene symbols. Symbols absent from
+        ``mod[expression_modality].var_names`` are reported via a
+        :class:`UserWarning` and excluded — they never appear in the
+        result table, so "absent" means "not tested", not "not
+        associated".
     groupby
         Optional per-cell cluster column for Fisher-Z aggregation in
-        ``target ∈ {"module", "feature"}`` mode.
+        ``target ∈ {"module", "feature", "event"}`` mode.
     condition, group_a, group_b
         Required for ``target='differential_feature'``.
     method
-        Currently only ``"spearman_fisher_z"``.
+        Currently only ``"spearman_fisher_z"``; anything else raises
+        :class:`NotImplementedError`.
+    counts_layer
+        Transcript-modality count layer used to recompute dominant-tx
+        fractions (``None`` = ``.X``). Ignored for ``target='event'``.
+    cached_dominant_layer
+        Name of a pre-computed ``gene.layers`` dominant-fraction matrix
+        (e.g. from ``pp.isoform_state(layer_added=...)``) to reuse
+        instead of recomputing. Ignored for ``target='event'``.
     min_cells_per_group, fdr_threshold
         Per-cluster cell count floor and BH-FDR threshold.
     key_added, copy
         Standard scLR semantics.
+
+    Returns
+    -------
+    LongData or None
+        ``ldata`` when ``copy=True``, else ``None``.
+
+    Notes
+    -----
+    The payload is written to ``ldata.uns[key_added]`` — **top-level on
+    the LongData**, not inside a modality, because the tool joins
+    transcript-derived targets with gene expression. It holds one table,
+    ``tables["per_target_rbp"]``, keyed by ``(target_id, rbp)``:
+
+    - ``target ∈ {"module", "feature", "event"}`` —
+      ``target_id, target_type, target_modality, rbp, spearman_r,
+      p_value, n_cells, n_groups_used, expression_modality``
+      plus ``p_adj`` and ``significant`` (``p_adj < fdr_threshold``).
+    - ``target="differential_feature"`` —
+      ``target_id, target_type, target_modality, rbp, r_a, r_b, r_diff,
+      p_a, p_b, screen_p, n_a, n_b, mean_expr_a, mean_expr_b,
+      delta_expr, wilcoxon_pvalue, expression_modality`` plus ``p_adj``
+      (BH over ``screen_p``) and ``significant``
+      (``p_adj < fdr_threshold`` **and** ``|r_diff| > 0.1``).
+
+    ``summary`` carries ``n_associations``, ``n_significant`` and
+    ``n_rbps_used``; ``params`` additionally records
+    ``n_rbps_resolved`` vs ``n_rbps_in_expression`` so the size of the
+    symbol-matching loss is always recoverable from the result.
     """
     if copy:
         ldata = ldata.copy()
+    if method != "spearman_fisher_z":
+        raise NotImplementedError(
+            f"rbp_association: method={method!r} not implemented; only "
+            "'spearman_fisher_z' is available."
+        )
 
     rbp_genes = resolve_rbp_list(rbp_list)
     expr = _expression_matrix(
@@ -335,16 +457,28 @@ def rbp_association(
             expression_modality=expression_modality,
         )
     elif target == "differential_feature":
-        if not all([condition, group_a, group_b, target_features]):
+        missing_args = [
+            name for name, value in (
+                ("condition", condition), ("group_a", group_a),
+                ("group_b", group_b), ("target_features", target_features),
+            ) if value is None
+        ]
+        if missing_args or not len(target_features or ()):
             raise ValueError(
                 "rbp_association: target='differential_feature' requires "
-                "condition=, group_a=, group_b=, target_features=."
+                "condition=, group_a=, group_b=, target_features= "
+                f"(missing/empty: {missing_args or ['target_features']})."
             )
         target_matrix = _feature_usage_matrix(
             ldata, feature_ids=target_features,
             counts_layer=counts_layer,
             cached_dominant_layer=cached_dominant_layer,
         )
+        if target_matrix.empty:
+            raise ValueError(
+                "rbp_association: no usable target features after dominant-"
+                "fraction computation."
+            )
         cond_series = resolve_obs_groups(ldata, condition, modality="gene")
         res = rbp_differential_correlation(
             target_matrix=target_matrix,
@@ -362,8 +496,8 @@ def rbp_association(
         )
 
     if not res.empty:
-        # Apply BH-FDR. For "module"/"feature" we have `p_value`; for
-        # "differential_feature" we have `screen_p` (min of p_a, p_b).
+        # "module"/"feature"/"event" report `p_value`;
+        # "differential_feature" reports `screen_p` = min(p_a, p_b).
         pcol = "p_value" if "p_value" in res.columns else "screen_p"
         res["p_adj"] = bh_fdr(res[pcol].to_numpy())
         if target == "differential_feature":
@@ -393,7 +527,9 @@ def rbp_association(
             "min_cells_per_group": min_cells_per_group,
             "fdr_threshold": fdr_threshold,
         },
-        tables={"per_target_rbp": res if not res.empty else pd.DataFrame(
+        # An empty result still needs a stable ID for write_uns_payload;
+        # keep the real column schema when the helper produced one.
+        tables={"per_target_rbp": res if len(res.columns) else pd.DataFrame(
             columns=["target_id", "rbp"]
         )},
         source_modality=expression_modality,

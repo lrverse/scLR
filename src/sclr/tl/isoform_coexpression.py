@@ -16,9 +16,11 @@ scipy, zero extra dependencies), cut to a fixed ``≈ sqrt(n)`` clusters —
 a deliberately simplified stand-in for WGCNA's average-linkage +
 dynamic-tree-cut.
 
-Storage: results land in ``ldata.mod[modality].uns[key_added]``.
-When the feature axis is a subset of ``mod.var_names``, the adjacency
-is also written to ``mod.varp[key_added]``.
+Same-gene pairs are excluded throughout: within-gene proportions are
+complements, so their correlation is an artefact of the parameterisation.
+
+Storage: results land in ``ldata.mod[modality].uns[key_added]``, and the
+adjacency in ``mod.varp[key_added]``.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 from scipy.cluster.hierarchy import fcluster, linkage
+from scipy.spatial.distance import squareform
 
 from lrdata import LongData
 
@@ -38,7 +41,7 @@ from sclr._resolvers import (
     resolve_modality,
     write_uns_payload,
 )
-from sclr._stats._correlation import pairwise_spearman_nan_aware
+from sclr._stats._association import pairwise_spearman_nan_aware
 
 
 __all__ = ["isoform_coexpression"]
@@ -86,23 +89,24 @@ def isoform_coexpression(
         correlation to be kept.
     soft_power
         WGCNA soft-threshold power :math:`\\beta` (fixed, not chosen by a
-        scale-free-topology fit). The adjacency is
-        :math:`a_{ij} = |r_{ij}|^\\beta` for pairs with
-        :math:`|r_{ij}| \\ge` ``min_corr`` (a hard pre-filter that keeps
-        the network sparse), and 0 otherwise. Set to ``None`` to use the
-        raw :math:`|r_{ij}|` as the weight instead. Default 6.
+        scale-free-topology fit). The edge weight is
+        :math:`|r_{ij}|^\\beta`. ``None`` uses the raw :math:`|r_{ij}|`
+        instead. Default 6.
     min_module_size
         Minimum number of isoforms per module. Smaller clusters are
-        dissolved (labelled ``-1``).
+        dissolved (their members appear in no module).
     min_corr
-        When ``soft_power=None``, the hard correlation threshold.
+        Hard pre-filter on :math:`|r_{ij}|`, applied for **every**
+        ``soft_power`` setting: pairs below it get no edge. This is what
+        keeps the network sparse.
     max_isoforms
-        Maximum number of isoforms to include (ranked by detection rate).
-        The pairwise correlation matrix is :math:`O(n^2)`; this cap
-        prevents accidental memory blow-up on large modalities.
+        Maximum number of isoforms to include (ranked by detection rate,
+        ties broken by column order). The pairwise correlation matrix is
+        :math:`O(n^2)`; this cap prevents accidental memory blow-up on
+        large modalities.
     key_added
         ``uns`` key on the target modality where the result payload
-        lands.
+        lands, and the ``varp`` key of the sparse adjacency.
     copy
         When ``True``, return a copy of ``ldata``. Otherwise mutate
         in-place and return ``None``.
@@ -110,6 +114,34 @@ def isoform_coexpression(
     Returns
     -------
     LongData or None
+        ``ldata`` if ``copy=True``, else ``None``.
+
+    Notes
+    -----
+    Results land in ``ldata.mod[modality].uns[key_added]`` with tables
+
+    ``edges``
+        One row per retained pair: ``feature1``, ``feature2``, ``r_obs``,
+        ``weight``, ``sign``, ``n_shared_cells``.
+    ``modules``
+        ``feature_id`` → ``module`` membership (dissolved isoforms absent).
+    ``module_stats``
+        Indexed by ``module``: ``n_isoforms``, ``isoforms``,
+        ``mean_edge_weight``.
+    ``module_eigengenes``
+        Cells × modules first-PC scores, index named ``cell_id``.
+
+    The symmetric adjacency is also written to
+    ``ldata.mod[modality].varp[key_added]`` as a sparse matrix.
+
+    Pairs of isoforms belonging to the **same gene** are excluded: their
+    within-gene proportions are complements that sum to 1, so their
+    correlation is forced by the parameterisation rather than being
+    evidence of co-expression.
+
+    Co-expression is a **correlational** statement. A module groups
+    isoforms whose usage covaries across cells; it does not establish
+    shared regulation, a common trans factor, or any causal link.
 
     Raises
     ------
@@ -241,13 +273,14 @@ def isoform_coexpression(
         )
 
     # --- module membership table ------------------------------------------
-    member_rows = []
-    for mid in sorted(modules):
-        for tx_id in modules[mid]:
-            member_rows.append({"feature_id": tx_id, "module": int(mid)})
-    modules_df = pd.DataFrame(member_rows)
-    if modules_df.empty:
-        modules_df = pd.DataFrame(columns=["feature_id", "module"])
+    modules_df = pd.DataFrame(
+        [
+            {"feature_id": tx_id, "module": int(mid)}
+            for mid in sorted(modules)
+            for tx_id in modules[mid]
+        ],
+        columns=["feature_id", "module"],
+    )
 
     # --- write payload ----------------------------------------------------
     summary = {
@@ -272,18 +305,17 @@ def isoform_coexpression(
         summary=summary,
     )
 
-    # --- write varp (subset of var_names) ---------------------------------
-    # All isoforms are guaranteed to be in var_names (the guard below), so
-    # edge_table_to_varp cannot fail on unknown features; let any other
-    # error surface rather than silently dropping the varp.
-    if not edge_df.empty and set(isoform_list).issubset(set(tx_ad.var_names)):
-        edge_table_to_varp(
-            tx_ad, edges=edge_df,
-            key=key_added,
-            feature_id_cols=("feature1", "feature2"),
-            weight_col="weight",
-            symmetric=True,
-        )
+    # --- write varp -------------------------------------------------------
+    # Every isoform came out of tx_ad.var_names, so edge_table_to_varp can
+    # only raise if that invariant broke — let it, rather than skipping the
+    # varp write behind a subset check nobody would notice failing.
+    edge_table_to_varp(
+        tx_ad, edges=edge_df,
+        key=key_added,
+        feature_id_cols=("feature1", "feature2"),
+        weight_col="weight",
+        symmetric=True,
+    )
 
     return ldata if copy else None
 
@@ -321,8 +353,9 @@ def _build_isoform_proportion_matrix(
     keep_indices = np.where(keep_mask)[0]
     n_pass = len(keep_indices)
     if n_pass > max_isoforms:
-        # Keep top by detection rate
-        order = np.argsort(-detected[keep_indices])
+        # Stable sort so ties in detection rate break by column order
+        # rather than by whatever quicksort happens to do.
+        order = np.argsort(-detected[keep_indices], kind="stable")
         keep_indices = keep_indices[order[:max_isoforms]]
         n_pass = len(keep_indices)
 
@@ -368,68 +401,54 @@ def _build_adjacency_and_edges(
     *,
     soft_power: Optional[int],
     min_corr: float,
-    isoform_to_gene: Optional[dict[str, str]] = None,
+    isoform_to_gene: dict[str, str],
 ) -> tuple[np.ndarray, pd.DataFrame]:
-    """Build adjacency matrix and long-form edge table.
+    """Build the dense adjacency matrix and the long-form edge table.
 
-    Returns ``(adj_matrix, edges_df)``. ``adj_matrix`` is square,
-    indexed by ``isoform_cols`` order (only isoforms that appear
-    in ``corr_df``).  The edges table carries columns ``feature1``,
-    ``feature2``, ``r_obs``, ``weight``, ``sign``, ``n_shared_cells``.
+    Pairs are dropped when they share a gene (within-gene proportions are
+    complements, so their correlation is forced by the parameterisation)
+    or when :math:`|r| <` ``min_corr``.
+
+    Returns ``(adj_matrix, edges_df)``. ``adj_matrix`` is a symmetric
+    ``(n, n)`` array in ``isoform_cols`` order with a zero diagonal. The
+    edges table carries ``feature1``, ``feature2``, ``r_obs``,
+    ``weight``, ``sign``, ``n_shared_cells``.
     """
-    isoform_list = list(isoform_cols)
-    idx_map = {tx_id: i for i, tx_id in enumerate(isoform_list)}
-    n = len(isoform_list)
+    isoform_index = pd.Index(isoform_cols)
+    n = len(isoform_index)
+
+    i = isoform_index.get_indexer(corr_df["feature1"])
+    j = isoform_index.get_indexer(corr_df["feature2"])
+    if (i < 0).any() or (j < 0).any():
+        raise ValueError(
+            "tl.isoform_coexpression: the correlation table references "
+            "isoforms outside the proportion matrix — the two must be "
+            "built from the same column set."
+        )
+
+    r = corr_df["r_obs"].to_numpy(dtype=np.float64)
+    abs_r = np.abs(r)
+    weight = abs_r ** soft_power if soft_power is not None else abs_r
+
+    # NaN gene labels never compare equal, so an isoform with no gene_id
+    # is treated as its own gene and its pairs survive.
+    gene_of = isoform_index.map(isoform_to_gene).to_numpy()
+    keep = (abs_r >= min_corr) & (weight > 0.0) & (gene_of[i] != gene_of[j])
+
+    i, j, r, weight = i[keep], j[keep], r[keep], weight[keep]
     adj = np.zeros((n, n), dtype=np.float64)
+    adj[i, j] = weight
+    adj[j, i] = weight
 
-    edge_rows = []
-    for _, row in corr_df.iterrows():
-        f1 = str(row["feature1"])
-        f2 = str(row["feature2"])
-        r = float(row["r_obs"])
-        ns = int(row["n_shared_cells"])
-
-        # Exclude same-gene pairs — within-gene isoform proportions are
-        # complements (sum to 1), so their correlation is a tautology,
-        # not a biological co-expression signal.
-        if isoform_to_gene is not None:
-            g1 = isoform_to_gene.get(f1)
-            g2 = isoform_to_gene.get(f2)
-            if g1 is not None and g2 is not None and g1 == g2:
-                continue
-
-        # Pre-filter by raw correlation magnitude.
-        if abs(r) < min_corr:
-            continue
-
-        if soft_power is not None:
-            w = abs(r) ** soft_power
-        else:
-            w = abs(r)
-
-        if w <= 0.0:
-            continue
-
-        i = idx_map.get(f1)
-        j = idx_map.get(f2)
-        if i is None or j is None:
-            continue
-        adj[i, j] = w
-        adj[j, i] = w
-        edge_rows.append({
-            "feature1": f1,
-            "feature2": f2,
-            "r_obs": r,
-            "weight": float(w),
-            "sign": float(np.sign(r)),
-            "n_shared_cells": ns,
-        })
-
-    edges = pd.DataFrame(edge_rows)
-    if edges.empty:
-        edges = pd.DataFrame(columns=[
-            "feature1", "feature2", "r_obs", "weight", "sign", "n_shared_cells",
-        ])
+    kept = corr_df.loc[keep]
+    edges = pd.DataFrame({
+        "feature1": kept["feature1"].astype(str).to_numpy(),
+        "feature2": kept["feature2"].astype(str).to_numpy(),
+        "r_obs": r,
+        "weight": weight,
+        "sign": np.sign(r),
+        "n_shared_cells": kept["n_shared_cells"].to_numpy(dtype=np.int64),
+    })
     return adj, edges
 
 
@@ -439,20 +458,24 @@ def _compute_tom(adj: np.ndarray) -> np.ndarray:
     :math:`TOM_{ij} = (a_{ij} + \\sum_k a_{ik} a_{kj}) / (\\min(k_i, k_j) + 1 - a_{ij})`
 
     where :math:`k_i = \\sum_u a_{iu}` is the connectivity (degree).
+
+    Accumulated in place so only two ``n × n`` buffers are live at once.
     """
     n = adj.shape[0]
-    k = adj.sum(axis=1)
     if n < 2:
         return adj.copy()
+    k = adj.sum(axis=1)
 
-    # L[i, j] = Σ_u a_iu·a_uj. adj has a zero diagonal, so the u=i and u=j
-    # terms vanish automatically — L is exactly the WGCNA numerator sum.
-    L = adj @ adj
-    num = adj + L
-    # denom = min(k_i, k_j) + 1 − a_ij. Since a_ij ≤ min(k_i, k_j) (each
-    # degree includes the a_ij edge), denom ≥ 1 > 0 everywhere.
-    denom = np.minimum.outer(k, k) + 1.0 - adj
-    tom = num / denom
+    # adj has a zero diagonal, so the u=i and u=j terms of Σ_u a_iu·a_uj
+    # vanish automatically and the matmul is exactly the numerator sum.
+    tom = adj @ adj
+    tom += adj
+    # min(k_i, k_j) + 1 − a_ij. Since a_ij ≤ min(k_i, k_j) (each degree
+    # includes the a_ij edge), this stays ≥ 1 > 0 everywhere.
+    denom = np.minimum.outer(k, k)
+    denom += 1.0
+    denom -= adj
+    tom /= denom
     np.fill_diagonal(tom, 1.0)
     return tom
 
@@ -478,10 +501,10 @@ def _detect_modules_hierarchical(
     if n < 2:
         return {}
 
-    # Dissimilarity: 1 - TOM (TOM ∈ [0, 1], so dissimilarity ∈ [0, 1])
-    dist = 1.0 - tom
-    # Ward linkage on the condensed upper-triangle distance vector
-    condensed = dist[np.triu_indices(n, k=1)]
+    # Condense first, then invert: squareform reads the upper triangle
+    # without ever materialising a second n × n dissimilarity matrix.
+    condensed = squareform(tom, checks=False)
+    np.subtract(1.0, condensed, out=condensed)
     Z = linkage(condensed, method="ward")
 
     # Fixed maxclust cut: ≈ sqrt(n) clusters.
@@ -510,44 +533,29 @@ def _compute_module_eigengenes(
 ) -> pd.DataFrame:
     """Module eigengene = first PC of the module's isoform proportion matrix.
 
-    Returns a (cells × modules) DataFrame. For each module, NaN rows
-    are mean-imputed before PCA, then the first PC scores are stored.
-    Modules with zero variance return a zero column.
+    Returns a (cells × modules) DataFrame. Per module, NaN cells are
+    mean-imputed (all-NaN isoforms fall back to 0) before the SVD.
+    Modules with no variance left return a zero column. Scores are
+    sign-flipped so their sum is non-negative, making the orientation
+    reproducible.
     """
     if not modules:
         return pd.DataFrame(index=prop_df.index)
 
     eigengenes: dict[int, np.ndarray] = {}
     for mid, members in modules.items():
-        available = [m for m in members if m in prop_df.columns]
-        if len(available) < 2:
-            # Single-isoform module: use the proportion directly
-            if available:
-                col = prop_df[available[0]].fillna(0.0).to_numpy()
-                eigengenes[mid] = col
-            else:
-                eigengenes[mid] = np.zeros(len(prop_df))
-            continue
-
-        sub = prop_df[available].copy()
-        # Mean-impute NaN
-        sub_filled = sub.fillna(sub.mean())
-        # If still NaN (all-NA column), replace with 0
-        sub_filled = sub_filled.fillna(0.0)
-        arr = sub_filled.to_numpy(dtype=np.float64)
-
-        # SVD for first PC
-        arr_centered = arr - arr.mean(axis=0)
-        if np.allclose(arr_centered, 0.0):
+        sub = prop_df[members]
+        # copy=True: to_numpy can hand back a view onto prop_df's block.
+        arr = sub.fillna(sub.mean()).fillna(0.0).to_numpy(
+            dtype=np.float64, copy=True,
+        )
+        arr -= arr.mean(axis=0)
+        if np.allclose(arr, 0.0):
             eigengenes[mid] = np.zeros(len(prop_df))
             continue
-        U, s, Vt = np.linalg.svd(arr_centered, full_matrices=False)
-        # First PC scores
+        U, s, _ = np.linalg.svd(arr, full_matrices=False)
         pc1 = U[:, 0] * s[0]
-        # Sign convention: majority positive
-        if np.sum(pc1) < 0:
-            pc1 = -pc1
-        eigengenes[mid] = pc1
+        eigengenes[mid] = -pc1 if pc1.sum() < 0 else pc1
 
     return pd.DataFrame(eigengenes, index=prop_df.index)
 

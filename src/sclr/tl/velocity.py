@@ -23,6 +23,12 @@ scVelo is **optional** — install via ``pip install sclr[velocity]``.
 Without it, the entry points raise :class:`ImportError` with the
 exact install hint.
 
+Neither entry point filters or renormalizes the modality: scVelo's
+``pp.filter_and_normalize`` subsets ``var`` and rewrites ``.X`` in
+place, which would silently desynchronize the modality from the rest
+of the :class:`~lrdata.LongData`. Do any filtering up front with
+:mod:`sclr.pp` instead.
+
 scVelo modes
 ------------
 - ``"steady_state"`` (default): the classical velocity model — fits
@@ -32,12 +38,13 @@ scVelo modes
 - ``"deterministic"`` / ``"stochastic"``: refinements of the
   steady-state model; see :mod:`scvelo.tl.velocity`.
 
-- ``"dynamical"``: full latent-time fit (Bergen 2020). Substantially
-  slower (multi-minute per dataset) but estimates per-(cell,
-  feature) latent time and resolves heterogeneous kinetics across
-  cell states. **Recommended for the transcript-level path**
-  because per-transcript steady-state breaks down more often than
-  per-gene.
+- ``"dynamical"``: full latent-time fit (Bergen 2020). Runs
+  :func:`scvelo.tl.recover_dynamics` first (scVelo's dynamical
+  velocity requires it), which is substantially slower — multi-minute
+  per dataset — but estimates per-(cell, feature) latent time
+  (``layers['fit_t']``) and resolves heterogeneous kinetics across
+  cell states. **Recommended for the transcript-level path** because
+  per-transcript steady-state breaks down more often than per-gene.
 """
 
 from __future__ import annotations
@@ -46,7 +53,6 @@ from typing import Literal, Optional
 
 import numpy as np
 import pandas as pd
-import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr._resolvers import write_uns_payload
@@ -57,6 +63,24 @@ __all__ = ["gene_velocity", "isoform_velocity"]
 
 
 VelocityMode = Literal["steady_state", "deterministic", "stochastic", "dynamical"]
+
+_MODES = ("steady_state", "deterministic", "stochastic", "dynamical")
+
+# scVelo var columns lifted into the payload's ``fits`` table when present.
+# The ``fit_*`` block only exists after mode="dynamical".
+_FIT_COLS = (
+    "velocity_gamma", "velocity_r2", "velocity_qreg_ratio", "velocity_genes",
+    "fit_alpha", "fit_beta", "fit_gamma", "fit_t_", "fit_scaling",
+    "fit_std_u", "fit_std_s", "fit_likelihood", "fit_u0", "fit_s0",
+    "fit_pval_steady", "fit_steady_u", "fit_steady_s", "fit_variance",
+    "fit_r2",
+)
+
+# level -> (modality, public caller name, feature id column)
+_LEVELS = {
+    "gene": ("gene", "tl.gene_velocity", "gene_id"),
+    "transcript": ("transcript", "tl.isoform_velocity", "tx_id"),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -72,7 +96,6 @@ def gene_velocity(
     min_shared_counts: int = 20,
     use_rep: Optional[str] = "X_pca",
     n_pcs: Optional[int] = 30,
-    n_top_genes: Optional[int] = None,
     fit_offset: bool = False,
     fit_quantile: float = 0.05,
     diff_kinetics: bool = False,
@@ -99,8 +122,12 @@ def gene_velocity(
         Forwarded to :func:`scvelo.pp.moments`. Per-cell k-NN over
         the gene-level embedding for moment computation.
     min_shared_counts
-        Forwarded to :func:`scvelo.tl.velocity` (``min_shared_counts``).
-        Genes below this co-expression threshold are skipped.
+        Forwarded to :func:`scvelo.tl.velocity`. **scVelo ≥ 0.3 no
+        longer declares this argument**: it lands in that function's
+        ``**kwargs``, which only ``mode="dynamical"`` consults, so in
+        the steady-state family it has no effect. Pre-filter with
+        :func:`sclr.pp.filter_genes` / :func:`sclr.pp.filter_transcripts`
+        if you need genes dropped before fitting.
     use_rep
         Embedding key on ``ldata.mod["gene"].obsm`` to use for the moments
         k-NN. Default ``"X_pca"``; pass ``None`` to let scvelo build
@@ -109,12 +136,12 @@ def gene_velocity(
         Forwarded to :func:`scvelo.pp.moments` when ``use_rep`` is
         ``None`` (or when use_rep doesn't exist and scvelo falls back
         to a fresh PCA).
-    n_top_genes
-        Forwarded to :func:`scvelo.pp.filter_and_normalize`. ``None``
-        disables the filter step (recommended when the modality is
-        already filtered by scLR's own QC).
-    fit_offset, fit_quantile
+    fit_offset
         Forwarded to :func:`scvelo.tl.velocity`.
+    fit_quantile
+        Tail fraction of extreme cells used for the γ regression, in
+        ``(0, 0.5)``. Sent to scVelo as ``perc=[100·q, 100·(1−q)]``;
+        the default ``0.05`` reproduces scVelo's own ``perc=[5, 95]``.
     diff_kinetics
         Forwarded to :func:`scvelo.tl.velocity` (allows per-cluster
         γ — only meaningful with ``mode="dynamical"`` typically).
@@ -130,6 +157,10 @@ def gene_velocity(
 
     - ``ldata.mod["gene"].layers["velocity"]`` — per-(cell, gene) velocity
       estimate written by :func:`scvelo.tl.velocity`.
+    - Moment layers ``Mu`` / ``Ms`` and the velocity graph in ``uns``,
+      written by scVelo; with ``mode="dynamical"`` also the
+      :func:`scvelo.tl.recover_dynamics` output (``layers['fit_t']``,
+      ``layers['fit_tau']``, the ``fit_*`` var columns).
     - Per-gene ``var`` columns written by scVelo (``velocity_gamma``,
       ``velocity_r2``, ``velocity_genes``, …) — left in place for
       direct scVelo-compatible inspection.
@@ -137,16 +168,10 @@ def gene_velocity(
       ``params`` (echo of the resolved knob set), ``summary``
       (``n_features_total``, ``n_features_kept``, ``n_cells``,
       ``mode``), and ``tables['fits']`` — a per-gene DataFrame indexed
-      by ``gene_id`` carrying the scVelo coefficient columns that
-      were actually computed (``velocity_gamma``, ``velocity_r2``,
-      ``velocity_qreg_ratio``, ``velocity_genes`` mask; for
-      ``mode="dynamical"`` also ``fit_alpha`` / ``fit_beta`` /
-      ``fit_gamma`` / ``fit_t_`` / ``fit_scaling`` / ``fit_std_u`` /
-      ``fit_std_s`` / ``fit_likelihood`` / ``fit_u0`` / ``fit_s0`` /
-      ``fit_pval_steady`` / ``fit_steady_u`` / ``fit_steady_s`` /
-      ``fit_variance`` / ``fit_r2``). Only columns scVelo actually
-      wrote land in the frame — missing columns are omitted rather
-      than NaN-padded.
+      by ``gene_id`` carrying whichever of ``velocity_gamma`` /
+      ``velocity_r2`` / ``velocity_qreg_ratio`` / ``velocity_genes`` /
+      the ``fit_*`` block scVelo actually wrote. Missing columns are
+      omitted rather than NaN-padded.
 
     Raises
     ------
@@ -155,7 +180,8 @@ def gene_velocity(
     ValueError
         ``mod['gene']`` missing required ``unspliced`` / ``spliced``
         layers; either layer sums to zero; ``mode`` not one of
-        ``{"steady_state", "deterministic", "stochastic", "dynamical"}``.
+        ``{"steady_state", "deterministic", "stochastic", "dynamical"}``;
+        ``fit_quantile`` outside ``(0, 0.5)``.
     """
     if copy:
         ldata = ldata.copy()
@@ -167,7 +193,6 @@ def gene_velocity(
         min_shared_counts=min_shared_counts,
         use_rep=use_rep,
         n_pcs=n_pcs,
-        n_top_genes=n_top_genes,
         fit_offset=fit_offset,
         fit_quantile=fit_quantile,
         diff_kinetics=diff_kinetics,
@@ -184,7 +209,6 @@ def isoform_velocity(
     min_shared_counts: int = 20,
     use_rep: Optional[str] = "X_pca",
     n_pcs: Optional[int] = 30,
-    n_top_genes: Optional[int] = None,
     fit_offset: bool = False,
     fit_quantile: float = 0.05,
     diff_kinetics: bool = False,
@@ -203,9 +227,9 @@ def isoform_velocity(
     Caveats specific to per-transcript velocity
     -------------------------------------------
     - **Sparser than gene-level**: each transcript has fewer cells with
-      simultaneously non-zero u and s. scVelo's ``min_shared_counts``
-      filter (default 20) will exclude many low-coverage transcripts.
-      Lower it for high-resolution datasets, raise it for low-coverage.
+      simultaneously non-zero u and s, so more transcripts fail
+      scVelo's ``min_r2`` / likelihood gates and drop out of
+      ``var['velocity_genes']``.
     - **Multi-intron splicing approximation**: scVelo's single-step
       ``β·u − γ·s`` model lumps multiple introns into one rate. This
       approximation applies at both gene and transcript level — it's
@@ -240,7 +264,7 @@ def isoform_velocity(
     ValueError
         ``mod['transcript']`` missing required ``unspliced`` /
         ``spliced`` layers; either layer sums to zero; ``mode``
-        unknown.
+        unknown; ``fit_quantile`` outside ``(0, 0.5)``.
     """
     if copy:
         ldata = ldata.copy()
@@ -252,7 +276,6 @@ def isoform_velocity(
         min_shared_counts=min_shared_counts,
         use_rep=use_rep,
         n_pcs=n_pcs,
-        n_top_genes=n_top_genes,
         fit_offset=fit_offset,
         fit_quantile=fit_quantile,
         diff_kinetics=diff_kinetics,
@@ -275,59 +298,41 @@ def _run_velocity(
     min_shared_counts: int,
     use_rep: Optional[str],
     n_pcs: Optional[int],
-    n_top_genes: Optional[int],
     fit_offset: bool,
     fit_quantile: float,
     diff_kinetics: bool,
     key_added: str,
 ) -> None:
     """Single source of truth for the scVelo pipeline at any level."""
-    if mode not in ("steady_state", "deterministic", "stochastic", "dynamical"):
+    modality, caller, feature_id_col = _LEVELS[level]
+    if mode not in _MODES:
         raise ValueError(
-            f"velocity: mode={mode!r}; expected one of "
-            "'steady_state' / 'deterministic' / 'stochastic' / 'dynamical'."
+            f"{caller}: mode={mode!r}; expected one of {_MODES}."
+        )
+    if not (0.0 < fit_quantile < 0.5):
+        raise ValueError(
+            f"{caller}: fit_quantile={fit_quantile!r}; expected 0 < q < 0.5 "
+            "(it is the tail fraction of extreme cells used for the γ fit)."
         )
     scv = _import_scvelo()
-    if level == "gene":
-        if "gene" not in ldata.mod:
-
-            raise ValueError("tl.gene_velocity" + f" requires modality {'gene'!r}.")
-        ad = ldata.mod["gene"]
-        caller = "tl.gene_velocity"
-    elif level == "transcript":
-        if "transcript" not in ldata.mod:
-
-            raise ValueError("tl.isoform_velocity" + f" requires modality {'transcript'!r}.")
-        ad = ldata.mod["transcript"]
-        caller = "tl.isoform_velocity"
-    else:
-        raise ValueError(
-            f"_run_velocity: unknown level={level!r}."
-        )
+    if modality not in ldata.mod:
+        raise ValueError(f"{caller} requires modality {modality!r}.")
+    ad = ldata.mod[modality]
     _check_velocity_layers(ad, caller=caller)
 
-    # scVelo mutates the AnnData in place, but our LongData's modality
-    # AnnData is exactly the one we want mutated — that lands the
-    # velocity layer + uns block right where users expect to read them.
-    if n_top_genes is not None:
-        scv.pp.filter_and_normalize(
-            ad,
-            n_top_genes=n_top_genes,
-            min_shared_counts=min_shared_counts,
-            log=False,
-        )
-    scv.pp.moments(
-        ad,
-        n_neighbors=n_neighbors,
-        use_rep=use_rep,
-        n_pcs=n_pcs,
-    )
+    # scVelo mutates the AnnData in place, and our LongData's modality AnnData
+    # is exactly the one we want mutated — that lands the velocity layer right
+    # where users expect to read it. Nothing here subsets var, so the
+    # AlignedModDict / MuData indices stay valid.
+    scv.pp.moments(ad, n_neighbors=n_neighbors, use_rep=use_rep, n_pcs=n_pcs)
+    if mode == "dynamical":
+        scv.tl.recover_dynamics(ad)
     scv.tl.velocity(
         ad,
         mode=mode,
         min_shared_counts=min_shared_counts,
         fit_offset=fit_offset,
-        fit_quantile=fit_quantile,
+        perc=[100.0 * fit_quantile, 100.0 * (1.0 - fit_quantile)],
         diff_kinetics=diff_kinetics,
     )
     scv.tl.velocity_graph(ad)
@@ -336,13 +341,13 @@ def _run_velocity(
         ad=ad,
         key_added=key_added,
         level=level,
+        feature_id_col=feature_id_col,
         params={
             "mode": mode,
             "n_neighbors": n_neighbors,
             "min_shared_counts": min_shared_counts,
             "use_rep": use_rep,
             "n_pcs": n_pcs,
-            "n_top_genes": n_top_genes,
             "fit_offset": fit_offset,
             "fit_quantile": fit_quantile,
             "diff_kinetics": diff_kinetics,
@@ -371,10 +376,8 @@ def _check_velocity_layers(ad: AnnData, *, caller: str) -> None:
                 "sclr.bam.classify_nascent_mature(ldata, ...) "
                 "first — that populates both 'unspliced' and 'spliced'."
             )
-    u = ad.layers["unspliced"]
-    s = ad.layers["spliced"]
-    u_total = float(u.sum()) if sp.issparse(u) else float(np.asarray(u).sum())
-    s_total = float(s.sum()) if sp.issparse(s) else float(np.asarray(s).sum())
+    u_total = float(ad.layers["unspliced"].sum())
+    s_total = float(ad.layers["spliced"].sum())
     if u_total <= 0 or s_total <= 0:
         raise ValueError(
             f"{caller}: layers['unspliced'].sum()={u_total:g}, "
@@ -389,46 +392,20 @@ def _lift_scvelo_payload(
     ad: AnnData,
     key_added: str,
     level: str,
+    feature_id_col: str,
     params: dict,
 ) -> None:
     """Bundle scVelo's per-feature fits into the addon §2.7 payload.
 
-    scVelo writes a number of var-level columns:
-    ``velocity_gamma``, ``velocity_r2``, ``velocity_genes`` (a bool
-    mask of "kept after min_shared_counts"), plus mode-specific
-    columns. We lift the canonical subset into a tidy DataFrame
-    indexed by feature_id and surface it via
-    :func:`write_uns_payload`.
+    scVelo writes its coefficients as ``var`` columns (``velocity_gamma``,
+    ``velocity_r2``, the ``velocity_genes`` "kept after fitting" mask, plus
+    the ``fit_*`` block under ``mode="dynamical"``). Whichever of
+    :data:`_FIT_COLS` are present get lifted into a tidy per-feature frame
+    and surfaced via :func:`write_uns_payload`.
     """
-    feature_id_col = "gene_id" if level == "gene" else "tx_id"
-    feature_index = pd.Index(
-        list(ad.var_names.astype(str)), name=feature_id_col,
-    )
-    cols: dict[str, np.ndarray] = {}
-    for col in (
-        "velocity_gamma",
-        "velocity_r2",
-        "velocity_qreg_ratio",
-        "velocity_genes",
-        "fit_alpha",
-        "fit_beta",
-        "fit_gamma",
-        "fit_t_",
-        "fit_scaling",
-        "fit_std_u",
-        "fit_std_s",
-        "fit_likelihood",
-        "fit_u0",
-        "fit_s0",
-        "fit_pval_steady",
-        "fit_steady_u",
-        "fit_steady_s",
-        "fit_variance",
-        "fit_r2",
-    ):
-        if col in ad.var.columns:
-            cols[col] = ad.var[col].to_numpy()
-    fits = pd.DataFrame(cols, index=feature_index)
+    present = [c for c in _FIT_COLS if c in ad.var.columns]
+    fits = ad.var[present].copy()
+    fits.index = pd.Index(ad.var_names.astype(str), name=feature_id_col)
 
     write_uns_payload(
         ad,
@@ -440,7 +417,7 @@ def _lift_scvelo_payload(
         summary={
             "n_features_total": int(ad.n_vars),
             "n_features_kept": (
-                int(fits["velocity_genes"].sum())
+                int(np.asarray(fits["velocity_genes"]).sum())
                 if "velocity_genes" in fits.columns else None
             ),
             "n_cells": int(ad.n_obs),

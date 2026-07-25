@@ -12,10 +12,15 @@ method='spearman_multinomial_perm'`` — runs:
   3. Pairwise Spearman r_obs across candidates (NaN-aware intersection
      with ``min_shared_cells`` floor).
   4. Cluster-aware Multinomial permutation null over ``n_perms`` draws.
-  5. Z-score + Clopper-Pearson 97.5% one-sided upper-bounded
-     permutation p-value as the significance call (robust to MC noise).
+  5. Significance = ``|Z| > z_threshold`` AND BH-adjusted permutation
+     p ``< p_threshold``, with BH run across every scored pair. The
+     Clopper-Pearson 97.5% one-sided upper bound on the permutation p is
+     reported next to it (``p_value_perm_upper``) as a Monte-Carlo error
+     margin; it does not gate the call.
   6. Optional Leiden community detection via the ``[coordination]``
-     extras — call-time import, no silent fallback.
+     extras — call-time import that raises when they are missing, so a
+     result can never read as "no modules in the data" because a
+     dependency was absent.
 
 Storage: result lives on the **feature-axis** modality (gene for
 transcript-mode, event for event-mode, junction for junction-mode).
@@ -30,30 +35,33 @@ from typing import Literal, Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
-import scipy.sparse as sp
 
 from sclr._resolvers import (
+    dense_subframe,
     edge_table_to_varp,
     resolve_counts_matrix,
-    resolve_event_groups,
     resolve_gene_groups,
     resolve_modality,
     resolve_obs_groups,
     write_uns_payload,
 )
 from sclr._stats._network import (
+    _EMPTY_SCORE_COLS,
     build_network,
     detect_leiden_modules,
-    jaccard_overlap_modules,
     score_pair_set,
     select_candidate_features,
     summarize_modules,
 )
-from sclr._stats._topology import dominant_fraction_matrix, dominant_tx_per_gene
+from sclr._stats._usage import dominant_fraction_matrix, dominant_tx_per_gene
 from lrdata import LongData
 
 
 __all__ = ["coordinated_splicing"]
+
+VARP_KEY = "coordinated_splicing_connectivities"
+_EMPTY_EDGE_COLS = ["feature1", "feature2", "r_obs", "z_score", "weight", "sign"]
+
 
 
 def _build_feature_matrix_transcript(
@@ -70,60 +78,52 @@ def _build_feature_matrix_transcript(
     the permutation null so its multinomial draws use the same dominant
     index as the observed correlation.
     """
+    if representation not in ("dominant_fraction", "proportion"):
+        raise ValueError(
+            f"coordinated_splicing: representation={representation!r} not "
+            "supported for on='transcript'; use 'dominant_fraction' or "
+            "'proportion'."
+        )
+
+    dom_tx = dominant_tx_per_gene(
+        tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
+    )
+
     if representation == "dominant_fraction":
-        if cached_layer is not None:
-            if cached_layer not in gene_ad.layers:
-                raise ValueError(
-                    f"coordinated_splicing: cached layer {cached_layer!r} "
-                    "not found in gene.layers."
-                )
-            arr = np.asarray(gene_ad.layers[cached_layer], dtype=np.float64)
-            df_all = pd.DataFrame(arr, index=gene_ad.obs_names, columns=gene_ad.var_names)
-            cand_cols = [g for g in candidates if g in df_all.columns]
-            df = df_all.loc[:, cand_cols]
-        else:
-            dom_tx = dominant_tx_per_gene(
-                tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
-            )
+        if cached_layer is None:
             df = dominant_fraction_matrix(
                 tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
                 dominant_tx=dom_tx, min_total_count=min_total_count,
                 genes=[g for g in candidates if g in dom_tx.index],
             )
-        # dominant_pos for permutation null
-        dom_tx2 = dominant_tx_per_gene(
-            tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
-        )
-        dominant_pos = {
-            g: int(dom_tx2.loc[g, "dominant_tx_pos"])
-            for g in df.columns if g in dom_tx2.index
-        }
-        return df, dominant_pos
-    if representation == "proportion":
-        # Per-gene proportion already lives in tx.layers['proportion'];
-        # we collapse it to one column per gene by taking the dominant tx.
-        from sclr._stats._topology import _get_layer
+        else:
+            if cached_layer not in gene_ad.layers:
+                raise ValueError(
+                    f"coordinated_splicing: cached layer {cached_layer!r} "
+                    "not found in gene.layers."
+                )
+            df = dense_subframe(
+                gene_ad, gene_ad.layers[cached_layer], candidates,
+            )
+    else:
+        # Per-gene proportions already live in tx.layers['proportion'];
+        # collapse to one column per gene by taking the dominant tx.
+        from sclr._stats._usage import _get_layer
         prop = _get_layer(tx_ad, "proportion")
-        dom_tx = dominant_tx_per_gene(
-            tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
-        )
-        cells = tx_ad.obs_names.to_numpy()
-        n_cells = len(cells)
         cand = [g for g in candidates if g in dom_tx.index]
-        out = np.full((n_cells, len(cand)), np.nan, dtype=np.float64)
-        for col, gene_id in enumerate(cand):
-            idx = gene_groups[gene_id]
-            dom_pos = int(dom_tx.loc[gene_id, "dominant_tx_pos"])
-            out[:, col] = prop[:, idx[dom_pos]]
-        df = pd.DataFrame(out, index=cells, columns=cand)
-        dominant_pos = {
-            g: int(dom_tx.loc[g, "dominant_tx_pos"]) for g in cand
-        }
-        return df, dominant_pos
-    raise ValueError(
-        f"coordinated_splicing: representation={representation!r} not "
-        f"supported for on='transcript'."
-    )
+        dom_cols = [
+            gene_groups[g][int(dom_tx.loc[g, "dominant_tx_pos"])] for g in cand
+        ]
+        df = pd.DataFrame(
+            np.asarray(prop[:, dom_cols], dtype=np.float64),
+            index=tx_ad.obs_names.to_numpy(), columns=cand,
+        )
+
+    dominant_pos = {
+        g: int(dom_tx.loc[g, "dominant_tx_pos"])
+        for g in df.columns if g in dom_tx.index
+    }
+    return df, dominant_pos
 
 
 def _build_feature_matrix_event(
@@ -135,40 +135,25 @@ def _build_feature_matrix_event(
             "coordinated_splicing: only representation='psi' is supported "
             "for on='event'."
         )
-    X = event_ad.X
-    arr = X.toarray() if sp.issparse(X) else np.asarray(X)
-    df_all = pd.DataFrame(
-        np.asarray(arr, dtype=np.float64),
-        index=event_ad.obs_names, columns=event_ad.var_names,
-    )
-    return df_all.loc[:, [c for c in candidates if c in df_all.columns]]
+    return dense_subframe(event_ad, event_ad.X, candidates)
 
 
 def _build_feature_matrix_junction(
     jc_ad, *, representation: str, candidates: Sequence[str],
 ) -> pd.DataFrame:
     """Build (cells × candidate junctions) matrix from clr/proportion layer."""
-    if representation == "clr":
-        layer = "clr"
-    elif representation == "proportion":
-        layer = "proportion"
-    else:
+    if representation not in ("clr", "proportion"):
         raise ValueError(
             "coordinated_splicing: representation must be 'clr' or "
             "'proportion' for on='junction'."
         )
-    if layer not in jc_ad.layers:
+    if representation not in jc_ad.layers:
         raise ValueError(
             f"coordinated_splicing: junction modality lacks "
-            f"layers[{layer!r}]; run pp.normalize_{layer.split('_')[0]} first."
+            f"layers[{representation!r}]; run pp.normalize_{representation} "
+            "first."
         )
-    arr = jc_ad.layers[layer]
-    arr = arr.toarray() if sp.issparse(arr) else np.asarray(arr)
-    df_all = pd.DataFrame(
-        np.asarray(arr, dtype=np.float64),
-        index=jc_ad.obs_names, columns=jc_ad.var_names,
-    )
-    return df_all.loc[:, [c for c in candidates if c in df_all.columns]]
+    return dense_subframe(jc_ad, jc_ad.layers[representation], candidates)
 
 
 def coordinated_splicing(
@@ -179,7 +164,9 @@ def coordinated_splicing(
         "dominant_fraction", "proportion", "psi", "clr"
     ] = "dominant_fraction",
     groupby: Optional[str] = None,
-    method: Literal["spearman_multinomial_perm"] = "spearman_multinomial_perm",
+    method: Literal[
+        "spearman_multinomial_perm", "spearman", "pearson"
+    ] = "spearman_multinomial_perm",
     candidate_source: Literal["splicing_variability", "all", "list"] = "splicing_variability",
     candidate_key: str = "splicing_variability",
     candidates: Optional[Sequence[str]] = None,
@@ -207,28 +194,50 @@ def coordinated_splicing(
         by its dominant-tx fraction; ``"event"`` correlates per-event PSI;
         ``"junction"`` correlates per-junction CLR / proportion.
     representation
-        How the per-cell feature value is computed. See the module-level
-        mode table.
+        How the per-cell feature value is computed:
+        ``"dominant_fraction"`` / ``"proportion"`` for ``on="transcript"``,
+        ``"psi"`` for ``on="event"``, ``"clr"`` / ``"proportion"`` for
+        ``on="junction"``.
     groupby
         Optional per-cell cluster column resolved via
         :func:`sclr._resolvers.resolve_obs_groups`. When provided, the
         permutation null is cluster-aware (per-cluster p-vectors instead
         of one global p_hat).
     method
-        Currently only ``"spearman_multinomial_perm"`` is implemented.
+        Per-pair statistic and null model, constrained by ``on``:
+
+        - ``on="transcript"`` accepts only
+          ``"spearman_multinomial_perm"`` — the null redraws per-cell
+          isoform counts from per-cluster Multinomial p-vectors, which
+          needs the count matrix behind the dominant-tx fraction.
+        - ``on="event"`` / ``on="junction"`` accept ``"spearman"``
+          (default, conservative) or ``"pearson"``, both against a
+          per-cluster cell-shuffle null. These values are bounded
+          continuous ratios, not counts, so the Multinomial null does not
+          apply; the default ``"spearman_multinomial_perm"`` is therefore
+          rewritten to ``"spearman"`` and recorded that way in ``params``.
     candidate_source
         - ``"splicing_variability"``: read candidates from
           ``ldata.mod["gene"].uns[candidate_key]['tables']['feature_classification']``
           (transcript mode) and rank by ``rho_max`` desc.
         - ``"all"``: every feature in the relevant modality.
         - ``"list"``: use the explicit ``candidates`` argument.
-    max_candidate_features, min_shared_cells, n_perms, z_threshold,
-    p_threshold
-        Default ``n_perms=1000`` and ``p_threshold=0.01`` give a
-        Clopper-Pearson upper bound that can safely fall below threshold
-        when zero null draws are extreme.
+    max_candidate_features, min_shared_cells, n_perms
+        Scoring is :math:`O(n_{\\text{pairs}} \\times n_{\\text{perms}})`,
+        so ``max_candidate_features`` is the main cost dial. A pair needs
+        ``min_shared_cells`` non-NaN cells to be scored at all.
+    z_threshold, p_threshold
+        A pair is ``significant`` when ``|z_score| > z_threshold`` **and**
+        ``p_adj < p_threshold``, where ``p_adj`` is BH-FDR over the
+        point-estimate permutation p of every scored pair. The
+        ``p_value_perm_upper`` column (Clopper-Pearson 97.5% one-sided
+        bound) is reported as a Monte-Carlo error margin and does not
+        gate the call; with ``n_perms=1000`` it bottoms out near 0.0037.
     random_state
-        Seed (int) or pre-built :class:`numpy.random.Generator`.
+        Seed (int) or pre-built :class:`numpy.random.Generator`. A
+        Generator is consumed directly by the permutation null; the
+        Leiden seed then falls back to 0 and ``params['random_state']``
+        records ``None``.
     counts_layer
         Source for transcript counts (transcript mode).
     cached_dominant_layer
@@ -236,13 +245,16 @@ def coordinated_splicing(
         (transcript mode). Skips the transient recomputation. Must match
         ``pp.isoform_state(layer_added=...)``.
     build_network_table
-        If True, write a long-form edges table and, when feature axis
-        aligns to ``mod.var_names``, also a sparse ``mod.varp`` matrix.
+        Whether to write the sparse adjacency to
+        ``mod.varp['coordinated_splicing_connectivities']``. The
+        long-form ``edges`` table is written either way.
     detect_modules
-        - ``True``  ⇒ require :mod:`igraph` + :mod:`leidenalg`;
-        - ``False`` ⇒ skip module detection;
-        - ``"auto"``⇒ try; on missing extras, fall through with a warning
-          (the ONLY try/except policy in the integration).
+        ``True`` / ``"auto"`` (equivalent) run Leiden community detection
+        whenever the significance network has at least one edge; ``False``
+        skips it. When detection runs, :mod:`igraph` and :mod:`leidenalg`
+        are imported and a missing one raises :class:`ImportError` naming
+        the ``[coordination]`` extra — an absent dependency is never
+        reported as "no modules found".
     leiden_resolution
         Forwarded to :func:`leidenalg.find_partition`.
     key_added, copy
@@ -252,24 +264,61 @@ def coordinated_splicing(
     -------
     LongData or None
         ``ldata`` if ``copy=True``, else ``None``.
+
+    Notes
+    -----
+    The payload lands on the **feature-axis** modality — ``gene`` for
+    ``on="transcript"``, otherwise the source modality itself — at
+    ``uns[key_added]``, with tables
+
+    ``candidate_features``
+        Indexed by ``feature_id``, column ``candidate_rank``.
+    ``scores``
+        Every scored pair: ``feature1``, ``feature2``, ``r_obs``,
+        ``n_shared_cells``, ``z_score``, ``p_value_perm``,
+        ``p_value_perm_upper``, ``p_adj``, ``n_null_more_extreme``,
+        ``n_null_valid``, ``significant``.
+    ``edges``
+        The ``significant`` subset of ``scores`` plus ``weight``
+        (``|z_score|``) and ``sign`` (``sign(r_obs)``).
+    ``modules``
+        ``module`` → ``feature_id`` membership.
+    ``module_stats``
+        Indexed by ``module``: ``n_features``, ``mean_activity``,
+        ``std_across_clusters``.
+    ``module_activity``
+        Rows ``module_{id}``, columns ``cluster_{label}``.
+
+    When every node is in ``mod.var_names`` the adjacency also goes to
+    ``mod.varp['coordinated_splicing_connectivities']``.
+
+    Coordination here is **correlation between feature pairs across
+    cells**. It does not imply a shared regulator, a direct interaction,
+    or any causal relation; co-varying dominant-isoform usage is equally
+    consistent with a shared upstream cell state.
     """
     if copy:
         ldata = ldata.copy()
-    _supported_methods = {
-        "spearman_multinomial_perm", "spearman", "pearson",
-    }
-    if method not in _supported_methods:
-        raise NotImplementedError(
-            f"coordinated_splicing: method={method!r} not implemented. "
-            f"Supported: {sorted(_supported_methods)}."
+    if detect_modules not in (True, False, "auto"):
+        raise ValueError(
+            f"coordinated_splicing: detect_modules={detect_modules!r} not "
+            "understood; expected True, False or 'auto'."
         )
-    # spearman_multinomial_perm only makes sense in transcript dominant-
-    # fraction mode (the null model is built from per-cluster Multinomial
-    # draws of isoform counts). For event/junction modes the value space
-    # is continuous, so we run a cell-shuffle null instead and accept
-    # method='spearman' or method='pearson' as the per-pair statistic.
-    if on != "transcript" and method == "spearman_multinomial_perm":
+    if on == "transcript":
+        if method != "spearman_multinomial_perm":
+            raise ValueError(
+                f"coordinated_splicing: method={method!r} is not available "
+                "for on='transcript'. The Multinomial null is Spearman-only; "
+                "use method='spearman_multinomial_perm', or switch to "
+                "on='event'/'junction' for the cell-shuffle nulls."
+            )
+    elif method == "spearman_multinomial_perm":
         method = "spearman"
+    elif method not in ("spearman", "pearson"):
+        raise ValueError(
+            f"coordinated_splicing: method={method!r} not supported for "
+            f"on={on!r}; use 'spearman' or 'pearson'."
+        )
 
     # Resolve target modality + feature-axis modality
     if on == "transcript":
@@ -282,8 +331,6 @@ def coordinated_splicing(
         event_ad = resolve_modality(ldata, "event")
         feature_modality = "event"
         feature_axis_index = pd.Index(event_ad.var_names.astype(str))
-        # event groups are not used for permutation null directly; gene grouping
-        # via resolve_event_groups is informational.
     elif on == "junction":
         jc_ad = resolve_modality(ldata, "junction")
         feature_modality = "junction"
@@ -293,9 +340,30 @@ def coordinated_splicing(
             f"coordinated_splicing: on={on!r} not supported."
         )
 
-    rng = np.random.default_rng(random_state) if not isinstance(
-        random_state, np.random.Generator
-    ) else random_state
+    if isinstance(random_state, np.random.Generator):
+        rng, seed_int, recorded_seed = random_state, 0, None
+    else:
+        rng = np.random.default_rng(random_state)
+        seed_int = recorded_seed = int(random_state)
+
+    # Single source of truth — the empty and the full payload must not
+    # be able to drift apart. Never pass locals(): that would serialize
+    # the AnnData and the count matrix into uns.
+    params = {
+        "on": on, "representation": representation, "groupby": groupby,
+        "method": method, "candidate_source": candidate_source,
+        "candidate_key": candidate_key,
+        "max_candidate_features": max_candidate_features,
+        "min_shared_cells": min_shared_cells,
+        "min_total_count": min_total_count,
+        "n_perms": n_perms, "z_threshold": z_threshold,
+        "p_threshold": p_threshold, "random_state": recorded_seed,
+        "counts_layer": counts_layer,
+        "cached_dominant_layer": cached_dominant_layer,
+        "build_network_table": build_network_table,
+        "detect_modules": detect_modules,
+        "leiden_resolution": leiden_resolution,
+    }
 
     # ------------------------------------------------------------------
     # Candidate selection
@@ -336,19 +404,7 @@ def coordinated_splicing(
             stacklevel=2,
         )
         _write_empty(
-            feature_modality_ad, key_added, params={
-                "on": on, "representation": representation, "groupby": groupby,
-                "method": method, "candidate_source": candidate_source,
-                "candidate_key": candidate_key,
-                "max_candidate_features": max_candidate_features,
-                "min_shared_cells": min_shared_cells, "n_perms": n_perms,
-                "z_threshold": z_threshold, "p_threshold": p_threshold,
-                "random_state": int(random_state) if isinstance(random_state, int) else None,
-                "counts_layer": counts_layer,
-                "cached_dominant_layer": cached_dominant_layer,
-                "detect_modules": detect_modules,
-                "leiden_resolution": leiden_resolution,
-            },
+            feature_modality_ad, key_added, params=params,
             source_modality=on, feature_axis=feature_modality,
             n_candidates=len(cand),
         )
@@ -421,20 +477,6 @@ def coordinated_splicing(
         # Cell-shuffle null: per-cluster row-shuffle of each feature
         # column. The right null for event-PSI and junction-CLR
         # coordination — values are continuous ratios, not counts.
-        # The Pearson alternative is offered explicitly because event
-        # PSI is bounded and Pearson behaves predictably; Spearman is
-        # the conservative default.
-        if method == "spearman_multinomial_perm":
-            corr_method = "spearman"
-        elif method == "pearson":
-            corr_method = "pearson"
-        elif method == "spearman":
-            corr_method = "spearman"
-        else:
-            raise ValueError(
-                f"coordinated_splicing: method={method!r} not supported "
-                f"for on={on!r}; use 'spearman' or 'pearson'."
-            )
         scored = score_pair_set(
             counts_X=None,
             gene_groups={},
@@ -450,7 +492,7 @@ def coordinated_splicing(
             min_shared=min_shared_cells,
             verbose=False,
             null_kind="cell_shuffle",
-            corr_method=corr_method,
+            corr_method=method,
         )
 
     # ------------------------------------------------------------------
@@ -459,28 +501,13 @@ def coordinated_splicing(
     network = build_network(scored)
 
     modules: dict[int, list[str]] = {}
-    g2m: dict[str, int] = {}
     if detect_modules and network["nodes"]:
-        if detect_modules == "auto":
-            try:
-                modules, g2m = detect_leiden_modules(
-                    network, resolution=leiden_resolution,
-                    random_state=int(random_state) if isinstance(random_state, int) else 0,
-                )
-            except ImportError as exc:
-                warnings.warn(
-                    "coordinated_splicing: Leiden module detection requires "
-                    "the [coordination] extras (igraph + leidenalg) — "
-                    f"falling through. Original error: {exc}",
-                    UserWarning,
-                    stacklevel=2,
-                )
-        else:
-            # detect_modules=True ⇒ explicit opt-in; let ImportError propagate.
-            modules, g2m = detect_leiden_modules(
-                network, resolution=leiden_resolution,
-                random_state=int(random_state) if isinstance(random_state, int) else 0,
-            )
+        # A missing [coordination] extra raises out of here on purpose:
+        # silently returning zero modules would read as "the data has no
+        # co-splicing modules".
+        modules, _ = detect_leiden_modules(
+            network, resolution=leiden_resolution, random_state=seed_int,
+        )
 
     module_stats, module_activity = summarize_modules(
         modules, feature_matrix=feature_matrix, cluster_labels=cluster_labels,
@@ -494,24 +521,18 @@ def coordinated_splicing(
     ).set_index("feature_id")
     candidate_df["candidate_rank"] = np.arange(1, len(candidate_df) + 1)
 
-    edges_df = network["edges"] if isinstance(network["edges"], pd.DataFrame) else pd.DataFrame()
-    if not edges_df.empty:
-        edges_df = edges_df.copy()
-    else:
-        edges_df = pd.DataFrame(
-            columns=["feature1", "feature2", "r_obs", "z_score", "weight", "sign"]
-        )
+    edges_df = network["edges"]
+    if edges_df.empty:
+        edges_df = pd.DataFrame(columns=_EMPTY_EDGE_COLS)
 
-    if modules:
-        modules_df = pd.DataFrame(
-            [
-                {"module": mid, "feature_id": g}
-                for mid, members in modules.items()
-                for g in members
-            ]
-        )
-    else:
-        modules_df = pd.DataFrame(columns=["module", "feature_id"])
+    modules_df = pd.DataFrame(
+        [
+            {"module": mid, "feature_id": g}
+            for mid, members in modules.items()
+            for g in members
+        ],
+        columns=["module", "feature_id"],
+    )
 
     if module_stats.empty:
         module_stats = pd.DataFrame(
@@ -544,21 +565,7 @@ def coordinated_splicing(
     write_uns_payload(
         feature_modality_ad,
         key_added,
-        params={
-            "on": on, "representation": representation,
-            "groupby": groupby, "method": method,
-            "candidate_source": candidate_source,
-            "candidate_key": candidate_key,
-            "max_candidate_features": max_candidate_features,
-            "min_shared_cells": min_shared_cells,
-            "n_perms": n_perms, "z_threshold": z_threshold,
-            "p_threshold": p_threshold,
-            "random_state": int(random_state) if isinstance(random_state, int) else None,
-            "counts_layer": counts_layer,
-            "cached_dominant_layer": cached_dominant_layer,
-            "detect_modules": detect_modules,
-            "leiden_resolution": leiden_resolution,
-        },
+        params=params,
         tables=tables,
         source_modality=on,
         feature_axis=feature_modality,
@@ -573,8 +580,7 @@ def coordinated_splicing(
         var_set = set(feature_modality_ad.var_names.astype(str))
         if nodes.issubset(var_set):
             edge_table_to_varp(
-                feature_modality_ad, edges=edges_df,
-                key="coordinated_splicing_connectivities",
+                feature_modality_ad, edges=edges_df, key=VARP_KEY,
                 feature_id_cols=("feature1", "feature2"),
                 weight_col="weight",
             )
@@ -588,22 +594,20 @@ def _write_empty(
 ):
     """Write a payload-shaped empty result so downstream tools can detect
     'I ran but found nothing'."""
-    empty_scores = pd.DataFrame(columns=[
-        "feature1", "feature2", "r_obs", "n_shared_cells",
-        "z_score", "p_value_perm", "p_value_perm_upper", "p_adj",
-        "n_null_more_extreme", "n_null_valid", "significant",
-    ])
     write_uns_payload(
         feature_modality_ad, key_added, params=params,
         tables={
             "candidate_features": pd.DataFrame(
                 columns=["candidate_rank"], index=pd.Index([], name="feature_id"),
             ),
-            "scores": empty_scores,
-            "edges": pd.DataFrame(columns=["feature1", "feature2", "r_obs", "z_score", "weight", "sign"]),
+            "scores": pd.DataFrame(columns=_EMPTY_SCORE_COLS),
+            "edges": pd.DataFrame(columns=_EMPTY_EDGE_COLS),
             "modules": pd.DataFrame(columns=["module", "feature_id"]),
-            "module_stats": pd.DataFrame(columns=["n_features", "mean_activity", "std_across_clusters"], index=pd.Index([], name="module")),
-            "module_activity": pd.DataFrame(),
+            "module_stats": pd.DataFrame(
+                columns=["n_features", "mean_activity", "std_across_clusters"],
+                index=pd.Index([], name="module"),
+            ),
+            "module_activity": pd.DataFrame(index=pd.Index([], name="module")),
         },
         source_modality=source_modality,
         feature_axis=feature_axis,
@@ -613,6 +617,6 @@ def _write_empty(
             "n_significant_pairs": 0,
             "n_modules": 0,
             "n_nodes_in_network": 0,
-            "empty_reason": "fewer_than_3_candidates" if n_candidates < 3 else "no_pairs",
+            "empty_reason": "fewer_than_3_candidates",
         },
     )

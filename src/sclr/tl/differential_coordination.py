@@ -22,9 +22,11 @@ import numpy as np
 import pandas as pd
 
 from sclr._resolvers import (
+    dense_subframe,
     edge_table_to_varp,
     resolve_counts_matrix,
     resolve_gene_groups,
+    resolve_group_labels,
     resolve_modality,
     resolve_obs_groups,
     write_uns_payload,
@@ -38,13 +40,25 @@ from sclr._stats._network import (
     jaccard_overlap_modules,
     score_pair_set,
     select_candidate_features,
-    summarize_modules,
 )
-from sclr._stats._topology import dominant_fraction_matrix, dominant_tx_per_gene
+from sclr._stats._usage import dominant_fraction_matrix, dominant_tx_per_gene
 from lrdata import LongData
 
 
 __all__ = ["differential_coordination"]
+
+VARP_KEY = "differential_coordination_connectivities"
+
+#: varp weight per edge class. Signs separate rewiring (negative) from
+#: preservation (positive); magnitude 2 marks a one-sided edge.
+_CLASS_WEIGHT = {"conserved": 1.0, "rewired": -1.0, "gained": 2.0, "lost": -2.0}
+
+_EMPTY_EDGE_CLASS_COLS = [
+    "feature1", "feature2", "r_a", "z_a", "p_a", "p_a_upper", "sig_a",
+    "r_b", "z_b", "p_b", "p_b_upper", "sig_b", "classification",
+]
+_EMPTY_UNTESTABLE_COLS = ["feature1", "feature2", "scored_in", "r_obs", "z_score"]
+_EMPTY_MODULE_COLS = ["group", "module", "feature_id"]
 
 
 def differential_coordination(
@@ -99,21 +113,83 @@ def differential_coordination(
     min_shared_cells
         Pairs need this many non-NaN cells in BOTH conditions to enter
         the symmetric pair set; otherwise they go to ``untestable``.
+    min_total_count
+        Per-(cell, gene) count floor for the dominant-tx fraction; cells
+        below it are NaN for that gene.
     n_perms, z_threshold, p_threshold
-        Per-condition scoring thresholds.
+        Per-condition scoring thresholds, applied exactly as in
+        :func:`tl.coordinated_splicing`: a pair is significant in a
+        condition when ``|z| > z_threshold`` and its BH-adjusted
+        permutation p is ``< p_threshold``. BH runs **within** each
+        condition, over that condition's scored pairs.
     random_state
         Seed (int) or Generator. Both per-condition score runs are
         seeded from the same root — paired Monte Carlo reduces the
-        per-edge classification variance.
+        per-edge classification variance. A Generator is reduced to one
+        int seed up front, so the two runs stay paired.
+    counts_layer
+        Source for transcript counts.
+    cached_dominant_layer
+        Optional cached cells × genes dominant-fraction layer on the gene
+        modality; skips recomputing it. Must match
+        ``pp.isoform_state(layer_added=...)``.
     detect_modules
-        Same as :func:`tl.coordinated_splicing`. Module detection is
-        run independently in each condition; the inter-condition Jaccard
-        is reported as ``module_jaccard``.
+        ``True`` / ``"auto"`` (equivalent) run Leiden detection per
+        condition whenever that condition's network has an edge;
+        ``False`` skips it. A missing ``[coordination]`` extra raises
+        :class:`ImportError` rather than reporting zero modules.
+    leiden_resolution
+        Forwarded to :func:`leidenalg.find_partition`.
     key_added, copy
         Standard scLR semantics.
+
+    Returns
+    -------
+    LongData or None
+        ``ldata`` if ``copy=True``, else ``None``.
+
+    Notes
+    -----
+    The payload lands on ``ldata.mod['gene'].uns[key_added]`` with tables
+
+    ``scored_pair_a`` / ``scored_pair_b``
+        Per-condition score tables, same columns as the
+        :func:`tl.coordinated_splicing` ``scores`` table.
+    ``edge_class``
+        Pairs scored in both conditions: ``feature1``, ``feature2``,
+        ``r_a``, ``z_a``, ``p_a``, ``p_a_upper``, ``sig_a``, the ``_b``
+        counterparts, and ``classification`` ∈ ``conserved`` (significant
+        in both, same sign), ``rewired`` (both, opposite sign), ``lost``
+        (A only), ``gained`` (B only), ``ns_in_both``.
+    ``untestable_pairs``
+        Pairs scored in one condition only — deliberately **not**
+        classified, so a coverage gap can never masquerade as
+        gained/lost.
+    ``module_jaccard``
+        Module-by-module Jaccard overlap, rows ``{group_a}_M*``, columns
+        ``{group_b}_M*``.
+    ``modules``
+        Long-form ``group`` / ``module`` / ``feature_id`` membership for
+        both conditions.
+
+    Classified edges are also written to
+    ``ldata.mod['gene'].varp['differential_coordination_connectivities']``
+    with the weight encoding ``conserved=+1``, ``rewired=-1``,
+    ``gained=+2``, ``lost=-2``; ``ns_in_both`` contributes no entry.
+
+    "Rewiring" is a statement about **correlation structure changing
+    between conditions**, not about a regulatory circuit being altered.
+    A pair can also change class because its power changed — read
+    ``n_shared_cells`` in the per-condition score tables before
+    interpreting a ``gained`` / ``lost`` call.
     """
     if copy:
         ldata = ldata.copy()
+    if detect_modules not in (True, False, "auto"):
+        raise ValueError(
+            f"differential_coordination: detect_modules={detect_modules!r} "
+            "not understood; expected True, False or 'auto'."
+        )
     if on != "transcript":
         raise NotImplementedError(
             f"differential_coordination: on={on!r} not implemented."
@@ -139,7 +215,10 @@ def differential_coordination(
         require_nonnegative_int=True,
     )
     gene_groups = resolve_gene_groups(tx_ad)
-    labels = resolve_obs_groups(ldata, condition, modality="transcript").astype(str).to_numpy()
+    labels = resolve_group_labels(
+        ldata, condition, caller="tl.differential_coordination",
+        modality="transcript",
+    )
     cells = tx_ad.obs_names.to_numpy()
     cells_a = list(cells[labels == str(group_a)])
     cells_b = list(cells[labels == str(group_b)])
@@ -192,33 +271,58 @@ def differential_coordination(
     # ------------------------------------------------------------------
     # Feature matrix (cells × candidates) — transcript dominant fractions
     # ------------------------------------------------------------------
-    if cached_dominant_layer is not None:
+    dom_tx = dominant_tx_per_gene(
+        tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
+    )
+    if cached_dominant_layer is None:
+        feature_matrix = dominant_fraction_matrix(
+            tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
+            dominant_tx=dom_tx, min_total_count=min_total_count,
+            genes=[g for g in cand if g in dom_tx.index],
+        )
+    else:
         if cached_dominant_layer not in gene_ad.layers:
             raise ValueError(
                 f"differential_coordination: cached_dominant_layer="
                 f"{cached_dominant_layer!r} not in gene.layers."
             )
-        arr = np.asarray(gene_ad.layers[cached_dominant_layer], dtype=np.float64)
-        feature_matrix = pd.DataFrame(
-            arr, index=gene_ad.obs_names, columns=gene_ad.var_names,
-        ).loc[:, [g for g in cand if g in gene_ad.var_names]]
-        dom_tx = dominant_tx_per_gene(
-            tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
-        )
-    else:
-        dom_tx = dominant_tx_per_gene(
-            tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
-        )
-        feature_matrix = dominant_fraction_matrix(
-            tx_ad, counts_layer=counts_layer, gene_groups=gene_groups,
-            dominant_tx=dom_tx, min_total_count=min_total_count,
-            genes=[g for g in cand if g in dom_tx.index],
+        feature_matrix = dense_subframe(
+            gene_ad, gene_ad.layers[cached_dominant_layer], cand,
         )
     dominant_pos = {
         g: int(dom_tx.loc[g, "dominant_tx_pos"])
         for g in feature_matrix.columns if g in dom_tx.index
     }
     cand_in_matrix = list(feature_matrix.columns)
+
+    # One root seed for both conditions: paired Monte Carlo cancels most
+    # of the per-edge classification variance.
+    seed_int = (
+        int(random_state.integers(0, 2**31 - 1))
+        if isinstance(random_state, np.random.Generator)
+        else int(random_state)
+    )
+
+    # Single source of truth — the empty and the full payload must not be
+    # able to drift apart.
+    params = {
+        "condition": condition,
+        "group_a": group_a, "group_b": group_b,
+        "on": on, "representation": representation,
+        "sub_groupby": sub_groupby, "method": method,
+        "candidate_source": candidate_source,
+        "candidate_key": candidate_key,
+        "max_candidate_features": max_candidate_features,
+        "min_shared_cells": min_shared_cells,
+        "min_total_count": min_total_count,
+        "n_perms": n_perms,
+        "z_threshold": z_threshold, "p_threshold": p_threshold,
+        "random_state": seed_int,
+        "counts_layer": counts_layer,
+        "cached_dominant_layer": cached_dominant_layer,
+        "detect_modules": detect_modules,
+        "leiden_resolution": leiden_resolution,
+    }
 
     # ------------------------------------------------------------------
     # Symmetric pair set: pairs that qualify in BOTH conditions
@@ -234,46 +338,17 @@ def differential_coordination(
             UserWarning, stacklevel=2,
         )
         empty_scored = pd.DataFrame(columns=_EMPTY_SCORE_COLS)
-        empty_edge = pd.DataFrame(columns=[
-            "feature1", "feature2", "r_a", "z_a", "p_a", "p_a_upper", "sig_a",
-            "r_b", "z_b", "p_b", "p_b_upper", "sig_b", "classification",
-        ])
-        empty_untestable = pd.DataFrame(
-            columns=["feature1", "feature2", "scored_in", "r_obs", "z_score"],
-        )
         write_uns_payload(
             gene_ad,
             key_added,
-            params={
-                "condition": condition,
-                "group_a": group_a, "group_b": group_b,
-                "on": on, "representation": representation,
-                "sub_groupby": sub_groupby, "method": method,
-                "candidate_source": candidate_source,
-                "candidate_key": candidate_key,
-                "max_candidate_features": max_candidate_features,
-                "min_shared_cells": min_shared_cells,
-                "min_total_count": min_total_count,
-                "n_perms": n_perms,
-                "z_threshold": z_threshold, "p_threshold": p_threshold,
-                "random_state": (
-                    int(random_state) if isinstance(random_state, int)
-                    else int(random_state.integers(0, 2**31 - 1))
-                    if isinstance(random_state, np.random.Generator)
-                    else 0
-                ),
-                "counts_layer": counts_layer,
-                "cached_dominant_layer": cached_dominant_layer,
-                "detect_modules": detect_modules,
-                "leiden_resolution": leiden_resolution,
-            },
+            params=params,
             tables={
                 "scored_pair_a": empty_scored,
                 "scored_pair_b": empty_scored,
-                "edge_class": empty_edge,
-                "untestable_pairs": empty_untestable,
+                "edge_class": pd.DataFrame(columns=_EMPTY_EDGE_CLASS_COLS),
+                "untestable_pairs": pd.DataFrame(columns=_EMPTY_UNTESTABLE_COLS),
                 "module_jaccard": pd.DataFrame(index=pd.Index([], name="module")),
-                "modules": pd.DataFrame(columns=["group", "module", "feature_id"]),
+                "modules": pd.DataFrame(columns=_EMPTY_MODULE_COLS),
             },
             source_modality="transcript",
             feature_axis="gene",
@@ -287,18 +362,9 @@ def differential_coordination(
                 "n_modules_b": 0,
                 "group_a": str(group_a), "group_b": str(group_b),
                 "condition": str(condition),
-                "paired_random_state": True,
             },
         )
         return ldata if copy else None
-
-    # Score each condition on the same pair set with the same root seed.
-    if isinstance(random_state, np.random.Generator):
-        seed_int = int(random_state.integers(0, 2**31 - 1))
-    elif isinstance(random_state, int):
-        seed_int = random_state
-    else:
-        seed_int = 0
 
     cell_to_row = {c: i for i, c in enumerate(tx_ad.obs_names)}
 
@@ -322,7 +388,7 @@ def differential_coordination(
             rng=rng_sub,
             z_threshold=z_threshold,
             p_threshold=p_threshold,
-            pair_set=pair_set if not pair_set.empty else None,
+            pair_set=pair_set,
             min_shared=min_shared_cells,
             verbose=False,
         )
@@ -341,36 +407,19 @@ def differential_coordination(
     net_a = build_network(scored_a)
     net_b = build_network(scored_b)
 
-    modules_a: dict[int, list[str]] = {}
-    modules_b: dict[int, list[str]] = {}
-    if detect_modules and net_a["nodes"]:
-        if detect_modules == "auto":
-            try:
-                modules_a, _ = detect_leiden_modules(
-                    net_a, resolution=leiden_resolution, random_state=seed_int,
-                )
-            except ImportError as exc:
-                warnings.warn(
-                    f"differential_coordination: module detection skipped — "
-                    f"install [coordination] extras. {exc}",
-                    UserWarning, stacklevel=2,
-                )
-        else:
-            modules_a, _ = detect_leiden_modules(
-                net_a, resolution=leiden_resolution, random_state=seed_int,
-            )
-    if detect_modules and net_b["nodes"]:
-        if detect_modules == "auto":
-            try:
-                modules_b, _ = detect_leiden_modules(
-                    net_b, resolution=leiden_resolution, random_state=seed_int,
-                )
-            except ImportError:
-                pass  # already warned above
-        else:
-            modules_b, _ = detect_leiden_modules(
-                net_b, resolution=leiden_resolution, random_state=seed_int,
-            )
+    def _modules(net: dict) -> dict[int, list[str]]:
+        # A missing [coordination] extra raises out of here on purpose:
+        # silently returning zero modules would read as "this condition
+        # has no co-splicing modules".
+        if not (detect_modules and net["nodes"]):
+            return {}
+        mods, _ = detect_leiden_modules(
+            net, resolution=leiden_resolution, random_state=seed_int,
+        )
+        return mods
+
+    modules_a = _modules(net_a)
+    modules_b = _modules(net_b)
 
     jaccard = jaccard_overlap_modules(
         modules_a, modules_b, label_a=str(group_a), label_b=str(group_b),
@@ -380,23 +429,15 @@ def differential_coordination(
     else:
         jaccard.index.name = "module"
 
-    modules_a_df = (
-        pd.DataFrame([
-            {"group": str(group_a), "module": mid, "feature_id": g}
-            for mid, members in modules_a.items() for g in members
-        ])
-        if modules_a
-        else pd.DataFrame(columns=["group", "module", "feature_id"])
+    modules_long = pd.DataFrame(
+        [
+            {"group": group, "module": mid, "feature_id": g}
+            for group, mods in ((str(group_a), modules_a), (str(group_b), modules_b))
+            for mid, members in mods.items()
+            for g in members
+        ],
+        columns=_EMPTY_MODULE_COLS,
     )
-    modules_b_df = (
-        pd.DataFrame([
-            {"group": str(group_b), "module": mid, "feature_id": g}
-            for mid, members in modules_b.items() for g in members
-        ])
-        if modules_b
-        else pd.DataFrame(columns=["group", "module", "feature_id"])
-    )
-    modules_long = pd.concat([modules_a_df, modules_b_df], ignore_index=True)
 
     summary = {
         "n_candidates": int(len(cand_in_matrix)),
@@ -411,62 +452,35 @@ def differential_coordination(
         "n_modules_b": int(len(modules_b)),
         "group_a": str(group_a), "group_b": str(group_b),
         "condition": str(condition),
-        "paired_random_state": True,
     }
 
     write_uns_payload(
         gene_ad,
         key_added,
-        params={
-            "condition": condition,
-            "group_a": group_a, "group_b": group_b,
-            "on": on, "representation": representation,
-            "sub_groupby": sub_groupby, "method": method,
-            "candidate_source": candidate_source,
-            "candidate_key": candidate_key,
-            "max_candidate_features": max_candidate_features,
-            "min_shared_cells": min_shared_cells,
-            "min_total_count": min_total_count,
-            "n_perms": n_perms,
-            "z_threshold": z_threshold, "p_threshold": p_threshold,
-            "random_state": seed_int,
-            "counts_layer": counts_layer,
-            "cached_dominant_layer": cached_dominant_layer,
-            "detect_modules": detect_modules,
-            "leiden_resolution": leiden_resolution,
-        },
+        params=params,
         tables={
             "scored_pair_a": scored_a,
             "scored_pair_b": scored_b,
             "edge_class": edge_class,
             "untestable_pairs": untestable_pairs,
             "module_jaccard": jaccard,
-            "modules": modules_long if not modules_long.empty
-            else pd.DataFrame(columns=["group", "module", "feature_id"]),
+            "modules": modules_long,
         },
         source_modality="transcript",
         feature_axis="gene",
         summary=summary,
     )
 
-    # Optional varp: encode differential adjacency. Sign convention:
-    # +1 for "conserved", -1 for "rewired", +2 for "gained", -2 for
-    # "lost". Pairs unclassified contribute 0.
-    if not edge_class.empty:
-        class_map = {"conserved": 1.0, "rewired": -1.0, "gained": 2.0, "lost": -2.0}
-        diff_edges = edge_class[edge_class["classification"].isin(class_map)].copy()
-        if not diff_edges.empty:
-            diff_edges["weight"] = diff_edges["classification"].map(class_map)
-            var_set = set(gene_ad.var_names.astype(str))
-            if set(diff_edges["feature1"]).issubset(var_set) and set(
-                diff_edges["feature2"]
-            ).issubset(var_set):
-                edge_table_to_varp(
-                    gene_ad,
-                    edges=diff_edges,
-                    key="differential_coordination_connectivities",
-                    feature_id_cols=("feature1", "feature2"),
-                    weight_col="weight",
-                )
+    weight = edge_class["classification"].map(_CLASS_WEIGHT)
+    diff_edges = edge_class.loc[weight.notna()].assign(weight=weight.dropna())
+    if not diff_edges.empty:
+        var_set = set(gene_ad.var_names.astype(str))
+        endpoints = set(diff_edges["feature1"]) | set(diff_edges["feature2"])
+        if endpoints.issubset(var_set):
+            edge_table_to_varp(
+                gene_ad, edges=diff_edges, key=VARP_KEY,
+                feature_id_cols=("feature1", "feature2"),
+                weight_col="weight",
+            )
 
     return ldata if copy else None

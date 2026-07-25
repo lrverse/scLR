@@ -64,7 +64,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import binomtest
 
-from sclr._stats._fdr import bh_fdr
+from sclr._stats._testing import bh_fdr
 from sclr.bam._resolve import resolve_bam_context
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam

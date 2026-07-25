@@ -29,6 +29,12 @@ Writes to ``catalog.junctions`` (in place when ``write=True``):
   probabilities in [0, 1]. Strong sites score near 1.0. NaN where
   the 10 kb window can't be assembled (chromosome edge).
 
+Every NaN is attributable: each cause (chrom-naming mismatch,
+chromosome edge, unresolved strand, ambiguous ``N``/IUPAC bases in an
+otherwise-retrievable window) is counted per splice site and reported
+in its own :class:`UserWarning`, so "not computed" is never confusable
+with "computed and weak".
+
 The two methods can coexist on the same ``catalog.junctions``
 (scLR writes only the columns the requested ``method`` controls)
 — users can compare scores from both for novel-junction triage.
@@ -123,33 +129,41 @@ def score_motifs(
     Returns
     -------
     pandas.DataFrame
-        Indexed by ``catalog.junctions.index`` (junction_id), with the
-        score columns appropriate to the chosen method.
+        Indexed by ``catalog.junctions.index`` (junction_id). Columns
+        are ``maxent_5p`` / ``maxent_3p`` for ``method="maxent"`` and
+        ``spliceai_donor`` / ``spliceai_acceptor`` for
+        ``method="spliceai"`` — the same columns written onto
+        ``catalog.junctions`` when ``write=True``.
 
     Raises
     ------
     ValueError
         ``catalog.junctions`` is empty or missing required columns
-        (``chrom``, ``start``, ``end``, ``strand``).
-    ImportError
-        ``method="spliceai"`` requested but ``spliceai`` not installed.
-    FileNotFoundError
-        FASTA path doesn't exist.
-    ValueError
-        ``method`` is neither ``"maxent"`` nor ``"spliceai"``;
+        (``chrom``, ``start``, ``end``, ``strand``); ``method`` is
+        neither ``"maxent"`` nor ``"spliceai"``;
         ``spliceai_n_jobs_models`` not in ``1..5`` or
         ``spliceai_batch_size < 1`` (SpliceAI branch only).
+    FileNotFoundError
+        FASTA path doesn't exist.
+    ImportError
+        ``method="spliceai"`` requested but the ``[spliceai]`` extra is
+        not installed. Never silently falls back to MaxEntScan.
 
     Warns
     -----
     UserWarning
-        - One or more junctions have a chromosome not present in the
-          FASTA (chrom-naming mismatch) — affected scores are NaN.
-        - One or more junction windows fell off the chromosome edge —
-          affected scores are NaN.
-        - On the first call with ``method="spliceai"`` per process,
-          a notice about SpliceAI's CC BY-NC 4.0 (non-commercial)
-          model-weight license.
+        One warning per NaN cause, each carrying the number of affected
+        **splice sites** (two per junction):
+
+        - chromosome not present in the FASTA (chrom-naming mismatch);
+        - flanking window truncated by the chromosome edge;
+        - strand neither ``'+'`` nor ``'-'`` (counted per junction —
+          both of its sites are NaN);
+        - window retrieved but containing non-ACGT bases.
+
+        Plus, on the first ``method="spliceai"`` call per process, a
+        notice about SpliceAI's CC BY-NC 4.0 (non-commercial)
+        model-weight license.
     """
     _validate_catalog(catalog)
     if method == "maxent":
@@ -191,6 +205,12 @@ def _validate_catalog(catalog) -> None:
 
 
 _COMPLEMENT_TABLE = str.maketrans("ACGTacgtNn", "TGCAtgcaNn")
+
+# Sentinels handed to score5_batch / score3_batch for a window we could
+# not retrieve. They carry the right length (so the batch scorers'
+# length check still guards genuine programmer errors) and score NaN.
+_NO_SEQ_5P = "N" * 9
+_NO_SEQ_3P = "N" * 23
 
 
 def _revcomp(seq: str) -> str:
@@ -243,112 +263,112 @@ def _score_maxent(catalog, fasta, *, write: bool) -> pd.DataFrame:
     Extracts the 9-nt donor + 23-nt acceptor flanking windows for
     every junction, calls :func:`score5_batch` / :func:`score3_batch`,
     and writes the ``maxent_5p`` / ``maxent_3p`` columns onto
-    ``catalog.junctions`` when ``write=True``. Per-junction NaN where
-    the chrom is missing, the chromosome edge truncates the window,
-    or the strand is neither ``'+'`` nor ``'-'``; each surfaces its
-    own :class:`UserWarning`.
+    ``catalog.junctions`` when ``write=True``.
+
+    Both windows of a junction are accounted for independently: the
+    diagnostics below count **splice sites**, so an acceptor that fell
+    off the chromosome edge is reported even when its donor scored
+    fine.
     """
     jc = catalog.junctions
-    fa = _open_fasta(fasta)
-    chrom_set = set(fa.references)
-
     chroms = jc["chrom"].astype(str).to_numpy()
     starts = jc["start"].astype(int).to_numpy()
     ends = jc["end"].astype(int).to_numpy()
     strands = jc["strand"].astype(str).to_numpy()
 
-    n = len(jc)
     seqs_5p: list[str] = []
     seqs_3p: list[str] = []
-    valid_5p = np.zeros(n, dtype=bool)
-    valid_3p = np.zeros(n, dtype=bool)
+    retrieved_5p: list[bool] = []
+    retrieved_3p: list[bool] = []
     n_chrom_missing = 0
     n_edge_truncated = 0
     n_bad_strand = 0
 
-    for i in range(n):
-        chrom = chroms[i]
-        s = strands[i]
-        intron_s = starts[i]
-        intron_e = ends[i]
-        bad_strand = False
+    with _open_fasta(fasta) as fa:
+        chrom_set = set(fa.references)
+        for chrom, intron_s, intron_e, s in zip(chroms, starts, ends, strands):
+            if s == "+":
+                s5 = _fetch_window(fa, chrom, intron_s - 3, intron_s + 5, chrom_set)
+                s3 = _fetch_window(fa, chrom, intron_e - 19, intron_e + 3, chrom_set)
+            elif s == "-":
+                raw5 = _fetch_window(fa, chrom, intron_e - 5, intron_e + 3, chrom_set)
+                raw3 = _fetch_window(fa, chrom, intron_s - 3, intron_s + 19, chrom_set)
+                s5 = None if raw5 is None else _revcomp(raw5)
+                s3 = None if raw3 is None else _revcomp(raw3)
+            else:
+                # MaxEntScan is strand-specific, so both scores are
+                # genuinely undefined for '.' / unresolved strand.
+                n_bad_strand += 1
+                seqs_5p.append(_NO_SEQ_5P)
+                seqs_3p.append(_NO_SEQ_3P)
+                retrieved_5p.append(False)
+                retrieved_3p.append(False)
+                continue
 
-        if s == "+":
-            s5 = _fetch_window(fa, chrom, intron_s - 3, intron_s + 5, chrom_set)
-            s3 = _fetch_window(fa, chrom, intron_e - 19, intron_e + 3, chrom_set)
-        elif s == "-":
-            raw5 = _fetch_window(fa, chrom, intron_e - 5, intron_e + 3, chrom_set)
-            raw3 = _fetch_window(fa, chrom, intron_s - 3, intron_s + 19, chrom_set)
-            s5 = _revcomp(raw5) if raw5 is not None else None
-            s3 = _revcomp(raw3) if raw3 is not None else None
-        else:
-            # Strand neither '+' nor '-' (commonly '.' from GTFs with
-            # unresolved strand). MaxEntScan is strand-specific, so
-            # the score is genuinely undefined here — emit NaN and
-            # report the count via the bad-strand warning below.
-            s5 = None
-            s3 = None
-            bad_strand = True
-            n_bad_strand += 1
-
-        if s5 is None:
-            seqs_5p.append("N" * 9)
-            if not bad_strand:
-                if chrom not in chrom_set:
-                    n_chrom_missing += 1
+            n_unfetched = (s5 is None) + (s3 is None)
+            if n_unfetched:
+                if chrom in chrom_set:
+                    n_edge_truncated += n_unfetched
                 else:
-                    n_edge_truncated += 1
-        else:
-            seqs_5p.append(s5)
-            valid_5p[i] = True
-        if s3 is None:
-            seqs_3p.append("N" * 23)
-        else:
-            seqs_3p.append(s3)
-            valid_3p[i] = True
+                    n_chrom_missing += n_unfetched
+            seqs_5p.append(_NO_SEQ_5P if s5 is None else s5)
+            seqs_3p.append(_NO_SEQ_3P if s3 is None else s3)
+            retrieved_5p.append(s5 is not None)
+            retrieved_3p.append(s3 is not None)
 
+    # Unfetchable windows were sentinel-filled with N, which the batch
+    # scorers already turn into NaN.
     scores_5p = score5_batch(seqs_5p)
     scores_3p = score3_batch(seqs_3p)
-    # Sequences we sentinel-filled with N already produce NaN via the
-    # batch's invalid-base path; valid_* tracking is for diagnostics
-    # only, not for masking.
 
-    out = pd.DataFrame(
-        {"maxent_5p": scores_5p, "maxent_3p": scores_3p},
-        index=jc.index,
+    n_ambiguous = int(
+        (np.isnan(scores_5p) & np.asarray(retrieved_5p)).sum()
+        + (np.isnan(scores_3p) & np.asarray(retrieved_3p)).sum()
     )
 
     if n_chrom_missing > 0:
         warnings.warn(
-            f"score_motifs(method='maxent'): {n_chrom_missing} junction(s) "
-            "had a chrom not present in the FASTA — likely a chrom-naming "
+            f"score_motifs(method='maxent'): {n_chrom_missing} splice site(s) "
+            "are on a chrom not present in the FASTA — likely a chrom-naming "
             f"mismatch (e.g. 'chr1' vs '1'). FASTA chroms (first 5): "
             f"{sorted(chrom_set)[:5]!r}. Affected scores are NaN.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
     if n_edge_truncated > 0:
         warnings.warn(
-            f"score_motifs(method='maxent'): {n_edge_truncated} junction(s) "
+            f"score_motifs(method='maxent'): {n_edge_truncated} splice site(s) "
             "had their flanking window truncated by the chromosome edge; "
             "those scores are NaN.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
     if n_bad_strand > 0:
         warnings.warn(
             f"score_motifs(method='maxent'): {n_bad_strand} junction(s) "
             "had a strand that is neither '+' nor '-' (commonly '.' from "
             "GTFs with unresolved strand). MaxEntScan is strand-specific; "
-            "those scores are NaN.",
+            "both of their scores are NaN.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=3,
+        )
+    if n_ambiguous > 0:
+        warnings.warn(
+            f"score_motifs(method='maxent'): {n_ambiguous} splice site(s) had "
+            "a retrievable window containing non-ACGT bases (N / IUPAC "
+            "ambiguity codes in the reference); MaxEntScan is undefined "
+            "there, so those scores are NaN — they are not weak sites.",
+            UserWarning,
+            stacklevel=3,
         )
 
+    out = pd.DataFrame(
+        {"maxent_5p": scores_5p, "maxent_3p": scores_3p},
+        index=jc.index,
+    )
     if write:
-        jc["maxent_5p"] = out["maxent_5p"].to_numpy()
-        jc["maxent_3p"] = out["maxent_3p"].to_numpy()
-    fa.close()
+        jc["maxent_5p"] = scores_5p
+        jc["maxent_3p"] = scores_3p
     return out
 
 
@@ -375,27 +395,30 @@ def _warn_spliceai_license() -> None:
         "SpliceAI assets; it merely dispatches to the user-installed "
         "package.",
         UserWarning,
-        stacklevel=3,
+        stacklevel=4,
     )
 
 
-def _import_spliceai_models():
-    """Import keras + load SpliceAI's 5 ensemble model files."""
+def _import_spliceai_models(n_models: int):
+    """Load the first ``n_models`` of SpliceAI's 5 ensemble weight files.
+
+    Only the requested members are read off disk — each is ~70 MB, so
+    ``spliceai_n_jobs_models=1`` should not pay for five.
+    """
     try:
-        from pkg_resources import resource_filename
+        from importlib.resources import files
         from keras.models import load_model
+        model_dir = files("spliceai").joinpath("models")
     except ImportError as exc:
         raise ImportError(
             "score_motifs(method='spliceai') requires the optional "
             "spliceai stack. Install via `pip install sclr[spliceai]` "
             "(pulls spliceai, keras, tensorflow)."
         ) from exc
-    paths = [
-        resource_filename("spliceai", f"models/spliceai{i}.h5")
-        for i in range(1, 6)
+    return [
+        load_model(str(model_dir.joinpath(f"spliceai{i}.h5")))
+        for i in range(1, n_models + 1)
     ]
-    models = [load_model(p) for p in paths]
-    return models
 
 
 _ONE_HOT_TABLE = np.asarray(
@@ -409,21 +432,24 @@ _ONE_HOT_TABLE = np.asarray(
     dtype=np.float32,
 )
 
+_BYTE_TO_CODE = np.zeros(256, dtype=np.uint8)
+_BYTE_TO_CODE[np.frombuffer(b"ACGTacgt", dtype=np.uint8)] = [1, 2, 3, 4, 1, 2, 3, 4]
+
 
 def _one_hot_encode(seq: str) -> np.ndarray:
-    """A/C/G/T → (len(seq), 4) float32 one-hot. N (and any other byte) → zero row.
+    """A/C/G/T → (len(seq), 4) float32 one-hot; every other byte → zero row.
 
-    Matches SpliceAI's mapping exactly (utils.py:67-78 in the source).
+    Case-insensitive (soft-masked reference sequence is accepted), and
+    ``N`` / IUPAC ambiguity codes map to the all-zero row exactly as
+    SpliceAI's own encoder does.
     """
-    s = seq.upper()
-    # Convert to int8 codes 0..4 using the same trick as SpliceAI's source.
-    arr = (
-        s.replace("A", "\x01").replace("C", "\x02")
-         .replace("G", "\x03").replace("T", "\x04")
-         .encode("latin-1")
-    )
-    codes = np.frombuffer(arr, dtype=np.int8) % 5
+    codes = _BYTE_TO_CODE[np.frombuffer(seq.encode("latin-1"), dtype=np.uint8)]
     return _ONE_HOT_TABLE[codes]
+
+
+_SPLICEAI_WINDOW_HALF = 5000
+_SPLICEAI_DONOR_CHANNEL = 2
+_SPLICEAI_ACCEPTOR_CHANNEL = 1
 
 
 def _score_spliceai(
@@ -437,6 +463,14 @@ def _score_spliceai(
     ``spliceai_acceptor`` onto ``catalog.junctions`` when
     ``write=True``. Emits NaN with the same diagnostic warnings as
     the MaxEntScan branch.
+
+    One-hot windows are buffered and consumed ``batch_size`` at a time,
+    so peak memory is bounded by the two ``batch_size × 10001 × 4``
+    float32 buffers (donor + acceptor) instead of the whole catalog —
+    at 160 kB per site a genome-wide junction table would otherwise need
+    tens of GB before the first ``predict`` call. Sites with no
+    retrievable window are never submitted to the network at all; they
+    are simply left NaN.
     """
     if not (1 <= n_models <= 5):
         raise ValueError(
@@ -447,9 +481,7 @@ def _score_spliceai(
             f"score_motifs: spliceai_batch_size={batch_size} must be ≥ 1."
         )
     _warn_spliceai_license()
-    models = _import_spliceai_models()[:n_models]
-    fa = _open_fasta(fasta)
-    chrom_set = set(fa.references)
+    models = _import_spliceai_models(n_models)
 
     jc = catalog.junctions
     chroms = jc["chrom"].astype(str).to_numpy()
@@ -458,80 +490,102 @@ def _score_spliceai(
     strands = jc["strand"].astype(str).to_numpy()
 
     n = len(jc)
-    # SpliceAI's window: 10001 nt centred on the position. The model
-    # output for that input length is (1, 3) — one position, three
-    # channels (neither / acceptor / donor).
-    window_half = 5000
-
-    # Build per-junction input tensors for donor + acceptor sites.
-    donor_inputs: list[np.ndarray] = []
-    acceptor_inputs: list[np.ndarray] = []
-    donor_valid = np.zeros(n, dtype=bool)
-    acceptor_valid = np.zeros(n, dtype=bool)
+    donor_scores = np.full(n, np.nan, dtype=np.float64)
+    acceptor_scores = np.full(n, np.nan, dtype=np.float64)
     n_chrom_missing = 0
     n_edge_truncated = 0
     n_bad_strand = 0
 
-    for i in range(n):
-        chrom = chroms[i]
-        s = strands[i]
-        # In mRNA orientation:
-        #   + strand: donor pos = intron_start; acceptor pos = intron_end
-        #   - strand: donor pos = intron_end;   acceptor pos = intron_start
-        if s == "+":
-            donor_pos_1b = starts[i]
-            acceptor_pos_1b = ends[i]
-        elif s == "-":
-            donor_pos_1b = ends[i]
-            acceptor_pos_1b = starts[i]
-        else:
-            # Strand neither '+' nor '-' — SpliceAI is strand-specific;
-            # emit zero tensors that will be masked to NaN below, and
-            # report the count via the bad-strand warning.
-            donor_inputs.append(np.zeros((10001, 4), dtype=np.float32))
-            acceptor_inputs.append(np.zeros((10001, 4), dtype=np.float32))
-            n_bad_strand += 1
-            continue
+    def flush(rows: list[int], tensors: list[np.ndarray],
+              channel: int, out: np.ndarray) -> None:
+        if not rows:
+            return
+        out[rows] = _spliceai_ensemble_mean(
+            models, np.stack(tensors, axis=0), channel=channel,
+        )
+        rows.clear()
+        tensors.clear()
 
-        # Build the 10001-nt window for each site.
-        for site_pos, store, valid_arr in (
-            (donor_pos_1b, donor_inputs, donor_valid),
-            (acceptor_pos_1b, acceptor_inputs, acceptor_valid),
-        ):
-            seq = _fetch_window(
-                fa, chrom,
-                site_pos - window_half, site_pos + window_half,
-                chrom_set,
-            )
-            if seq is None:
-                store.append(np.zeros((10001, 4), dtype=np.float32))
-                if chrom not in chrom_set:
-                    n_chrom_missing += 1
-                else:
-                    n_edge_truncated += 1
+    donor_rows: list[int] = []
+    donor_x: list[np.ndarray] = []
+    acceptor_rows: list[int] = []
+    acceptor_x: list[np.ndarray] = []
+
+    with _open_fasta(fasta) as fa:
+        chrom_set = set(fa.references)
+        for i in range(n):
+            chrom = chroms[i]
+            s = strands[i]
+            # In mRNA orientation:
+            #   + strand: donor pos = intron_start; acceptor pos = intron_end
+            #   - strand: donor pos = intron_end;   acceptor pos = intron_start
+            if s == "+":
+                donor_pos_1b, acceptor_pos_1b = starts[i], ends[i]
+            elif s == "-":
+                donor_pos_1b, acceptor_pos_1b = ends[i], starts[i]
+            else:
+                # SpliceAI is strand-specific — both scores stay NaN.
+                n_bad_strand += 1
                 continue
-            x = _one_hot_encode(seq)
-            if s == "-":
-                # Reverse-complement via the SpliceAI convention:
-                # flip position axis AND channel axis simultaneously.
-                # ACGT → TGCA = channel order [3, 2, 1, 0].
-                x = x[::-1, ::-1]
-            store.append(x.astype(np.float32, copy=False))
-            valid_arr[i] = True
 
-    donor_arr = np.stack(donor_inputs, axis=0) if donor_inputs else (
-        np.zeros((0, 10001, 4), dtype=np.float32)
-    )
-    acceptor_arr = np.stack(acceptor_inputs, axis=0)
+            for site_pos, rows, tensors in (
+                (donor_pos_1b, donor_rows, donor_x),
+                (acceptor_pos_1b, acceptor_rows, acceptor_x),
+            ):
+                seq = _fetch_window(
+                    fa, chrom,
+                    site_pos - _SPLICEAI_WINDOW_HALF,
+                    site_pos + _SPLICEAI_WINDOW_HALF,
+                    chrom_set,
+                )
+                if seq is None:
+                    if chrom in chrom_set:
+                        n_edge_truncated += 1
+                    else:
+                        n_chrom_missing += 1
+                    continue
+                x = _one_hot_encode(seq)
+                if s == "-":
+                    # SpliceAI's reverse-complement convention: flip the
+                    # position axis and the ACGT channel axis together.
+                    x = x[::-1, ::-1]
+                rows.append(i)
+                tensors.append(x)
 
-    donor_scores = _spliceai_batched_inference(
-        models, donor_arr, channel=2, batch_size=batch_size,
-    )
-    acceptor_scores = _spliceai_batched_inference(
-        models, acceptor_arr, channel=1, batch_size=batch_size,
-    )
-    donor_scores[~donor_valid] = np.nan
-    acceptor_scores[~acceptor_valid] = np.nan
+            if len(donor_rows) >= batch_size:
+                flush(donor_rows, donor_x, _SPLICEAI_DONOR_CHANNEL, donor_scores)
+            if len(acceptor_rows) >= batch_size:
+                flush(acceptor_rows, acceptor_x,
+                      _SPLICEAI_ACCEPTOR_CHANNEL, acceptor_scores)
+
+    flush(donor_rows, donor_x, _SPLICEAI_DONOR_CHANNEL, donor_scores)
+    flush(acceptor_rows, acceptor_x, _SPLICEAI_ACCEPTOR_CHANNEL, acceptor_scores)
+
+    if n_chrom_missing > 0:
+        warnings.warn(
+            f"score_motifs(method='spliceai'): {n_chrom_missing} splice "
+            "site(s) are on a chrom not present in the FASTA — likely a "
+            "chrom-naming mismatch. Affected scores are NaN.",
+            UserWarning,
+            stacklevel=3,
+        )
+    if n_edge_truncated > 0:
+        warnings.warn(
+            f"score_motifs(method='spliceai'): {n_edge_truncated} splice "
+            "site(s) hit the chromosome edge (10 kb window truncated); "
+            "those scores are NaN.",
+            UserWarning,
+            stacklevel=3,
+        )
+    if n_bad_strand > 0:
+        warnings.warn(
+            f"score_motifs(method='spliceai'): {n_bad_strand} junction(s) "
+            "had a strand that is neither '+' nor '-' (commonly '.' from "
+            "GTFs with unresolved strand). SpliceAI is strand-specific; "
+            "both of their scores are NaN.",
+            UserWarning,
+            stacklevel=3,
+        )
 
     out = pd.DataFrame(
         {
@@ -540,60 +594,22 @@ def _score_spliceai(
         },
         index=jc.index,
     )
-
-    if n_chrom_missing > 0:
-        warnings.warn(
-            f"score_motifs(method='spliceai'): {n_chrom_missing} "
-            "junction-site(s) had a chrom not present in the FASTA — "
-            "likely a chrom-naming mismatch. Affected scores are NaN.",
-            UserWarning,
-            stacklevel=2,
-        )
-    if n_edge_truncated > 0:
-        warnings.warn(
-            f"score_motifs(method='spliceai'): {n_edge_truncated} "
-            "junction-site(s) hit the chromosome edge (10 kb window "
-            "truncated); those scores are NaN.",
-            UserWarning,
-            stacklevel=2,
-        )
-    if n_bad_strand > 0:
-        warnings.warn(
-            f"score_motifs(method='spliceai'): {n_bad_strand} junction(s) "
-            "had a strand that is neither '+' nor '-' (commonly '.' from "
-            "GTFs with unresolved strand). SpliceAI is strand-specific; "
-            "those scores are NaN.",
-            UserWarning,
-            stacklevel=2,
-        )
-
     if write:
-        jc["spliceai_donor"] = out["spliceai_donor"].to_numpy()
-        jc["spliceai_acceptor"] = out["spliceai_acceptor"].to_numpy()
-    fa.close()
+        jc["spliceai_donor"] = donor_scores
+        jc["spliceai_acceptor"] = acceptor_scores
     return out
 
 
-def _spliceai_batched_inference(
-    models: list, x_all: np.ndarray, *, channel: int, batch_size: int,
+def _spliceai_ensemble_mean(
+    models: list, x: np.ndarray, *, channel: int,
 ) -> np.ndarray:
-    """Run x_all (n × 10001 × 4) through the ensemble; return per-row score.
+    """Mean per-site probability over the ensemble for one batch.
 
-    Averages model outputs across the ensemble (per SpliceAI's standard
-    inference protocol). ``channel`` selects which probability column
-    to read (1 = acceptor, 2 = donor).
+    ``x`` is ``(batch, 10001, 4)``; each model returns ``(batch, 1, 3)``
+    — one position, three channels (neither / acceptor / donor).
+    ``channel`` selects which probability to read.
     """
-    n = x_all.shape[0]
-    if n == 0:
-        return np.zeros(0, dtype=np.float64)
-    summed = np.zeros(n, dtype=np.float64)
+    total = np.zeros(x.shape[0], dtype=np.float64)
     for model in models:
-        # Batch over the n axis to keep memory bounded.
-        per_model = np.empty(n, dtype=np.float64)
-        for start in range(0, n, batch_size):
-            end = min(start + batch_size, n)
-            y = model.predict(x_all[start:end], verbose=0)
-            # y shape: (batch, 1, 3) for input length 10001.
-            per_model[start:end] = y[:, 0, channel]
-        summed += per_model
-    return summed / len(models)
+        total += model.predict(x, verbose=0)[:, 0, channel]
+    return total / len(models)

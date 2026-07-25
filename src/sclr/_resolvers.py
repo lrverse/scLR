@@ -32,8 +32,14 @@ Resolvers
 :func:`resolve_obs_groups`
     Group label column on ``ldata.obs`` / ``mod.obs`` → ``Series``
     indexed by the target modality's ``obs_names``.
+:func:`resolve_group_labels`
+    The same, as a stringified ndarray with unlabelled cells rejected —
+    what every pairwise group test wants.
 :func:`resolve_group_pairs`
     Build the comparison pair list with three contrast modes.
+:func:`dense_subframe`
+    Modality + column subset → dense ``float64`` DataFrame, selected on
+    the source matrix so a wide modality is never densified whole.
 :func:`resolve_rbp_list`
     Built-in RBP list name (or list) → list of gene symbols.
 :func:`write_uns_payload`
@@ -64,7 +70,9 @@ __all__ = [
     "resolve_gene_groups",
     "resolve_event_groups",
     "resolve_obs_groups",
+    "resolve_group_labels",
     "resolve_group_pairs",
+    "dense_subframe",
     "resolve_rbp_list",
     "write_uns_payload",
     "mirror_feature_summary",
@@ -263,6 +271,71 @@ def resolve_obs_groups(
         f"{searched}."
     )
 
+
+def resolve_group_labels(
+    ldata: LongData,
+    groupby: str,
+    *,
+    caller: str,
+    modality: Optional[str] = None,
+) -> np.ndarray:
+    """Resolve ``groupby`` to a per-cell array of **string** labels.
+
+    The pairwise-test entry point. :func:`resolve_obs_groups` returns the
+    column's own dtype; this adds the two invariants every group test
+    depends on, so each test does not have to remember them:
+
+    - **Stringified**, because :func:`resolve_group_pairs` emits ``str``
+      pairs. An ``int`` or categorical column (a Leiden cluster id, say)
+      would otherwise match no cell and the test would return an empty
+      result table with no error at all.
+    - **Unlabelled cells raise.** A ``NaN`` label would otherwise become
+      a phantom ``"nan"`` group that enters the comparison list and the
+      FDR denominator.
+
+    ``caller`` names the calling tool in both error messages.
+    """
+    labels = resolve_obs_groups(
+        ldata, groupby, modality=modality, require=False
+    )
+    target = modality if modality is not None else "gene"
+    if labels is None:
+        raise ValueError(
+            f"{caller}: groupby={groupby!r} not found in ldata.obs, "
+            f"mod[{target!r}].obs, or mod['gene'].obs."
+        )
+    n_missing = int(labels.isna().sum())
+    if n_missing:
+        raise ValueError(
+            f"{caller}: obs[{groupby!r}] has {n_missing} cell(s) without a "
+            f"group label on mod[{target!r}]. Drop or label them before "
+            "testing."
+        )
+    return labels.astype(str).to_numpy()
+
+
+def dense_subframe(
+    ad, matrix, candidates: Sequence[str]
+) -> pd.DataFrame:
+    """Densify only the ``candidates`` columns of ``matrix``.
+
+    ``matrix`` is any cells × ``ad.var_names`` array (``.X`` or a layer);
+    ids absent from ``ad.var_names`` are dropped.
+    Columns are selected on the *source* matrix, so a 20k-feature
+    modality never has to be materialised as a dense cells × features
+    float64 block just to read a few hundred candidate columns.
+    """
+    cand_index = pd.Index(candidates)
+    pos = ad.var_names.get_indexer(cand_index)
+    present = pos >= 0
+    wanted, cols = cand_index[present], pos[present]
+    sub = matrix[:, cols]
+    if sp.issparse(sub):
+        sub = sub.toarray()
+    return pd.DataFrame(
+        np.asarray(sub, dtype=np.float64),
+        index=ad.obs_names, columns=wanted,
+    )
 
 # ---------------------------------------------------------------------------
 # Group pairs

@@ -8,11 +8,10 @@ from typing import Optional, Sequence
 
 import numpy as np
 import pandas as pd
-import scipy.sparse as sp
 
-from sclr._stats._correlation import pairwise_spearman_nan_aware
-from sclr._stats._fdr import bh_fdr
-from sclr._stats._permutation import (
+from sclr._stats._association import pairwise_spearman_nan_aware
+from sclr._stats._testing import (
+    bh_fdr,
     cell_shuffle_perm_null_cluster_aware,
     multinomial_perm_null_cluster_aware,
     perm_p_with_clopper_pearson_upper,
@@ -193,6 +192,7 @@ def score_pair_set(
             cluster_labels=cluster_labels,
             n_perms=n_perms,
             rng=rng,
+            min_shared=min_shared,
             verbose=verbose,
         )
     elif null_kind == "cell_shuffle":
@@ -217,9 +217,10 @@ def score_pair_set(
     p_upper = np.full(n, np.nan)
     k_arr = np.zeros(n, dtype=np.int64)
     nv_arr = np.zeros(n, dtype=np.int64)
+    r_obs = corr["r_obs"].to_numpy(dtype=np.float64)
     for i in range(n):
         z_i, pp_i, pu_i, k_i, nv_i = perm_p_with_clopper_pearson_upper(
-            float(corr.iloc[i]["r_obs"]), null[i]
+            r_obs[i], null[i]
         )
         z[i], p_point[i], p_upper[i] = z_i, pp_i, pu_i
         k_arr[i], nv_arr[i] = k_i, nv_i
@@ -262,13 +263,14 @@ def build_network(scored_pairs: pd.DataFrame) -> dict:
     sig["sign"] = np.sign(sig["r_obs"])
     sig["weight"] = np.abs(sig["z_score"])
     adj: dict[str, list] = {}
-    for _, r in sig.iterrows():
-        adj.setdefault(r["feature1"], []).append(
-            (r["feature2"], float(r["weight"]), int(r["sign"]))
-        )
-        adj.setdefault(r["feature2"], []).append(
-            (r["feature1"], float(r["weight"]), int(r["sign"]))
-        )
+    for f1, f2, w, sgn in zip(
+        sig["feature1"].to_numpy(),
+        sig["feature2"].to_numpy(),
+        sig["weight"].to_numpy(dtype=np.float64),
+        sig["sign"].to_numpy(dtype=np.int64),
+    ):
+        adj.setdefault(f1, []).append((f2, float(w), int(sgn)))
+        adj.setdefault(f2, []).append((f1, float(w), int(sgn)))
     nodes = sorted(adj.keys())
     return {"edges": sig, "adjacency": adj, "nodes": nodes}
 
@@ -302,13 +304,17 @@ def detect_leiden_modules(
     graph = ig.Graph(n=len(nodes), directed=False)
     el = []
     wt = []
-    for _, r in edges.iterrows():
-        i = node_idx.get(r["feature1"])
-        j = node_idx.get(r["feature2"])
+    for f1, f2, w in zip(
+        edges["feature1"].to_numpy(),
+        edges["feature2"].to_numpy(),
+        edges["weight"].to_numpy(dtype=np.float64),
+    ):
+        i = node_idx.get(f1)
+        j = node_idx.get(f2)
         if i is None or j is None:
             continue
         el.append((i, j))
-        wt.append(float(r["weight"]))
+        wt.append(float(w))
     graph.add_edges(el)
     part = leidenalg.find_partition(
         graph,

@@ -41,8 +41,8 @@ from sclr._resolvers import (
     resolve_gene_groups,
     write_uns_payload,
 )
-from sclr._stats._coverage import gene_passes_coordination_filter
-from sclr._stats._topology import (
+from sclr._stats._usage import gene_passes_coordination_filter
+from sclr._stats._usage import (
     dominant_fraction_matrix,
     dominant_tx_per_gene,
     isoform_entropy_per_cell_gene,

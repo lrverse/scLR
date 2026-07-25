@@ -1,21 +1,32 @@
 """Cell-type-specific intron retention.
 
-Thin wrapper over :func:`tl.dsplice` that filters to ``event_type='RI'``
-and applies an extra IR-specific post-filter: events where ``mod['event']``
-``var['ri_approximate']`` is True get an ``"approximate"`` flag in the
-result table (these PSI values are derived from transcript proportions,
-not BAM coverage — they're informative but not as precise as a
-read-coverage-based RI ψ).
+Thin wrapper over :func:`tl.dsplice` restricted to ``event_type='RI'``,
+plus an ``approximate`` column that carries ``mod['event']``
+``var['ri_approximate']`` onto every result row. A True flag means that
+event's ψ came from transcript proportions rather than BAM read
+coverage — informative, but less precise than a coverage-based RI ψ.
+
+Caveat — RI ψ is not measurable from ``detect_events`` alone
+------------------------------------------------------------
+``catalog.detect_events`` gives every RI event an **empty**
+``inclusion_junctions`` list (retention is the absence of a junction, so
+there is no junction to count). :func:`pp.compute_psi` consequently
+writes ψ = NaN and inclusion = 0 for those events, and
+:func:`tl.dsplice` drops them with a ``UserWarning`` instead of
+reporting a spurious "no difference". On a purely junction-derived
+event modality this wrapper therefore returns an empty table — the RI
+inclusion signal has to come from read coverage over the intron body.
 """
 
 from __future__ import annotations
 
 from typing import Optional
 
-import pandas as pd
-
 from lrdata import LongData
 from sclr.tl.dsplice import DSPLICEMethod, dsplice
+
+
+__all__ = ["intron_retention"]
 
 
 def intron_retention(
@@ -29,12 +40,33 @@ def intron_retention(
     key_added: str = "intron_retention",
     copy: bool = False,
 ) -> Optional[LongData]:
-    """RI-event subset of :func:`tl.dsplice` plus an `approximate` flag.
+    """RI-event subset of :func:`tl.dsplice` plus an ``approximate`` flag.
 
-    The wrapper exists so that user code can express
-    "test intron retention specifically" cleanly without remembering
-    that "RI" is the right ``event_type`` filter — and so that future
-    BAM-derived RI quantification (v0.2) gets its own entry point.
+    The wrapper exists so that user code can express "test intron
+    retention specifically" without remembering that ``"RI"`` is the
+    right ``event_type`` filter, and so that BAM-derived RI
+    quantification gets its own entry point.
+
+    Parameters
+    ----------
+    groupby, method, reference, min_coverage, min_cells_per_group, copy
+        Forwarded verbatim to :func:`tl.dsplice` (with
+        ``event_types=["RI"]``).
+    key_added
+        ``ldata.mod["event"].uns[key_added]``.
+
+    Returns
+    -------
+    LongData or None
+        ``ldata`` when ``copy=True``, else ``None``.
+
+    Results
+    -------
+    The :func:`tl.dsplice` payload at
+    ``ldata.mod["event"].uns[key_added]``, whose ``tables["results"]``
+    gains an ``approximate`` column when ``mod['event'].var`` carries
+    ``ri_approximate`` (it is absent otherwise). Read the module
+    docstring before interpreting an empty table.
     """
     if copy:
         ldata = ldata.copy()
@@ -47,14 +79,16 @@ def intron_retention(
         key_added=key_added, copy=False,
     )
 
-    if ("event" in ldata.mod) and key_added in ldata.mod["event"].uns:
-        ri_var = ldata.mod["event"].var
-        if "ri_approximate" in ri_var.columns:
-            res = ldata.mod["event"].uns[key_added]["results"]
-            if len(res) > 0:
-                flag_map = dict(zip(ri_var.index, ri_var["ri_approximate"].astype(bool)))
-                res = res.copy()
-                res["approximate"] = res.index.get_level_values("event_id").map(flag_map)
-                ldata.mod["event"].uns[key_added]["results"] = res
+    ev = ldata.mod["event"]
+    payload = ev.uns[key_added]
+    results = payload["tables"]["results"]
+    if "ri_approximate" in ev.var.columns and len(results) > 0:
+        results = results.copy()
+        results["approximate"] = (
+            results.index.get_level_values("event_id")
+            .map(ev.var["ri_approximate"].astype(bool))
+        )
+        payload["tables"]["results"] = results
+        payload["results"] = results
 
     return ldata if copy else None
