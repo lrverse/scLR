@@ -69,3 +69,21 @@ modalities through `ld.mod["gene"]`, `ld.mod["transcript"]`,
 `ld.mod["junction"]`, and so on. Catalog-aware tools use `ld.catalog`.
 BAM-backed tools resolve paths from `ld.bams` and map alignments to
 cells via `ld.obs["raw_barcode"]`.
+
+Every modality is `cells × features` and all of them carry the same
+cells in the same order. The keys scLR reads and writes:
+
+| Key | Contents | Written by |
+|---|---|---|
+| `gene` | gene counts — the cell-metadata home | every reader |
+| `transcript` | isoform counts | every reader |
+| `junction` | split-read junction counts | `read_sicelore`, `bam.derive_junction_matrix` |
+| `event` | PSI, with `inclusion` / `exclusion` layers | `pp.compute_psi` |
+| `apa` | polyA-site counts | `read_scalpel`, `bam.recover_apa_from_bam` |
+| `tss` / `tes` | 5′ / 3′ end-site counts | `bam.recover_tss_tes_from_bam` |
+| `editing` | edited / unedited base counts | `bam.recover_editing_from_bam` |
+| `gene_sr` | short-read gene counts | `attach_gene_sr`, the spatial readers |
+
+Only `gene` is assumed to exist package-wide; each tool resolves what
+it needs through `sclr._resolvers.resolve_modality`, which raises with
+the available keys rather than a bare `KeyError`.

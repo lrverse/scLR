@@ -1,0 +1,109 @@
+site_name: scLR
+site_description: scverse-native analysis framework for long-read single-cell transcriptomics
+site_url: https://jefferyUstc.github.io/scLR/
+repo_url: https://github.com/jefferyUstc/scLR
+repo_name: jefferyUstc/scLR
+edit_uri: edit/main/docs/
+docs_dir: docs
+# Build-time helpers, not content. mkdocs-jupyter renders ``.py`` as
+# notebook-style pages, so without this they ship as two stray pages.
+exclude_docs: |
+  gen_ref_pages.py
+  griffe_rest_roles.py
+# Flat ``page.html`` files (not ``page/index.html``) so the built site also
+# opens straight off the filesystem, matching lrdata.
+use_directory_urls: false
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.indexes
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: amber
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: amber
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+watch:
+  - src/sclr
+
+plugins:
+  - search
+  - gen-files:
+      scripts:
+        - docs/gen_ref_pages.py
+  - literate-nav:
+      nav_file: SUMMARY.md
+  - section-index
+  # Notebooks are rendered from their stored outputs and never executed:
+  # they read demo data over an OAK symlink that a docs build must not
+  # depend on, and several need the [bam] extra plus real BAMs.
+  - mkdocs-jupyter:
+      execute: false
+      include_source: false
+      ignore_h1_titles: true
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            docstring_style: numpy
+            docstring_section_style: table
+            show_root_heading: true
+            show_root_full_path: false
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            show_source: true
+            members_order: source
+            filters: ["!^_"]
+            merge_init_into_class: true
+            separate_signature: true
+            show_signature_annotations: true
+            signature_crossrefs: true
+            extensions:
+              - docs/griffe_rest_roles.py:ReSTRoles
+          # Once lrdata's site is actually published, add its inventory
+          # here so LongData / TranscriptCatalog references become links
+          # instead of plain code spans:
+          #   inventories:
+          #     - url: https://jefferyUstc.github.io/lrdata/objects.inv
+          # It is commented out rather than left in because an
+          # unreachable inventory is a hard error under --strict, and
+          # nothing publishes that site yet.
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.snippets
+
+nav:
+  - Home: index.md
+  - Tutorials:
+      - Isoform analysis walkthrough: tutorials/CBS2_tutorial.ipynb
+      - BAM-derived modalities: tutorials/BAM_tutorial.ipynb
+      - Genome-browser tracks: tutorials/tracks_grammar_tutorial.ipynb
+  - API reference: reference/

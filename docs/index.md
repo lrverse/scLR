@@ -1,0 +1,83 @@
+# scLR
+
+**scLR** is a scverse-native, junction-first framework for **long-read
+single-cell transcriptomics**. It is a *downstream* analysis layer: it
+consumes isoform and junction quantifications from FLAMES, IsoQuant,
+oarfish, sicelore, wf-single-cell and Scywalker — plus the BAMs behind
+them — and does not do fastq → align → barcode/UMI → isoform discovery.
+
+```python
+import sclr
+
+ld = sclr.read_flames("flames_out", gtf="annotation.gtf", build_catalog=True)
+sclr.pp.compute_qc(ld)
+sclr.pp.filter_cells(ld, min_genes=200, max_pct_mito=15)
+sclr.tl.dtu(ld, "cell_type", method="dirichlet_multinomial")
+sclr.pl.dtu_volcano(ld)
+```
+
+The mental model is the scverse one, one level down:
+`AnnData → scanpy`, `MuData → muon`, **`LongData → scLR`**.
+
+## The container
+
+`LongData` and `TranscriptCatalog` live in
+[lrdata](https://jefferyUstc.github.io/lrdata/) and are re-exported here
+(`sclr.LongData is lrdata.LongData`) — scLR defines no second container.
+A `LongData` holds several `cells × features` modalities that all carry
+the same cells in the same order, a `TranscriptCatalog` of annotation
+tables, and a BAM provenance table.
+
+Read lrdata's [data model](https://jefferyUstc.github.io/lrdata/concepts/data-model.html)
+for the container itself. What scLR adds is the vocabulary of modality
+keys and the tools that consume them.
+
+| Key | Contents | Written by |
+|---|---|---|
+| `gene` | gene counts — also the home for per-cell metadata | every reader |
+| `transcript` | isoform counts | every reader |
+| `junction` | split-read junction counts | `read_sicelore`, `bam.derive_junction_matrix` |
+| `event` | PSI, with `inclusion` / `exclusion` layers | `pp.compute_psi` |
+| `apa` | polyA-site counts | `read_scalpel`, `bam.recover_apa_from_bam` |
+| `tss` / `tes` | 5′ / 3′ end-site counts | `bam.recover_tss_tes_from_bam` |
+| `editing` | edited / unedited base counts | `bam.recover_editing_from_bam` |
+| `gene_sr` | short-read gene counts | `attach_gene_sr`, the spatial readers |
+
+## Layout
+
+| Namespace | What it does |
+|---|---|
+| `sclr.read_*` | one reader per upstream pipeline → a `LongData` |
+| `sclr.pp` | QC, filtering, normalization, PSI, imputation, harmonization |
+| `sclr.tl` | differential usage, splicing events, coordination, variability, trajectories, spatial |
+| `sclr.pl` | matplotlib figures and ggtracks genome-browser panels |
+| `sclr.bam` | derive modalities straight from BAM (needs the `[bam]` extra) |
+| `sclr.ext` | bridges out to UCSC, ScIsoX, SPLISOSM |
+
+## Results live in `uns`
+
+Almost every `tl` function writes one payload with a fixed shape, so a
+result can be found without knowing which tool produced it:
+
+```python
+sclr.tl.dtu(ld, "cell_type")
+ld.mod["gene"].uns["dtu"]["tables"]["results"]   # canonical access path
+```
+
+Each payload carries `params`, `source_modality`, `feature_axis`,
+`tables` and `summary`. Every table is self-identifying — its index or a
+column is one of the reserved IDs (`gene_id`, `tx_id`, `event_id`,
+`junction_id`, …) — so downstream code never has to guess what a row is.
+
+## Installing
+
+```bash
+pip install -e ".[bam]"          # BAM-derived modalities (pysam, pyranges)
+pip install -e ".[coordination]" # Leiden module detection
+pip install -e ".[spatial]"      # HSIC / GLMM spatial tests
+pip install -e ".[velocity]"     # RNA velocity
+```
+
+Optional dependencies are imported at call time and raise an
+`ImportError` naming the extra to install, so the base install stays
+light and `import sclr` pulls in neither matplotlib nor scanpy.
