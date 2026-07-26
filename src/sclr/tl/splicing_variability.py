@@ -5,7 +5,9 @@ of the null "isoform composition is a simple Multinomial draw"
 against the alternative "Dirichlet-Multinomial with biological
 overdispersion".
 Per-feature classification then aggregates the per-group calls into a
-single label from the canonical four-class set:
+single label. The four classes below are **scLR's own vocabulary**, not
+a published scheme — MARVEL's modality labels and SCOTCH's DTU output
+answer different questions, so there is no upstream set to match:
 
 ==========================  ==========================================
 Class                       Meaning

@@ -212,10 +212,10 @@ class TestGLRTParity:
         """Regression: the test must use df = 2 (4 free params under
         H₁ minus 2 under H₀). Prior to this commit it used df = 1,
         producing anti-conservative p-values."""
-        # Fixed statistic, two reasonable values.
-        stat = 5.0
-        # df=2 → p ≈ 0.0821; df=1 → p ≈ 0.0253. So a stat of 5 should
-        # NOT be significant at the 5 % bar.
+        # The two differ where it matters: a statistic of 5 is not
+        # significant at the 5 % bar under df=2, but is under df=1.
+        assert chi2.sf(5.0, df=2) > 0.05
+        assert chi2.sf(5.0, df=1) < 0.05
         rng = np.random.default_rng(0)
         n = rng.poisson(20, size=80).clip(min=1).astype(float)
         # Construct k by sampling under H0 to ensure the test isn't sig.
@@ -224,8 +224,23 @@ class TestGLRTParity:
         psi_arr = np.full(160, np.nan)
         incl = np.concatenate([k, k])
         excl = np.concatenate([n - k, n - k])
-        mask_a = np.zeros(160, dtype=bool); mask_a[:80] = True
+        mask_a = np.zeros(160, dtype=bool)
+        mask_a[:80] = True
         res = _dsplice_bb(psi_arr, incl, excl, mask_a, ~mask_a)
         assert res is not None
         # H₀ data (groups identical) → statistic should be ~0 and p ~1
         assert res["p_value"] > 0.5
+
+        # H₀ data alone cannot tell df=1 from df=2 — both give p ≈ 1. Pin
+        # the df against a statistic large enough for the two to diverge.
+        k_b = rng.binomial(n.astype(int), rng.beta(6.0, 2.0, size=80))
+        res_alt = _dsplice_bb(
+            psi_arr,
+            np.concatenate([k, k_b.astype(float)]),
+            np.concatenate([n - k, n - k_b]),
+            mask_a, ~mask_a,
+        )
+        assert res_alt is not None and res_alt["statistic"] > 5.0
+        assert res_alt["p_value"] == pytest.approx(
+            float(chi2.sf(res_alt["statistic"], df=2)), rel=0, abs=1e-12
+        )

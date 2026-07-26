@@ -104,6 +104,9 @@ def dtu(
 
     Parameters
     ----------
+    ldata
+        Target container with a ``transcript`` modality; results are
+        written to ``mod['gene'].uns``.
     groupby
         Column in ``ldata.mod["gene"].obs`` providing cell group labels.
         Labels are compared as strings, so integer / categorical cluster
@@ -492,9 +495,10 @@ def _dtu_dirichlet_multinomial(
         j = int(TU_diff.argmax())
         effect = float(TU_b[j] - TU_a[j])
 
-    # Step 5: per-transcript DM-LRT on [iso_i, sum(others)]. df stays at
-    # K_post rather than 1 — deliberately conservative, and what the
-    # reference implementation does.
+    # Step 5: per-transcript DM-LRT on the 2-column [iso_i, sum(others)]
+    # collapse, so df = 2. SCOTCH reads this collapsed test against the
+    # whole matrix's df; that is deliberately not reproduced — see
+    # tests/test_dtu_scotch_parity.py.
     p_transcript: list[float] = []
     if K_post > 2:
         for k in range(K_post - 1):  # skip the "other" column
@@ -505,8 +509,7 @@ def _dtu_dirichlet_multinomial(
                 np.column_stack([counts_b[:, k], counts_b[:, others].sum(axis=1)]),
             )
             p_transcript.append(
-                float("nan") if res_k is None
-                else float(chi2.sf(res_k["statistic"], df=K_post))
+                float("nan") if res_k is None else float(res_k["p_value"])
             )
     else:
         # Only one non-other isoform → the per-transcript p equals the gene p.

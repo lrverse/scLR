@@ -18,6 +18,22 @@ oracle and confirm:
 
 The SCOTCH ``bootstrap`` and ``group_novel`` options are deliberately
 out of scope; the oracle below pins ``bootstrap=False, group_novel=False``.
+
+One deliberate divergence — the per-transcript p-value
+--------------------------------------------------------
+SCOTCH collapses the matrix to ``[iso_i, sum(others)]`` for its
+per-transcript test but then evaluates the χ² against the **whole**
+matrix's df (``pchisq(chi, ncol(X))``). The collapsed model only adds
+two free α, so that df is too large — at ``K_post = 10`` an LR of 15
+reads ``p = 0.13`` instead of ``5.5e-4``. scLR uses ``df = 2`` and
+relies on its own within-gene Bonferroni for multiplicity, which SCOTCH
+does not apply at all; inheriting SCOTCH's df on top of that Bonferroni
+would make the column conservative twice over.
+
+The oracle in this file keeps ``df = K_post`` because its job is to
+reproduce SCOTCH. ``p_transcript`` is therefore **not** asserted equal
+between the two — only the gene-level statistic and p-value are, and
+:class:`TestPerTranscriptDf` pins scLR's side.
 """
 
 from __future__ import annotations
@@ -76,7 +92,6 @@ def _oracle_perform_mle(X: np.ndarray) -> dict | None:
             return np.inf
         return -_dirmnom_loglik(X, alpha)
 
-    lower = np.full(K, 1e-4)
     for start in (np.ones(K), X.sum(axis=0) / X.sum()):
         out = minimize(
             neg_ll, x0=start, method="L-BFGS-B",
@@ -108,7 +123,6 @@ def _oracle_LRT_test(
     if s1 == 0 or s2 == 0:
         return None
 
-    K = X1.shape[1]
     # Rare-pool: keep columns ≥ threshold in EITHER group.
     keep_a = (X1.sum(axis=0) / s1) >= rare_isoform_threshold
     keep_b = (X2.sum(axis=0) / s2) >= rare_isoform_threshold
@@ -290,7 +304,6 @@ class TestGeneLevelStatistic:
 
 
 def _make_long_data_for_dtu(seed: int = 0) -> LongData:
-    rng = np.random.default_rng(seed)
     n_cells_per = 80
     cells = (
         [f"a{i}" for i in range(n_cells_per)]
@@ -347,7 +360,9 @@ class TestEndToEndDtu:
         g1 = res.xs("G1", level="gene_id")
         g2 = res.xs("G2", level="gene_id")
         assert (g1["p_value"] < 0.05).any(), "G1 must be significant"
-        # New SCOTCH columns are present
+        assert not (g2["p_value"] < 0.05).any(), "G2 must not be significant"
+        # SCOTCH columns are present (p_transcript_min diverges by df —
+        # see the module docstring and TestPerTranscriptDf)
         assert "p_transcript_min" in res.columns
         assert "n_active_isoforms" in res.columns
         # n_active_isoforms ≤ K (4); after rare-pool may shrink
@@ -378,3 +393,44 @@ class TestEndToEndDtu:
         # uniform-alpha G2 has every column at ~25 % share, none ≥ 40 %).
         assert "G2" in df_lo.index.get_level_values("gene_id")
         assert "G2" not in df_hi.index.get_level_values("gene_id")
+
+
+class TestPerTranscriptDf:
+    """scLR's per-transcript χ² uses df = 2, SCOTCH's uses ncol(X).
+
+    The collapsed ``[iso_i, sum(others)]`` model has two free α under
+    H₀ and four under H₁, so two is the correct df. Pinning it here
+    keeps a future reader from "restoring parity" with SCOTCH and
+    silently re-inflating every per-transcript p-value.
+    """
+
+    def test_collapsed_test_uses_two_degrees_of_freedom(self):
+        from sclr._stats._models import dm_lrt_pooled_vs_split
+
+        rng = np.random.default_rng(4)
+        a = rng.multinomial(40, [0.7, 0.3], size=60)
+        b = rng.multinomial(40, [0.3, 0.7], size=60)
+        res = dm_lrt_pooled_vs_split(a, b)
+        assert res["df"] == 2
+        assert res["p_value"] == pytest.approx(
+            float(chi2.sf(res["statistic"], df=2)), rel=0, abs=1e-15
+        )
+
+    def test_gene_p_is_unaffected_by_the_divergence(self):
+        """Only the per-transcript column moved; the inferential one did not."""
+        from sclr._stats._models import dm_lrt_pooled_vs_split
+
+        rng = np.random.default_rng(5)
+        K = 5
+        a = rng.multinomial(60, [0.5, 0.2, 0.15, 0.1, 0.05], size=80)
+        b = rng.multinomial(60, [0.2, 0.5, 0.15, 0.1, 0.05], size=80)
+        res = dm_lrt_pooled_vs_split(a, b)
+        assert res["df"] == K
+        assert res["p_value"] == pytest.approx(
+            float(chi2.sf(res["statistic"], df=K)), rel=0, abs=1e-15
+        )
+
+    def test_inflated_df_would_be_materially_more_conservative(self):
+        """Documents the size of what was corrected, not just its sign."""
+        assert float(chi2.sf(15.0, df=2)) < 1e-3
+        assert float(chi2.sf(15.0, df=10)) > 0.1

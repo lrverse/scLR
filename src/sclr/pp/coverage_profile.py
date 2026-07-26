@@ -8,9 +8,11 @@ Mirrors FLAMES :R:`get_coverage` + :R:`sample_coverage`
      axis. Each aligned-block / exon overlap contributes ``+1`` to every
      mRNA position it covers (NOT a midpoint).
   2. Sample the depth vector at ``n_bins`` equally-spaced mRNA
-     positions: ``round(linspace(0, mrna_len - 1, n_bins))``. This
-     matches FLAMES ``round(seq(1, length(x), length.out = 100), 0)``
-     up to the 0- vs 1-based axis.
+     positions, ``round(linspace(1, mrna_len, n_bins)) - 1`` — FLAMES'
+     ``round(seq(1, length(x), length.out = 100), 0)`` on its own
+     1-based grid, then shifted to 0-based. Sampling a 0-based grid
+     directly is *not* equivalent: half-to-even rounding makes the
+     result depend on the offset at exact-half positions.
   3. Divide sampled depth by per-transcript read count (matches
      FLAMES ``cover / read_counts``), producing values in ``[0, 1]``.
 
@@ -103,6 +105,10 @@ def coverage_profile(
         ``BC``/``U8``.
     write
         When True, attach the result table to ``ldata.uns[key_added]``.
+    key_added
+        The ``uns`` key that table lands under. The returned DataFrame
+        is the same object either way, so ``write=False`` is the
+        read-only path rather than a different computation.
         Always returns the DataFrame.
 
     Returns
@@ -480,11 +486,22 @@ def _accumulate_cluster(
     for k, tx in enumerate(txs):
         if not hits[k]:
             continue
-        positions = np.round(
-            np.linspace(0, tx.mrna_len - 1, n_bins)
-        ).astype(np.int64)
+        positions = _bin_positions(tx.mrna_len, n_bins)
         sampled[tx.idx] += np.cumsum(diffs[k])[positions]
         molecules[tx.idx] += hits[k]
+
+
+def _bin_positions(mrna_len: int, n_bins: int) -> np.ndarray:
+    """FLAMES' ``round(seq(1, L, length.out = n))`` sampling grid, 0-based.
+
+    Built on the 1-based grid and shifted down rather than sampling
+    ``linspace(0, L - 1, n)`` directly. The two are not interchangeable:
+    NumPy and R both round half to even, so a unit shift changes which
+    neighbour is even and a position landing on exactly ``.5`` rounds
+    the other way — at ``L=1000, n=3`` FLAMES takes base 499 where a
+    0-based grid takes 500.
+    """
+    return np.round(np.linspace(1, mrna_len, n_bins)).astype(np.int64) - 1
 
 
 def _length_quartiles(lengths: pd.Series) -> np.ndarray:

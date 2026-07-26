@@ -26,7 +26,9 @@ def knn_spatial_weights(
 
     Each row keeps ``k`` neighbour edges with weight 1; if
     ``row_normalize=True`` (default — Moran's-I convention) weights
-    are scaled so each row sums to 1. The diagonal is excluded.
+    are scaled so each row sums to 1. The diagonal is excluded even
+    when several cells share a coordinate, which is common in spatial
+    data (binned platforms, rounded coordinates, multi-cell spots).
 
     Parameters
     ----------
@@ -42,10 +44,19 @@ def knn_spatial_weights(
     if k <= 0 or k >= n:
         raise ValueError(f"knn_spatial_weights: invalid k={k} for n_cells={n}.")
     tree = cKDTree(coords)
-    # k+1 because the point itself is always its own NN at distance 0
+    # k+1 candidates so there is still a k-th neighbour after self is
+    # removed. Self cannot be assumed to sit in column 0: cells sharing
+    # coordinates are all at distance 0, and cKDTree breaks that tie
+    # arbitrarily. Locating self explicitly — rather than slicing it off
+    # by position — is what keeps a duplicated spot from producing a
+    # self-loop, which would add w_ii·z_i² to Moran's numerator and
+    # inflate I. The stable sort moves self to the end while leaving the
+    # remaining candidates in distance order; if self is absent entirely
+    # (more than k+1 cells on one spot) the first k are already correct.
     _, nn_idx = tree.query(coords, k=k + 1)
+    order = np.argsort(nn_idx == np.arange(n)[:, None], axis=1, kind="stable")
     rows = np.repeat(np.arange(n), k)
-    cols = nn_idx[:, 1:].ravel()  # drop self
+    cols = np.take_along_axis(nn_idx, order, axis=1)[:, :k].ravel()
     data = np.ones(len(rows), dtype=np.float64)
     W = sp.csr_matrix((data, (rows, cols)), shape=(n, n))
     if row_normalize:
@@ -65,10 +76,18 @@ def morans_I(
 
         I = (n / S0) · Σ_ij w_ij (x_i − x̄)(x_j − x̄) / Σ_i (x_i − x̄)²
 
-    where ``S0 = Σ_ij w_ij`` is the sum of all weights. The
-    NaN-tolerant policy: NaN entries are excluded from both the
-    numerator and denominator by masking the corresponding rows /
-    columns of ``W`` (and renormalising ``S0``).
+    where ``S0 = Σ_ij w_ij`` is the sum of all weights. On complete
+    input this is ``esda.Moran``'s statistic exactly.
+
+    NaN policy: the statistic is evaluated on the sub-graph induced by
+    the non-NaN cells — their rows and columns of ``W``, with ``S0``
+    recomputed on that sub-matrix. Surviving rows are **not** re-row-
+    standardised, so a cell whose neighbours were mostly dropped carries
+    proportionally less weight than one whose neighbourhood survived
+    intact. That is deliberate: it weights each cell by how much
+    neighbour information is actually behind it, and uniform missingness
+    cancels exactly (``n / S0`` scales up by the same factor the
+    numerator loses).
     """
     x = np.asarray(x, dtype=np.float64)
     finite = ~np.isnan(x)
