@@ -17,7 +17,6 @@ from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")  # headless
-import matplotlib.pyplot as plt  # noqa: E402
 
 import numpy as np
 import pandas as pd

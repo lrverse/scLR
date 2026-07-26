@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from sclr._stats._models import bb_lrt_pooled_vs_split, fit_bb_nll
+from sclr._stats._models import bb_lrt_pooled_vs_split
 from sclr._stats._testing import (
     fisher_chi2_dispatch,
     topk_or_active_pool,
@@ -21,7 +21,6 @@ from sclr._stats._usage import gene_passes_coordination_filter
 from sclr._stats._association import (
     fisher_z_combine,
     pairwise_spearman_nan_aware,
-    spearman_per_group,
 )
 from sclr._stats._models import (
     dm_lrt_overdispersion,
@@ -31,23 +30,15 @@ from sclr._stats._models import (
 )
 from sclr._stats._testing import apply_bh_per_pair, bh_fdr
 from sclr._stats._network import (
-    build_network,
-    build_symmetric_pair_set,
     classify_edges_between_conditions,
     jaccard_overlap_modules,
-    select_candidate_features,
-    summarize_modules,
 )
 from sclr._stats._testing import (
     label_permutation_delta,
-    multinomial_perm_null_cluster_aware,
     perm_p_with_clopper_pearson_upper,
 )
 from sclr._stats._usage import (
-    dominant_fraction_matrix,
-    dominant_tx_per_gene,
     is_dominant_switched,
-    isoform_entropy_per_cell_gene,
     jsd_squared,
 )
 
@@ -223,7 +214,9 @@ class TestPermutation:
         rng2 = np.random.default_rng(42)
         ca = np.ones((20, 3))
         cb = np.ones((20, 3)) * 2
-        fn = lambda c: float(c.sum())
+        def fn(c):
+            return float(c.sum())
+
         out1 = label_permutation_delta(ca, cb, fn, n_perms=10, rng=rng1, min_per_side=5)
         out2 = label_permutation_delta(ca, cb, fn, n_perms=10, rng=rng2, min_per_side=5)
         assert np.allclose(out1, out2)

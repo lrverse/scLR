@@ -85,12 +85,18 @@ def ldata_die_hier():
         # G0 DIE only in cortex.
         if region[i] == "cortex":
             if cluster[i] == "A":
-                X[i, 0] = rng.poisson(30); X[i, 1] = rng.poisson(2); X[i, 2] = rng.poisson(2)
+                X[i, 0] = rng.poisson(30)
+                X[i, 1] = rng.poisson(2)
+                X[i, 2] = rng.poisson(2)
             else:
-                X[i, 0] = rng.poisson(2); X[i, 1] = rng.poisson(2); X[i, 2] = rng.poisson(30)
+                X[i, 0] = rng.poisson(2)
+                X[i, 1] = rng.poisson(2)
+                X[i, 2] = rng.poisson(30)
         else:
             # Striatum: flat for G0.
-            X[i, 0] = rng.poisson(10); X[i, 1] = rng.poisson(10); X[i, 2] = rng.poisson(10)
+            X[i, 0] = rng.poisson(10)
+            X[i, 1] = rng.poisson(10)
+            X[i, 2] = rng.poisson(10)
         # G1, G2: always flat.
         for j in (3, 4, 5, 6, 7, 8):
             X[i, j] = rng.poisson(6)

@@ -19,7 +19,6 @@ import pandas as pd
 import pytest
 import scipy.sparse as sp
 from anndata import AnnData
-from scipy.stats import entropy as scipy_entropy
 
 from sclr import LongData, TranscriptCatalog
 import sclr.tl as tl

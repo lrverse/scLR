@@ -238,4 +238,4 @@ class TestComputePsi:
     def test_copy_true_returns_new(self, ldata_for_psi):
         out = pp.compute_psi(ldata_for_psi, min_total=0, copy=True)
         assert isinstance(out, LongData) and out is not ldata_for_psi
-        assert ("event" in out.mod) and not ("event" in ldata_for_psi.mod)
+        assert ("event" in out.mod) and "event" not in ldata_for_psi.mod

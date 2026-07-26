@@ -17,7 +17,6 @@ The strand-handling test specifically checks that the - strand gene's
 
 from __future__ import annotations
 
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -229,7 +228,6 @@ class TestRecovery:
             ld_4cells, end="5p",
             cluster_window=50, min_reads_per_peak=5,
         )
-        from sclr.bam.tss_tes import VAR_TSS_COLS
         for col in VAR_TSS_COLS:
             assert col in ld_4cells.mod["tss"].var.columns, f"missing {col!r}"
 

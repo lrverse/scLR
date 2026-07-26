@@ -221,16 +221,17 @@ class TestRealCatalogAndEvents:
         from sclr import TranscriptCatalog
 
         cat = TranscriptCatalog.from_gtf(MINI_GTF)
-        # Reassemble LongData with catalog and verify queries work
-        real_ld.catalog = cat
-        assert (real_ld.catalog is not None)
+        # ``real_ld`` is module-scoped, so attaching a catalog to it would
+        # leak into every later test. Work on a copy instead of mutating
+        # and restoring: a restore is skipped if the test fails midway.
+        ld = real_ld.copy()
+        ld.catalog = cat
+        assert ld.catalog is not None
         # Spot-check: query junctions for a fixture transcript
-        any_tx = real_ld.mod["transcript"].var_names[0]
+        any_tx = ld.mod["transcript"].var_names[0]
         if any_tx in cat.transcripts.index:
             _ = cat.get_junctions(any_tx)  # no raise
-        # Reset to keep fixture clean for other tests
-        if "catalog" in real_ld.uns:
-            ldata_for_coupling.catalog = None
+        assert real_ld.catalog is None, "the shared fixture must stay clean"
 
     def test_h5lr_round_trip_with_real_catalog(self, real_ld, tmp_path):
         """End-to-end: build catalog from the real mini GTF, detect events,

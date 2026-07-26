@@ -44,7 +44,9 @@ class TestAddSuffix:
     def test_basic_add(self, ldata):
         original = list(ldata.mod["gene"].obs_names)
         pp.harmonize_barcodes(ldata, add_suffix="-A")
-        assert all(n.endswith("-A") for n in ldata.mod["gene"].obs_names)
+        # Not just "ends with -A": the barcode bodies and their order must
+        # survive, or a rename that scrambled cells would pass unnoticed.
+        assert list(ldata.mod["gene"].obs_names) == [f"{n}-A" for n in original]
         # tx and jc also got the suffix
         assert all(n.endswith("-A") for n in ldata.mod["transcript"].obs_names)
         assert all(n.endswith("-A") for n in ldata.mod["junction"].obs_names)

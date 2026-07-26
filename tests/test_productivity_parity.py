@@ -25,13 +25,11 @@ import numpy as np
 import pandas as pd
 import pytest
 import scipy.sparse as sp
-from anndata import AnnData
 
 from sclr import TranscriptCatalog
 from sclr.tl.productivity import (
     predict_productivity,
     _flair_ptc_rule,
-    _mrna_exon_sizes,
     _orf_end_mrna_position,
 )
 
@@ -310,7 +308,6 @@ class TestEndToEndProductivity:
         mRNA position cum(exon0)+3 = 101+3 = 104.
         """
         # exons (100..200), (500..600)
-        from sclr.tl.productivity import _orf_end_mrna_position
         ex_df = pd.DataFrame([
             {"start": 100, "end": 200, "strand": "+"},
             {"start": 500, "end": 600, "strand": "+"},
@@ -323,7 +320,6 @@ class TestEndToEndProductivity:
         assert pos == 104
 
     def test_minus_strand_orf_end_uses_offset(self):
-        from sclr.tl.productivity import _orf_end_mrna_position
         ex_df = pd.DataFrame([
             {"start": 100, "end": 200, "strand": "-"},
             {"start": 500, "end": 600, "strand": "-"},

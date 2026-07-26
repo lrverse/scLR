@@ -1,6 +1,7 @@
 """Tests for sclr.pl.qc."""
 from __future__ import annotations
-import matplotlib; matplotlib.use("Agg")
+import matplotlib
+matplotlib.use("Agg")
 import pytest
 from sclr.pl.qc import qc_metrics_bar, qc_read_length, qc_scatter, qc_summary, qc_violin
 

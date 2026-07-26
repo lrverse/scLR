@@ -45,7 +45,7 @@ def _make_isoquant_dir(tmp_path: Path, label: str = "S1") -> Path:
     # Linear TSV: feature_id\tgroup_id\tcount
     for kind in ("gene", "transcript"):
         prefix_id = "G" if kind == "gene" else "T"
-        rows = [f"feature_id\tgroup_id\tcount"]
+        rows = ["feature_id\tgroup_id\tcount"]
         for i in range(3):
             for c in range(5):
                 rows.append(f"{prefix_id}{i:03d}\tCB_{c:03d}\t{(i + c) * 2}")

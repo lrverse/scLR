@@ -36,7 +36,6 @@ known:
 
 from __future__ import annotations
 
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -260,7 +259,6 @@ def coupling_bam(tmp_path):
     for tid, (indices, n) in patterns.items():
         ref_start_0b, cigar = _cigar_for_intron_chain(indices, exon_coords)
         for i in range(n):
-            cb = CELLS[i % 3]
             cb_raw = RAW_BCS[i % 3]
             ub = f"UMI{umi_counter:06d}"
             umi_counter += 1

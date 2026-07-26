@@ -20,7 +20,6 @@ import matplotlib
 matplotlib.use("Agg")  # noqa: E402  — must come before pyplot import
 
 import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np
 import pandas as pd
 import pytest
 

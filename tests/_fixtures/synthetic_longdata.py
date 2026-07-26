@@ -15,7 +15,6 @@ into a fully scLR-native :class:`LongData` with:
 
 from __future__ import annotations
 
-from typing import Optional
 
 import anndata
 import numpy as np

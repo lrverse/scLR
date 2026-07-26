@@ -134,7 +134,6 @@ def _build_hand_computed_fixture() -> LongData:
     dPI                        = +0.60
     Contributors (alt-minus-ref):  iso3 (Δ=+0.25) and iso4 (Δ=+0.35)
     """
-    rng = np.random.default_rng(0)
     n_cells = 100
     cells = [f"c_{i}" for i in range(n_cells)]
     cluster = ["A"] * 50 + ["B"] * 50
@@ -225,7 +224,6 @@ class TestPerGroupMinIsoformsFilter:
         # Group A: all reads in iso0; Group B: spread across iso0, iso1, iso2.
         # scisorseqr's `length(Sum) >= 2` filter drops this gene because
         # Group A has only 1 active bucket.
-        rng = np.random.default_rng(0)
         n_cells = 60
         cells = [f"c_{i}" for i in range(n_cells)]
         cluster = ["A"] * 30 + ["B"] * 30
@@ -256,7 +254,6 @@ class TestPerGroupMinIsoformsFilter:
         # Same data but min_isoforms_per_group=1 keeps the gene
         # in a looser interpretation. The validator requires
         # min_isoforms_per_group >= 2, so confirm it triggers.
-        rng = np.random.default_rng(0)
         n_cells = 60
         cells = [f"c_{i}" for i in range(n_cells)]
         cluster = ["A"] * 30 + ["B"] * 30
@@ -289,7 +286,6 @@ class TestSignificanceFlag:
     def test_combines_fdr_and_dpi_thresholds(self):
         # Build a fixture with a sig gene (G0) and a tiny-effect gene (G1).
         # G1 should have p_adj < threshold but |dPI| < min_abs_dpi → not sig.
-        rng = np.random.default_rng(0)
         n_cells = 200
         cells = [f"c_{i}" for i in range(n_cells)]
         cluster = ["A"] * 100 + ["B"] * 100
@@ -479,7 +475,6 @@ class TestRankByGlobalVsPerPair:
         # (A vs B) cells alone differs from the GLOBAL ranking (which
         # includes C's reads). We verify the global mode reports the
         # same buckets for the same gene across pairs.
-        rng = np.random.default_rng(0)
         n_per = 30
         n_cells = 3 * n_per
         cells = [f"c_{i}" for i in range(n_cells)]

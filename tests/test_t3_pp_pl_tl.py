@@ -22,7 +22,6 @@ import sclr.pl as pl
 import sclr.pp as pp
 import sclr.tl as tl
 from sclr import LongData
-from sclr.bam.junction import VAR_JUNCTION_COLS
 
 
 # ---------------------------------------------------------------------------
@@ -226,9 +225,13 @@ def _build_die_ready(n_per_group: int = 40, seed: int = 7):
     # G0: 3 isoforms; cortex favors T0_0, striatum favors T0_2.
     X = np.zeros((len(cells), 3), dtype=np.float32)
     for i in range(n_per_group):
-        X[i, 0] = rng.poisson(30); X[i, 1] = rng.poisson(2); X[i, 2] = rng.poisson(2)
+        X[i, 0] = rng.poisson(30)
+        X[i, 1] = rng.poisson(2)
+        X[i, 2] = rng.poisson(2)
     for i in range(n_per_group, n_per_group * 2):
-        X[i, 0] = rng.poisson(2); X[i, 1] = rng.poisson(2); X[i, 2] = rng.poisson(30)
+        X[i, 0] = rng.poisson(2)
+        X[i, 1] = rng.poisson(2)
+        X[i, 2] = rng.poisson(30)
     tx = AnnData(
         X=sp.csr_matrix(X),
         obs=obs,

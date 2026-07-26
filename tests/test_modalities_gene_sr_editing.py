@@ -109,7 +109,7 @@ class TestConstructionWithNewMods:
             "gene_sr": gene_sr_adata,
         })
         assert ("gene_sr" in ld.mod)
-        assert not ("editing" in ld.mod)
+        assert "editing" not in ld.mod
         assert ld.mod["gene_sr"] is gene_sr_adata
         # gene_sr feature set differs from gene
         assert set(ld.mod["gene_sr"].var_names) != set(ld.mod["gene"].var_names)
@@ -121,7 +121,7 @@ class TestConstructionWithNewMods:
             "editing": editing_adata,
         })
         assert ("editing" in ld.mod)
-        assert not ("gene_sr" in ld.mod)
+        assert "gene_sr" not in ld.mod
         assert ld.mod["editing"] is editing_adata
         # X is dense float32 with NaN
         x = ld.mod["editing"].X

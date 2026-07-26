@@ -281,7 +281,6 @@ def _make_sicelore_dir(tmp_path: Path, prefix: str = "run1") -> Path:
     d.mkdir()
     n_cells = 10
     cells = [f"CELL_{i:03d}" for i in range(n_cells)]
-    rng = np.random.default_rng(40)
 
     def _wide_tsv(features: list[str], path: Path, lam: float, seed: int) -> None:
         df = pd.DataFrame(
@@ -317,7 +316,7 @@ class TestSicelore:
     def test_load_without_junctions(self, tmp_path):
         d = _make_sicelore_dir(tmp_path)
         ld = sclr.read_sicelore(d, load_junctions=False)
-        assert not ("junction" in ld.mod)
+        assert "junction" not in ld.mod
 
     def test_missing_junction_file_raises_when_requested(self, tmp_path):
         d = _make_sicelore_dir(tmp_path)

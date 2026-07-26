@@ -30,7 +30,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.stats import beta, norm, spearmanr
+from scipy.stats import beta, spearmanr
 
 from sclr._stats._association import (
     fisher_z_combine,

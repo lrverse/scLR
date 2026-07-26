@@ -29,9 +29,6 @@ diff them against the original.
 
 from __future__ import annotations
 
-import bisect
-import itertools
-from collections import defaultdict
 
 import numpy as np
 import pandas as pd

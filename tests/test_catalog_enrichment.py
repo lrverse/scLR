@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import numpy as np
 import pandas as pd
 import pytest
 import scipy.sparse as sp
@@ -157,9 +156,12 @@ class TestPredictProductivity:
     def test_nmd_column(self, cat_for_productivity):
         sclr.tl.predict_productivity(cat_for_productivity)
         nmd = cat_for_productivity.transcripts["nmd"]
-        assert nmd.loc["Tx_PTC"] == True  # noqa: E712
-        assert nmd.loc["Tx_PRO"] == False
-        assert nmd.loc["Tx_NGO"] == False
+        # Asserting the dtype first is what makes the truthiness checks
+        # below unambiguous — on an object column a NaN would read as True.
+        assert nmd.dtype == bool
+        assert nmd.loc["Tx_PTC"]
+        assert not nmd.loc["Tx_PRO"]
+        assert not nmd.loc["Tx_NGO"]
 
     def test_minus_strand(self):
         cat = _make_cat(
