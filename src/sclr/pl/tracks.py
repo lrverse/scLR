@@ -84,6 +84,9 @@ def tracks(
 
     Parameters
     ----------
+    ldata
+        Container with a catalog; exon / CDS / UTR geometry is read
+        from it, not from any matrix.
     gene
         Gene ID (must be in ``ldata.catalog.genes.index``).
     transcripts
@@ -102,6 +105,10 @@ def tracks(
     intron_mode
         ``"scale"`` (multiplicative ``intron_scale``) or ``"clamp"``
         (absolute ``target_gap_width``, ggtranscript ``shorten_gaps``-style).
+    intron_scale, target_gap_width, collapse_introns
+        The compression amounts ``intron_mode`` selects between, and
+        whether introns are collapsed at all. Ignored when an explicit
+        ``mapper`` is passed.
     rank_by
         Row order: ``"exon_length"`` (longest isoform on top, default),
         ``"name"`` (alphabetical), or ``"none"`` (input order).
@@ -112,8 +119,18 @@ def tracks(
         Fill colours for the three feature classes.
     intron_style
         ``"line"`` (strand-arrow) or ``"chevron"`` (IGV peak).
+    box_linewidth, box_color, intron_color
+        Outline width and colour of the feature boxes, and the colour
+        of the intron line.
     show_n_reads
         Write each transcript's total read count at the right edge.
+    n_reads_layer
+        Transcript-modality layer those counts come from. ``None``
+        reads ``.X``.
+    n_reads_fmt
+        Format string applied to each count.
+    base_size
+        ggtracks base font size.
     side_bar
         Deprecated here — raises, pointing to :func:`sclr.pl.browser`.
     show, save

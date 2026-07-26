@@ -92,6 +92,8 @@ def differential_coordination(
 
     Parameters
     ----------
+    ldata
+        Target container with a ``transcript`` modality.
     condition, group_a, group_b
         Condition column (resolved via
         :func:`sclr._resolvers.resolve_obs_groups`) and the two values

@@ -103,8 +103,14 @@ def utr3_volcano(
     threshold_lines
         Draw dashed cutoff lines at ``±effect_thresh`` (vertical) and
         ``−log10(pvalue_thresh)`` (horizontal).
+    label_kwargs
+        Forwarded to the per-point text labels
+        (:meth:`matplotlib.axes.Axes.annotate`).
     legend
         Show the category legend.
+    legend_kwargs
+        Forwarded to :meth:`matplotlib.axes.Axes.legend`; ignored when
+        ``legend=False``.
     xlabel, ylabel, title
         Auto-derived when ``None``.
     figsize, ax, show, save

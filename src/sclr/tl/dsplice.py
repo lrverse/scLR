@@ -93,6 +93,9 @@ def dsplice(
 
     Parameters
     ----------
+    ldata
+        Target container with an ``event`` modality (from
+        :func:`sclr.pp.compute_psi`).
     groupby
         Cell-group column, resolved by
         :func:`sclr._resolvers.resolve_obs_groups` (``ldata.obs`` →

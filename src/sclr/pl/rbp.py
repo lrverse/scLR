@@ -36,6 +36,9 @@ def rbp_association_dotplot(
 
     Parameters
     ----------
+    ldata
+        Container whose ``uns[key]`` holds a
+        :func:`sclr.tl.rbp_association` payload.
     key
         ``ldata.uns[key]`` payload key.
     target_id
@@ -44,6 +47,14 @@ def rbp_association_dotplot(
         targets — one column per target.
     top_n
         Number of RBPs (per target) to rank.
+    figsize
+        ``None`` scales to the RBP and target counts.
+    show, save
+        Display the figure, and/or write it to this path.
+
+    Returns
+    -------
+    Figure
     """
     if key not in ldata.uns:
         raise ValueError(

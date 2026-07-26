@@ -156,22 +156,22 @@ def gene_velocity(
     in-place mutations are:
 
     - ``ldata.mod["gene"].layers["velocity"]`` — per-(cell, gene) velocity
-      estimate written by :func:`scvelo.tl.velocity`.
+        estimate written by :func:`scvelo.tl.velocity`.
     - Moment layers ``Mu`` / ``Ms`` and the velocity graph in ``uns``,
-      written by scVelo; with ``mode="dynamical"`` also the
-      :func:`scvelo.tl.recover_dynamics` output (``layers['fit_t']``,
-      ``layers['fit_tau']``, the ``fit_*`` var columns).
+        written by scVelo; with ``mode="dynamical"`` also the
+        :func:`scvelo.tl.recover_dynamics` output (``layers['fit_t']``,
+        ``layers['fit_tau']``, the ``fit_*`` var columns).
     - Per-gene ``var`` columns written by scVelo (``velocity_gamma``,
-      ``velocity_r2``, ``velocity_genes``, …) — left in place for
-      direct scVelo-compatible inspection.
+        ``velocity_r2``, ``velocity_genes``, …) — left in place for
+        direct scVelo-compatible inspection.
     - ``ldata.mod["gene"].uns[key_added]`` — addon §2.7 payload with keys
-      ``params`` (echo of the resolved knob set), ``summary``
-      (``n_features_total``, ``n_features_kept``, ``n_cells``,
-      ``mode``), and ``tables['fits']`` — a per-gene DataFrame indexed
-      by ``gene_id`` carrying whichever of ``velocity_gamma`` /
-      ``velocity_r2`` / ``velocity_qreg_ratio`` / ``velocity_genes`` /
-      the ``fit_*`` block scVelo actually wrote. Missing columns are
-      omitted rather than NaN-padded.
+        ``params`` (echo of the resolved knob set), ``summary``
+        (``n_features_total``, ``n_features_kept``, ``n_cells``,
+        ``mode``), and ``tables['fits']`` — a per-gene DataFrame indexed
+        by ``gene_id`` carrying whichever of ``velocity_gamma`` /
+        ``velocity_r2`` / ``velocity_qreg_ratio`` / ``velocity_genes`` /
+        the ``fit_*`` block scVelo actually wrote. Missing columns are
+        omitted rather than NaN-padded.
 
     Raises
     ------
@@ -241,8 +241,39 @@ def isoform_velocity(
 
     Parameters
     ----------
-    Identical to :func:`gene_velocity` except results land on the
-    transcript modality.
+    ldata
+        Container with a ``transcript`` modality carrying
+        ``unspliced`` / ``spliced`` layers — from
+        :func:`sclr.bam.classify_nascent_mature` with
+        ``aggregate_to_gene=False``.
+    mode
+        scVelo velocity mode. ``"dynamical"`` is **recommended here**:
+        per-transcript steady-state breaks down more often than
+        per-gene, at the cost of a much slower fit.
+    n_neighbors
+        Neighbour count for :func:`scvelo.pp.moments`.
+    min_shared_counts
+        Forwarded to :func:`scvelo.tl.velocity`; only ``"dynamical"``
+        consults it. Pre-filter with :func:`sclr.pp.filter_transcripts`
+        if you need transcripts dropped before fitting.
+    use_rep
+        ``obsm`` key for the moments k-NN. ``None`` lets scVelo build a
+        fresh PCA.
+    n_pcs
+        Component count when a fresh PCA is built.
+    fit_offset, diff_kinetics
+        Forwarded to :func:`scvelo.tl.velocity`.
+    fit_quantile
+        Tail fraction of extreme cells for the γ regression, in
+        ``(0, 0.5)``; the default reproduces scVelo's ``perc=[5, 95]``.
+    key_added
+        Key under ``ldata.mod["transcript"].uns``.
+    copy
+        Standard scLR semantics.
+
+    See Also
+    --------
+    gene_velocity : The same fit on the gene modality.
 
     Returns
     -------
@@ -253,9 +284,9 @@ def isoform_velocity(
     - ``ldata.mod["transcript"].layers["velocity"]`` — per-(cell, transcript) velocity.
     - Per-transcript ``var`` columns written by scVelo.
     - ``ldata.mod["transcript"].uns[key_added]`` — addon §2.7 payload. The fits
-      table is indexed by ``tx_id`` (transcript identifier) — see
-      :func:`gene_velocity` for the full column list (identical, the
-      only difference is the index name).
+        table is indexed by ``tx_id`` (transcript identifier) — see
+        :func:`gene_velocity` for the full column list (identical, the
+        only difference is the index name).
 
     Raises
     ------

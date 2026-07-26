@@ -112,6 +112,16 @@ def spatial_isoform(
     invert_y
         Invert the y-axis for image-coordinate conventions. Exposed as
         a parameter rather than hard-coded because spatial readers differ.
+    spatial_key
+        ``obsm`` key holding the coordinates; missing coords raise.
+    colorbar
+        Draw the shared colourbar.
+    scatter_kwargs
+        Forwarded to :meth:`matplotlib.axes.Axes.scatter`, for anything
+        the named arguments above do not cover.
+    fig
+        Draw into this figure instead of creating one — the hook for
+        composing the panels with other plots.
     show, save
         Standard finalize.
 
@@ -238,12 +248,16 @@ def spatial_isoform_pie(
 
     Parameters
     ----------
+    ldata
+        Container with the chosen modality and spatial coordinates.
     gene
         Gene ID to plot.
     modality
         Default ``"transcript"``.
     transcripts
         Override the top-K choice with an explicit list.
+    spatial_key
+        ``obsm`` key holding the coordinates; missing coords raise.
     top_n
         Cap on isoforms shown. Default 4 — pies with more than ~6
         slices stop being legible.
@@ -257,6 +271,12 @@ def spatial_isoform_pie(
         larger qualitative palette so top-K isoforms remain distinct.
     invert_y
         Invert the y-axis for image-coordinate conventions.
+    background_color, background_size
+        Colour and marker size of the spots drawn beneath the pies —
+        spots with no expression of this gene get no pie, so this is
+        what keeps the tissue outline visible.
+    legend_max_label_len
+        Truncate transcript names longer than this in the legend.
     ax
         Existing axes; otherwise a square figure is created.
     show, save

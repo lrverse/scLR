@@ -99,8 +99,8 @@ def resolve_modality(ldata: LongData, on: str) -> AnnData:
     """Return the modality AnnData by alias.
 
     Accepts any of the canonical modality keys (``gene``, ``transcript``,
-    ``junction``, ``event``, ``gene_sr``, ``editing``, ``apa``).
-    Raises :class:`ValueError` if absent.
+    ``junction``, ``event``, ``apa``, ``tss``, ``tes``, ``editing``,
+    ``gene_sr``). Raises :class:`ValueError` if absent.
     """
     if on not in ldata.mod:
         raise ValueError(
@@ -398,6 +398,16 @@ def mirror_obsm(ldata: LongData, key: str = "spatial") -> None:
     Silently no-ops when ``gene`` is absent or ``key`` is not on
     ``gene.obsm`` — chained pipelines call this after a coordinate-attach
     step but should not fail when coords are not present yet.
+
+    Parameters
+    ----------
+    ldata
+        Container to mutate. Every modality other than ``gene`` gets a
+        **copy** of the array, so later edits to one modality's coords
+        do not leak into the others.
+    key
+        ``obsm`` key to copy across. ``"spatial"`` is the scverse
+        convention the spatial readers and plots use.
     """
     if "gene" not in ldata.mod:
         return

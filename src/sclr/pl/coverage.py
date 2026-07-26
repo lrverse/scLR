@@ -112,6 +112,8 @@ def coverage(
         (default) each panel is auto-scaled (``free_y`` facets).
     intron_mode, target_gap_width
         Intron-compression style forwarded to the mapper.
+    base_size
+        ggtracks base font size.
     show, save
         scanpy-style finalize hooks; returns the ``ggplot``.
 

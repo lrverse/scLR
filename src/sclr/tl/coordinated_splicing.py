@@ -189,6 +189,9 @@ def coordinated_splicing(
 
     Parameters
     ----------
+    ldata
+        Target container with a ``transcript`` modality and
+        ``tx.var['gene_id']``.
     on
         Feature modality. ``"transcript"`` (default) summarises each gene
         by its dominant-tx fraction; ``"event"`` correlates per-event PSI;
@@ -222,6 +225,15 @@ def coordinated_splicing(
           (transcript mode) and rank by ``rho_max`` desc.
         - ``"all"``: every feature in the relevant modality.
         - ``"list"``: use the explicit ``candidates`` argument.
+    candidate_key
+        ``uns`` key holding that classification table. Only consulted
+        by ``candidate_source="splicing_variability"``, and it raises if
+        the key is absent rather than silently falling back to "all".
+    candidates
+        Explicit feature list, used by ``candidate_source="list"``.
+    min_total_count
+        Per-(cell, gene) count floor; cells below it contribute NaN
+        instead of a ratio estimated from one or two reads.
     max_candidate_features, min_shared_cells, n_perms
         Scoring is :math:`O(n_{\\text{pairs}} \\times n_{\\text{perms}})`,
         so ``max_candidate_features`` is the main cost dial. A pair needs

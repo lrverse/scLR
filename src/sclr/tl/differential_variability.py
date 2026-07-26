@@ -87,6 +87,9 @@ def differential_variability(
 
     Parameters
     ----------
+    ldata
+        Target container with a ``transcript`` modality and
+        ``tx.var['gene_id']``.
     condition
         ``ldata`` column (resolved via
         :func:`sclr._resolvers.resolve_obs_groups`) carrying the
@@ -114,6 +117,10 @@ def differential_variability(
     coordination_filter
         If True (default), restrict tested genes via the same coverage
         cascade used by :func:`tl.coordinated_splicing`.
+    coordination_filter_kwargs
+        Overrides for that cascade, forwarded to
+        :func:`sclr._stats._usage.gene_passes_coordination_filter`.
+        Ignored when ``coordination_filter=False``.
     random_state
         Seed (int) or pre-built generator. Same seed gives identical
         null draws across re-runs.

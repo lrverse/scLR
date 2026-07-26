@@ -91,6 +91,10 @@ def splicing_order(
 
     Parameters
     ----------
+    sample_col
+        Column in ``ldata.obs`` naming which BAM each cell came from.
+        Resolved against ``ldata.bams``; the default suits a
+        single-sample container.
     ldata
         :class:`LongData` with a :class:`TranscriptCatalog`.
     genes

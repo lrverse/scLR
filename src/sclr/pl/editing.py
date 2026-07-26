@@ -97,6 +97,50 @@ def editing_track(
 
     Returns a composable ``ggplot`` (was a matplotlib ``Axes``). The
     per-site mean-ratio computation is unchanged.
+
+    Parameters
+    ----------
+    ldata
+        Container with an ``editing`` modality and a catalog.
+    gene
+        Gene whose editing sites are drawn, as a ``gene_id``.
+    groupby
+        ``obs`` column. When set, colour encodes the group and each
+        site gets one stem per group, overriding ``color_by``.
+    mapper
+        Pre-built :class:`GenomicMapper` to share an x-axis with other
+        panels. ``None`` derives one from the gene span.
+    intron_mode, intron_scale, target_gap_width, collapse_introns
+        Intron-compression controls — editing sites are often intronic,
+        so how introns are drawn changes what is visible.
+    min_coverage
+        Drop (site, group) combinations with fewer reads than this; a
+        ratio from one or two reads is noise.
+    color_by
+        Without ``groupby``: ``"mean_ratio"`` (continuous, via
+        ``cmap``), or ``"region"`` / ``"edit_type"`` (categorical, via
+        ``palette``).
+    cmap, palette
+        Colormap for the continuous encoding and palette for the
+        categorical one.
+    vmin, vmax
+        Colour limits for ``"mean_ratio"``. The ``0``–``1`` default
+        keeps panels comparable across genes instead of rescaling to
+        each gene's own range.
+    stem_linewidth, marker_size
+        Stem width and dot size of each lollipop.
+    show_zero_line
+        Draw the baseline at ratio 0.
+    title
+        Plot title; ``None`` uses the gene.
+    base_size
+        ggtracks base font size.
+    show, save
+        Display the plot, and/or write it to this path.
+
+    Returns
+    -------
+    GGPlot
     """
     require_catalog(ldata, "editing_track")
     if "editing" not in ldata.mod:

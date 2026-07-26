@@ -168,6 +168,30 @@ def isoform_diversity_volcano(
     ``-log10(p_adj)``. Significant points (p_adj < ``p_threshold``
     AND ``|delta| >= delta_threshold``) are coloured; the top
     ``label_top_n`` are annotated.
+
+    Parameters
+    ----------
+    ldata
+        Container whose ``mod['gene'].uns[key]`` holds an
+        :func:`sclr.tl.isoform_diversity` payload from a run with
+        ``groupby=`` — a run without it produces no pairs to plot.
+    key
+        ``uns`` key written by :func:`sclr.tl.isoform_diversity`.
+    p_threshold, delta_threshold
+        A point is called significant only if it clears **both**: the
+        BH-adjusted p and a minimum absolute entropy shift, so a
+        statistically clean but negligible change is not highlighted.
+    sig_color, bg_color
+        Colours for the significant and the remaining points.
+    label_top_n
+        Annotate this many of the most significant points.
+    ax, show, save
+        Standard overrides — ``ax=None`` creates a figure, ``save``
+        writes it to that path.
+
+    Returns
+    -------
+    Axes
     """
     payload = gene_modality(ldata).uns.get(key)
     if payload is None:

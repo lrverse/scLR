@@ -53,6 +53,10 @@ def highly_variable_isoforms(
 
     Parameters
     ----------
+    data
+        :class:`~sclr.LongData` — scored on ``mod[modality]`` — or a
+        bare :class:`~anndata.AnnData`, scored directly. Anything else
+        raises :class:`TypeError`.
     modality
         Modality to score. Ignored for :class:`~anndata.AnnData` input.
     layer

@@ -39,7 +39,35 @@ def differential_variability_volcano(
     show: bool = False,
     save: Union[str, Path, None] = None,
 ) -> Axes:
-    """Δρ vs −log10(p_adj) volcano. Significant genes coloured by direction."""
+    """Δρ vs −log10(p_adj) volcano. Significant genes coloured by direction.
+
+    Δρ is the difference in Dirichlet-Multinomial over-dispersion
+    between the two conditions, so the x-axis reads as "which condition
+    uses this gene's isoforms more variably", not "which expresses it
+    more".
+
+    Parameters
+    ----------
+    ldata
+        Container whose ``mod['gene'].uns[key]`` holds a
+        :func:`sclr.tl.differential_variability` payload. Raises if the
+        key is missing or the ``per_feature`` table is empty.
+    key
+        ``uns`` key written by :func:`sclr.tl.differential_variability`.
+    n_label
+        Label this many top genes by significance.
+    fdr_threshold
+        Significance line. ``None`` reuses the threshold the analysis
+        ran with, so the plot cannot disagree with the ``significant``
+        column it colours by.
+    figsize, ax, show, save
+        Standard overrides — ``ax=None`` creates a figure, ``save``
+        writes it to that path.
+
+    Returns
+    -------
+    Axes
+    """
     if key not in gene_modality(ldata).uns:
         raise ValueError(
             f"differential_variability_volcano: gene.uns has no key {key!r}."
@@ -109,6 +137,29 @@ def differential_coordination_networks(
 
     Both panels share node positions (from the union node set) so visual
     comparison is meaningful.
+
+    Parameters
+    ----------
+    ldata
+        Container whose ``mod['gene'].uns[key]`` holds a
+        :func:`sclr.tl.differential_coordination` payload. Raises if the
+        key is missing or no edge was classified.
+    key
+        ``uns`` key written by :func:`sclr.tl.differential_coordination`.
+    layout_seed
+        Seed for the shared spring layout. Both panels are laid out
+        once over the union of nodes, so the same seed keeps the two
+        conditions comparable rather than independently arranged.
+    label_top_hubs
+        Label this many highest-degree nodes per panel.
+    figsize, show, save
+        Figure size for the pair of panels, whether to display, and an
+        optional path to write to.
+
+    Returns
+    -------
+    Figure
+        Holding the two condition panels.
     """
     if key not in gene_modality(ldata).uns:
         raise ValueError(

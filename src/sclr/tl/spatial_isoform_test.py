@@ -232,6 +232,9 @@ def spatial_isoform_test(
 
     Parameters
     ----------
+    ldata
+        Target container with spatial coordinates in
+        ``mod[modality].obsm[spatial_key]``.
     modality
         ``"transcript"`` (default) — aggregate per-gene dominant-tx
         fraction, test per gene (feature axis = gene). ``"event"`` —

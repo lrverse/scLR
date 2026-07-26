@@ -269,18 +269,18 @@ def traj_switch(
     Beyond ``tables['results']`` the payload also exposes:
 
     - ``params`` — the resolved knob set actually used (every parameter
-      cast to a JSON-safe type).
+        cast to a JSON-safe type).
     - ``summary`` — counts dict with keys ``n_lineages_tested``,
-      ``lineages``, ``n_cells_per_lineage``,
-      ``n_cells_per_lineage_skipped``,
-      ``n_genes_with_results_per_lineage``,
-      ``n_genes_single_transcript``,
-      ``n_genes_skipped_per_lineage`` (dropped by the per-gene cell
-      floor), ``n_genes_bb_not_fit_per_lineage`` (row present, LRT not
-      evaluable), ``n_switched_per_lineage``,
-      ``n_significant_per_lineage``, ``n_total_rows``.
+        ``lineages``, ``n_cells_per_lineage``,
+        ``n_cells_per_lineage_skipped``,
+        ``n_genes_with_results_per_lineage``,
+        ``n_genes_single_transcript``,
+        ``n_genes_skipped_per_lineage`` (dropped by the per-gene cell
+        floor), ``n_genes_bb_not_fit_per_lineage`` (row present, LRT not
+        evaluable), ``n_switched_per_lineage``,
+        ``n_significant_per_lineage``, ``n_total_rows``.
     - addon §2.7 envelope keys (``schema_version``, ``source_modality``,
-      ``feature_axis``).
+        ``feature_axis``).
 
     Raises
     ------

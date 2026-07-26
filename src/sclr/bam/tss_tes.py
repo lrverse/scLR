@@ -118,6 +118,10 @@ def recover_tss_tes_from_bam(
 
     Parameters
     ----------
+    sample_col
+        Column in ``ldata.obs`` naming which BAM each cell came from.
+        Resolved against ``ldata.bams``; the default suits a
+        single-sample container.
     ldata
         :class:`LongData` with a :class:`TranscriptCatalog`. Cells come
         from ``ldata.mod["gene"].obs_names``.

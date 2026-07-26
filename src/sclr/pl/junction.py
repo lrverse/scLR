@@ -168,6 +168,40 @@ def sashimi(
 
     Returns a ``ggplot``. Compose with :func:`sclr.pl.tracks` via
     :func:`sclr.pl.browser` to draw arcs over the gene model.
+
+    Parameters
+    ----------
+    ldata
+        Container with a ``junction`` modality and a catalog.
+    gene
+        Gene to draw, as a ``gene_id`` present in ``catalog.genes``.
+    groupby
+        ``obs`` column; one arc panel per category.
+    min_junction_reads
+        Hide junctions below this pooled count — the main control for
+        how cluttered the panel gets.
+    palette
+        ggtracks palette name for the groups.
+    mapper
+        Pre-built :class:`GenomicMapper` to share an x-axis with other
+        panels. ``None`` derives one from the gene span.
+    intron_mode, intron_scale, target_gap_width, collapse_introns
+        Intron-compression controls, so long introns do not squash the
+        exons: ``"scale"`` shrinks introns by ``intron_scale``,
+        ``"clamp"`` caps each at ``target_gap_width`` bp.
+    annotate_counts
+        Print read counts on the arcs. ``"auto"`` labels only while
+        there are at most ``max_count_labels`` arcs.
+    max_count_labels
+        The cut-off ``annotate_counts="auto"`` uses.
+    base_size
+        ggtracks base font size.
+    show, save
+        Display the plot, and/or write it to this path.
+
+    Returns
+    -------
+    GGPlot
     """
     if "junction" not in ldata.mod:
         raise ValueError("pl.sashimi requires modality 'junction'.")
@@ -212,6 +246,38 @@ def junction_arc(
     """Per-group junction arcs over a free-form ``chrom:start-end`` region.
 
     No transcript tracks (use :func:`sashimi` for a gene). Returns a ``ggplot``.
+
+    Parameters
+    ----------
+    ldata
+        Container with a ``junction`` modality and a catalog.
+    region
+        ``"chrom:start-end"``, 1-based inclusive. Unlike
+        :func:`sashimi` this is not tied to an annotated gene, so it
+        also reaches intergenic and novel junctions.
+    groupby
+        ``obs`` column; one arc panel per category.
+    min_junction_reads
+        Hide junctions below this pooled count.
+    palette
+        ggtracks palette name for the groups.
+    intron_mode, intron_scale, target_gap_width
+        Intron-compression controls — ``"scale"`` shrinks introns by
+        ``intron_scale``, ``"clamp"`` caps each at ``target_gap_width``
+        bp.
+    annotate_counts
+        Print read counts on the arcs. ``"auto"`` labels only while
+        there are at most ``max_count_labels`` arcs.
+    max_count_labels
+        The cut-off ``annotate_counts="auto"`` uses.
+    base_size
+        ggtracks base font size.
+    show, save
+        Display the plot, and/or write it to this path.
+
+    Returns
+    -------
+    GGPlot
     """
     if "junction" not in ldata.mod:
         raise ValueError("pl.junction_arc requires modality 'junction'.")

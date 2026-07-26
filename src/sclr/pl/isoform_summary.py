@@ -256,6 +256,38 @@ def isoform_dotplot(
 
     Dot **size** = prevalence (fraction of cells in the group with
     ``layer > 0`` for that transcript). Dot **colour** = mean(layer).
+
+    Parameters
+    ----------
+    ldata
+        Container with a ``transcript`` modality and a catalog.
+    gene
+        Gene whose transcripts are drawn, as a ``gene_id``.
+    groupby
+        ``obs`` column defining the rows.
+    layer
+        Layer on the transcript modality supplying the values. The
+        default ``"proportion"`` makes colour a within-gene share; pass
+        a counts layer for absolute expression. Missing layers raise,
+        listing what is available.
+    transcripts
+        Explicit transcript subset and draw order. ``None`` takes the
+        gene's transcripts from the catalog, keeping those still in the
+        modality — if a filter removed all of them, that raises rather
+        than drawing an empty panel.
+    cmap
+        Colormap for the mean.
+    max_dot_size
+        Marker area at prevalence 1.0; sizes scale linearly below it.
+    cbar
+        Draw the colourbar for the mean.
+    ax, show, save
+        Standard overrides — ``ax=None`` creates a figure, ``save``
+        writes it to that path.
+
+    Returns
+    -------
+    Axes
     """
     tx_ids, group_labels, M_mean = _gather_per_group(
         ldata, gene, groupby, layer, transcripts,
@@ -334,6 +366,34 @@ def isoform_stacked_bar(
     mean(layer) across cells in the group. With ``layer='proportion'``
     each bar sums to ≈ 1 (each cell's transcripts within the gene sum
     to 1 by construction).
+
+    Parameters
+    ----------
+    ldata
+        Container with a ``transcript`` modality and a catalog.
+    gene
+        Gene whose transcripts are drawn, as a ``gene_id``.
+    groupby
+        ``obs`` column defining the bars.
+    layer
+        Layer supplying the values. ``"proportion"`` gives composition
+        bars of equal height; a counts layer makes bar height carry the
+        group's expression level too.
+    transcripts
+        Explicit transcript subset and stacking order. ``None`` takes
+        the gene's transcripts from the catalog, keeping those still in
+        the modality.
+    palette
+        Colour spec for the transcript segments.
+    legend
+        Draw the transcript legend.
+    ax, show, save
+        Standard overrides — ``ax=None`` creates a figure, ``save``
+        writes it to that path.
+
+    Returns
+    -------
+    Axes
     """
     tx_ids, group_labels, M = _gather_per_group(
         ldata, gene, groupby, layer, transcripts,
@@ -391,6 +451,40 @@ def isoform_violin(
 
     Inherently multi-axes (one sub-axes per transcript), so returns a
     ``(Figure, [Axes])`` tuple rather than a single Axes.
+
+    Unlike the heatmap, dotplot and stacked bar — which all reduce each
+    group to a mean — this keeps the per-cell distribution, so a group
+    whose mean hides a bimodal split is visible.
+
+    Parameters
+    ----------
+    ldata
+        Container with a ``transcript`` modality and a catalog.
+    gene
+        Gene whose transcripts are drawn, as a ``gene_id``.
+    groupby
+        ``obs`` column defining the violins inside each panel.
+    layer
+        Layer supplying the per-cell values.
+    transcripts
+        Explicit transcript subset and panel order. ``None`` takes the
+        gene's transcripts from the catalog, keeping those still in the
+        modality.
+    palette
+        Colour spec for the groups.
+    sharey
+        Share the y-axis across panels, so transcripts are comparable
+        at a glance. Turn off when one dominant transcript flattens
+        the rest.
+    figsize
+        ``None`` scales the grid to the transcript count.
+    show, save
+        Display the figure, and/or write it to this path.
+
+    Returns
+    -------
+    tuple of (Figure, list of Axes)
+        One axes per transcript.
     """
     tx_ids, df = _gather_long(ldata, gene, groupby, layer, transcripts)
     group_labels = list(pd.unique(df["group"]))

@@ -291,6 +291,9 @@ def rbp_association(
 
     Parameters
     ----------
+    ldata
+        Target container with a ``gene`` modality holding the RBP
+        expression.
     target
         - ``"module"`` — correlate each coordination-module activity
           with every RBP. Requires ``target_key`` pointing at a

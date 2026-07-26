@@ -64,10 +64,46 @@ def alt_tss_test(
 ) -> Optional[LongData]:
     """Per-gene differential alt-"tss" usage between cell groups.
 
-    Reads ``mod['tss']``; raises if absent. Parameter semantics are
-    those of :func:`sclr.tl.apa_test` (see it for ``method``,
-    ``reference``, ``layer`` count-gate, and the coverage filters).
+    Reads ``mod['tss']``; raises if absent. Same compositional test as
+    :func:`sclr.tl.apa_test`, on the TSS site matrix instead of polyA
+    sites.
 
+    Parameters
+    ----------
+    ldata
+        Container with a ``tss`` modality carrying ``var['gene_id']``.
+    groupby
+        Cell-group column, resolved from ``ldata.obs`` →
+        ``mod['tss'].obs`` → ``mod['gene'].obs``.
+    method
+        ``"chi2"`` (default) — χ² on the (groups × sites) table.
+        ``"dirichlet_multinomial"`` / ``"em"`` — DM-LRT, for sparse or
+        overdispersed data. ``"fisher"`` — exact test on top-K sites
+        plus an "other" column.
+    reference
+        If given, one-vs-rest with ``reference`` as ``group_a``.
+        ``None`` compares all unordered pairs.
+    layer
+        Layer on ``mod['tss']``; ``None`` reads ``.X``.
+    min_reads
+        Per-gene read floor **in each group**; genes below it are
+        skipped for that pair and counted in ``summary``.
+    min_sites_per_gene
+        Skip genes with fewer registered sites than this — a one-site
+        test is gene expression, not site choice.
+    top_k_sites
+        ``method="fisher"`` only: cap the table at the top-K sites by
+        pooled count plus an "other" residual.
+    allow_fractional_counts
+        Accept non-integer counts, for EM output. Rejected together
+        with ``method="fisher"``, whose kernel rounds to whole reads.
+    key_added
+        Key under ``ldata.mod["tss"].uns``.
+    copy
+        Standard semantics.
+
+    Notes
+    -----
     Result lives at ``ldata.mod["tss"].uns[key_added]`` as the canonical
     payload; ``tables["results"]`` is indexed by
     ``(gene_id, group_a, group_b)`` with columns ``statistic`` /
@@ -108,6 +144,30 @@ def alt_tes_test(
 
     Result lives at ``ldata.mod["tes"].uns[key_added]`` with the same
     table schema as :func:`alt_tss_test`.
+
+    Parameters
+    ----------
+    ldata
+        Container with a ``tes`` modality carrying ``var['gene_id']``.
+    groupby
+        Cell-group column, resolved from ``ldata.obs`` →
+        ``mod['tes'].obs`` → ``mod['gene'].obs``.
+    method
+        As :func:`alt_tss_test`: ``"chi2"``,
+        ``"dirichlet_multinomial"`` / ``"em"``, or ``"fisher"``.
+    reference
+        If given, one-vs-rest with ``reference`` as ``group_a``.
+    layer
+        Layer on ``mod['tes']``; ``None`` reads ``.X``.
+    min_reads, min_sites_per_gene, top_k_sites
+        Coverage floors and the Fisher top-K cap, as in
+        :func:`alt_tss_test`.
+    allow_fractional_counts
+        Accept non-integer counts; incompatible with ``method="fisher"``.
+    key_added
+        Key under ``ldata.mod["tes"].uns``.
+    copy
+        Standard semantics.
     """
     return _composition_test(
         ldata, groupby,

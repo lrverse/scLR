@@ -37,6 +37,8 @@ def markers(
 
     Parameters
     ----------
+    ldata
+        Target container; the ranking runs on the named modality.
     groupby
         Column in ``ldata.mod['gene'].obs``. **Copied onto**
         ``ldata.mod[modality].obs`` under the same name before

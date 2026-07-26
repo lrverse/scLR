@@ -49,9 +49,24 @@ def read_sicelore(
 
     Parameters
     ----------
+    path
+        The sicelore output **directory**; must exist.
+    prefix
+        Filename prefix shared by the three matrices. ``None``
+        auto-detects it from the directory contents.
+    load_junctions
+        Read ``<prefix>_juncmatrix.txt`` into a ``junction`` modality.
+        Turn it off to skip a large file you do not need.
+    gtf, build_catalog
+        Build a :class:`~lrdata.TranscriptCatalog` from this GTF.
+        Required for anything catalog-driven downstream (PSI, tracks,
+        SQANTI classification).
     catalog, bam_path, sample_name, sample_col, sample_meta
         Forwarded to :class:`~lrdata.LongData` per the scLR Reader
         Contract; see :func:`read_flames` for full semantics.
+    load_qc_sidecar
+        Pick up sicelore's per-read QC sidecar when present and merge
+        it into ``obs``. Absent sidecars are not an error.
 
     Notes
     -----

@@ -67,6 +67,43 @@ def tss_arch(
     genomic position over ``scale_x_genomic``; height is the read count or
     (``normalize="proportion"``) the per-peak fraction. With ``groupby``
     each peak's per-group usage is coloured by group. Returns a ``ggplot``.
+
+    Parameters
+    ----------
+    ldata
+        Container with the chosen modality and a catalog.
+    gene
+        Gene to draw, as a ``gene_id``.
+    modality
+        ``"tss"`` for 5′ starts or ``"tes"`` for 3′ ends; anything else
+        raises.
+    groupby
+        ``obs`` column colouring each peak's usage by group. ``None``
+        pools all cells into a single series.
+    mapper
+        Pre-built :class:`GenomicMapper` to share an x-axis with other
+        panels. ``None`` derives one from the gene span.
+    intron_mode, intron_scale, target_gap_width, collapse_introns
+        Intron-compression controls, so the peaks are not squeezed into
+        a corner by long introns.
+    palette
+        ggtracks palette for the groups.
+    color
+        Single colour, used when ``groupby`` is ``None``.
+    normalize
+        ``"counts"`` plots read counts; ``"proportion"`` plots each
+        peak's share of the gene's total, which is what makes two genes
+        of different depth comparable. Anything else raises.
+    annotate_n
+        Print the read count behind each series.
+    base_size
+        ggtracks base font size.
+    show, save
+        Display the plot, and/or write it to this path.
+
+    Returns
+    -------
+    GGPlot
     """
     if modality not in ("tss", "tes"):
         raise ValueError(f"pl.tss_arch: modality={modality!r}; expected 'tss' or 'tes'.")

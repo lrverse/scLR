@@ -207,6 +207,8 @@ def region_isoform_marker(
 
     Parameters
     ----------
+    ldata
+        Target container with a ``transcript`` modality.
     groupby
         Column on ``ldata.mod["gene"].obs`` carrying the region label.
     modality

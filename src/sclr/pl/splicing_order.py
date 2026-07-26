@@ -84,6 +84,42 @@ def splicing_order_arrows(
     p_threshold`` and ``|order_asymmetry| >= min_asymmetry``) are drawn in
     ``arrow_color``; below-threshold pairs are optionally shown faint.
     Returns a composable ``ggplot``.
+
+    Parameters
+    ----------
+    ldata
+        Container whose ``uns[key]`` holds a
+        :func:`sclr.bam.splicing_order` payload.
+    gene_id
+        Gene whose introns are drawn.
+    key
+        ``uns`` key written by :func:`sclr.bam.splicing_order`.
+    p_threshold
+        BH-adjusted p below which a pair counts as ordered. Must lie in
+        ``(0, 1]``.
+    min_asymmetry
+        Minimum ``|order_asymmetry|`` for a pair to count, in
+        ``[0, 1]``. Pairing it with ``p_threshold`` keeps a
+        well-powered but near-symmetric pair from being drawn as a
+        confident ordering.
+    arrow_color, insignificant_color
+        Colours for the pairs that pass and, when shown, those that do
+        not.
+    arrow_linewidth, arrow_alpha
+        Arrow stroke width and opacity.
+    show_insignificant
+        Also draw the below-threshold pairs, faint — useful to see how
+        much of the network the thresholds removed.
+    annotate_pvals
+        Label each arrow with its adjusted p-value.
+    base_size
+        ggtracks base font size.
+    show, save
+        Display the plot, and/or write it to this path.
+
+    Returns
+    -------
+    GGPlot
     """
     if not (0.0 < p_threshold <= 1.0):
         raise ValueError(f"splicing_order_arrows: p_threshold={p_threshold!r}; expected (0, 1].")

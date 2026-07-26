@@ -49,6 +49,37 @@ def protein_domains(
     ``start_aa``→``end_aa``, filled by domain. Demonstrates that
     ``GeomRange`` is coordinate-generic — here the x axis is amino-acid
     position, not genomic. Returns a composable ``ggplot``.
+
+    Parameters
+    ----------
+    ldata
+        Container with a catalog carrying a ``cds`` table — backbone
+        lengths come from it, so a catalog without CDS raises.
+    transcripts
+        Transcripts to draw, one row each, in this order. Must be
+        non-empty.
+    domains
+        Domain annotation table. scLR does not predict domains; supply
+        them from InterPro, Pfam or similar.
+    domain_col, start_aa_col, end_aa_col, tx_id_col
+        Column names in ``domains`` for the domain label, its
+        amino-acid start and end, and the transcript it belongs to —
+        renameable so an upstream table can be passed unmodified.
+    max_domains
+        Keep at most this many distinct domain types; the rest are
+        dropped so the fill palette stays readable.
+    show_aa_ticks
+        Draw the amino-acid position axis.
+    palette
+        ggtracks palette for the domain fills.
+    base_size
+        ggtracks base font size.
+    show, save
+        Display the plot, and/or write it to this path.
+
+    Returns
+    -------
+    GGPlot
     """
     require_catalog(ldata, "protein_domains")
     cat = ldata.catalog

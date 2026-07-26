@@ -132,6 +132,8 @@ def attach_junction_confidence(
 
     Parameters
     ----------
+    ldata
+        Target container with a ``junction`` modality.
     confidence
         Per-junction confidence values. Accepted shapes:
 

@@ -173,6 +173,9 @@ def psi_matrix(
 
     Parameters
     ----------
+    ldata
+        Container with an ``event`` modality from
+        :func:`sclr.pp.compute_psi`; ψ is read from its ``.X``.
     event_type
         Filter ``var['event_type']`` to this type before ranking. ``None``
         keeps all event types. Default ``"SE"``.
@@ -194,11 +197,16 @@ def psi_matrix(
     event_labels
         ``"short"`` truncates long SUPPA-style event IDs in the middle,
         ``"full"`` keeps them, and ``"none"`` hides event tick labels.
+    max_event_label_len
+        Width the ``"short"`` truncation targets; ignored otherwise.
     na_color
         Background color for under-covered / NaN PSI cells.
     figsize
         Figure size when a new figure is created. ``None`` derives size
         from the plotted matrix dimensions.
+    ax, show, save
+        Standard overrides — ``ax=None`` creates a figure, ``save``
+        writes it to that path.
 
     Raises
     ------

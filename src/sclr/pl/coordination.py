@@ -95,6 +95,33 @@ def coordinated_splicing_network(
     Edges colour by sign (positive = red, negative = blue); width
     proportional to ``|z_score|``. Nodes colour by module id, size
     proportional to degree.
+
+    Parameters
+    ----------
+    ldata
+        Container whose ``mod['gene'].uns[key]`` holds a
+        :func:`sclr.tl.coordinated_splicing` payload. Raises if the key
+        is absent, or if the run found no significant edge — an empty
+        canvas would read as "no coordination" when it may just mean
+        the permutation null was too coarse.
+    key
+        ``uns`` key written by :func:`sclr.tl.coordinated_splicing`.
+    layout_seed
+        Seed for the spring layout. The same seed reproduces the same
+        picture; changing it only rotates and jitters the drawing, not
+        the network.
+    node_size_scale
+        Multiplier on node degree for the marker area.
+    label_top_hubs
+        Label this many highest-degree nodes; the rest stay unlabelled
+        so a dense network is still readable.
+    figsize, ax, show, save
+        Standard overrides — ``ax=None`` creates a figure, ``save``
+        writes it to that path.
+
+    Returns
+    -------
+    Axes
     """
     if key not in gene_modality(ldata).uns:
         raise ValueError(
@@ -170,7 +197,31 @@ def module_activity(
     show: bool = False,
     save: Union[str, Path, None] = None,
 ) -> Axes:
-    """Modules × clusters heatmap of mean module activity (NaN-tolerant)."""
+    """Modules × clusters heatmap of mean module activity (NaN-tolerant).
+
+    Cells are annotated with the value, so the grid doubles as a table.
+
+    Parameters
+    ----------
+    ldata
+        Container whose ``mod['gene'].uns[key]`` holds a
+        :func:`sclr.tl.coordinated_splicing` payload with a
+        ``module_activity`` table. Raises when no module was detected
+        rather than drawing an empty heatmap.
+    key
+        ``uns`` key written by :func:`sclr.tl.coordinated_splicing`.
+    cmap
+        Colormap for mean activity.
+    figsize
+        ``None`` scales to the module and cluster counts.
+    ax, show, save
+        Standard overrides — ``ax=None`` creates a figure, ``save``
+        writes it to that path.
+
+    Returns
+    -------
+    Axes
+    """
     if key not in gene_modality(ldata).uns:
         raise ValueError(
             f"module_activity: gene.uns has no key {key!r}."

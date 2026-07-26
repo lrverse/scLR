@@ -89,6 +89,33 @@ def qc_violin(
 
     When ``groupby`` has many categories, subplots stack vertically so
     labels stay readable.
+
+    Parameters
+    ----------
+    ldata
+        Container whose ``mod['gene'].obs`` carries the metrics — run
+        :func:`sclr.pp.compute_qc` first.
+    metrics
+        Which ``obs`` columns to draw. ``None`` uses whichever standard
+        QC columns are present.
+    groupby
+        ``obs`` column to split each violin by. ``None`` draws one
+        violin per metric over all cells.
+    palette
+        Colour spec for the groups.
+    figsize, rotation
+        Figure size and x-tick label rotation. ``None`` scales both to
+        the number of panels and the label length.
+    stripplot, jitter, size
+        Overlay the individual cells on the violin, and how far to
+        scatter and how large to draw them.
+    show, save
+        Display the figure, and/or write it to this path.
+
+    Returns
+    -------
+    list of Axes
+        One per metric.
     """
     chosen = _resolve_metrics(ldata, metrics)
     n_metrics = len(chosen)
@@ -184,6 +211,34 @@ def qc_scatter(
 
     The primary "filter gate" view: ``total_counts_gene`` vs ``n_genes``
     coloured by ``pct_mito``, with optional threshold lines.
+
+    Parameters
+    ----------
+    ldata
+        Container whose ``mod['gene'].obs`` carries the metrics — run
+        :func:`sclr.pp.compute_qc` first.
+    x, y
+        ``obs`` columns for the two axes.
+    color
+        ``obs`` column mapped to the point colour. Numeric columns use
+        ``cmap``, categorical ones use ``palette``.
+    groupby
+        Draw one panel per category of this column instead of one.
+    palette, cmap
+        Colour spec for categorical and for numeric ``color``.
+    vlines, hlines
+        Threshold lines to draw — pass the cut-offs you intend to give
+        :func:`sclr.pp.filter_cells` to see them before applying.
+    alpha, size
+        Point transparency and marker size.
+    title, ax, figsize
+        Standard matplotlib overrides; ``ax=None`` creates a figure.
+    show, save
+        Display the figure, and/or write it to this path.
+
+    Returns
+    -------
+    Axes
     """
     obs = gene_modality(ldata).obs
     for col in (x, y):
@@ -247,7 +302,31 @@ def qc_metrics_bar(
     show: bool = False,
     save: Union[str, Path, None] = None,
 ) -> list[Axes]:
-    """Per-group mean ± sd bar chart for QC metrics."""
+    """Per-group mean ± sd bar chart for QC metrics.
+
+    Parameters
+    ----------
+    ldata
+        Container whose ``mod['gene'].obs`` carries the metrics — run
+        :func:`sclr.pp.compute_qc` first.
+    metrics
+        Which ``obs`` columns to draw. ``None`` uses whichever standard
+        QC columns are present.
+    groupby
+        ``obs`` column defining the bars. Required — a single bar over
+        all cells would say nothing a violin does not.
+    palette
+        Colour spec for the groups.
+    figsize, rotation
+        Figure size and x-tick label rotation.
+    show, save
+        Display the figure, and/or write it to this path.
+
+    Returns
+    -------
+    list of Axes
+        One per metric.
+    """
     chosen = _resolve_metrics(ldata, metrics)
     groups = get_groupby_values(ldata, groupby)
     cats = list(pd.unique(groups.dropna()))
@@ -305,7 +384,35 @@ def qc_read_length(
     show: bool = False,
     save: Union[str, Path, None] = None,
 ) -> Axes:
-    """Read-length histogram from BAM sampling, with optional KDE overlay."""
+    """Read-length histogram from BAM sampling, with optional KDE overlay.
+
+    Reads are streamed from the BAMs registered in ``ldata.bams`` and
+    the first ``n_reads`` passing the filters are histogrammed, so the
+    cost does not scale with library size. Needs the ``[bam]`` extra.
+
+    Parameters
+    ----------
+    ldata
+        Container with a populated ``.bams`` table.
+    n_reads
+        How many reads to sample before stopping.
+    bins
+        Histogram bin count.
+    min_mapq
+        Skip alignments below this mapping quality.
+    cb_tag, ub_tag
+        BAM tags holding the cell barcode and UMI.
+    kde
+        Overlay a kernel-density curve on the histogram.
+    ax, figsize, title
+        Standard matplotlib overrides; ``ax=None`` creates a figure.
+    show, save
+        Display the figure, and/or write it to this path.
+
+    Returns
+    -------
+    Axes
+    """
     bams = ldata.bams
     if bams is None or len(bams) == 0:
         raise ValueError("ldata.bams is empty. Register a BAM via ldata.add_bam(...).")
@@ -360,7 +467,38 @@ def qc_summary(
     show: bool = False,
     save: Union[str, Path, None] = None,
 ) -> Figure:
-    """Four-panel QC dashboard: violin, scatter, read-length, bar."""
+    """Four-panel QC dashboard: violin, scatter, read-length, bar.
+
+    A one-call overview combining :func:`qc_violin`, :func:`qc_scatter`,
+    :func:`qc_read_length` and :func:`qc_metrics_bar`. The read-length
+    panel is skipped when ``ldata.bams`` is empty, so the dashboard
+    works on matrix-only input.
+
+    Parameters
+    ----------
+    ldata
+        Container whose ``mod['gene'].obs`` carries the metrics — run
+        :func:`sclr.pp.compute_qc` first.
+    metrics
+        Which ``obs`` columns to draw. ``None`` uses whichever standard
+        QC columns are present.
+    groupby
+        ``obs`` column to split the violin and bar panels by.
+    palette
+        Colour spec for the groups.
+    n_reads
+        Reads sampled for the read-length panel.
+    cb_tag, ub_tag
+        BAM tags holding the cell barcode and UMI.
+    figsize
+        Figure size for the whole four-panel grid.
+    show, save
+        Display the figure, and/or write it to this path.
+
+    Returns
+    -------
+    Figure
+    """
     chosen = _resolve_metrics(ldata, metrics)
     top = [m for m in _CORE_METRICS if m in chosen] or chosen[:2]
     has_bam = ldata.bams is not None and len(ldata.bams) > 0

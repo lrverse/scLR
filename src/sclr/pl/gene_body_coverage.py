@@ -51,6 +51,40 @@ def gene_body_coverage(
     (bin 0 = 5' → bin n-1 = 3'); with ``detailed=True`` one curve per
     transcript-length quartile. Returns a composable ``ggplot``. This is a
     meta-gene profile (relative position x), not a genomic-coordinate track.
+
+    Parameters
+    ----------
+    ldata
+        Container whose ``uns[key]`` holds the
+        :func:`sclr.pp.coverage_profile` table. Optional — pass
+        ``coverage_df`` instead to plot a table you already have, e.g.
+        one pooled across samples.
+    coverage_df
+        The long-form coverage table directly. Takes precedence over
+        ``ldata``; one of the two is required.
+    key
+        ``uns`` key holding the table when reading from ``ldata``.
+    detailed
+        Draw one curve per transcript-length quartile instead of a
+        single mean. Use it to check whether a 3′ bias is uniform or
+        driven only by long transcripts.
+    normalize
+        ``"per_tx"`` (default) divides each transcript's profile by its
+        own total, so every transcript contributes equally and the
+        curve shows *shape*; ``"raw"`` keeps depth, letting
+        highly-covered transcripts dominate. Anything else raises.
+    line_color
+        Colour of the single mean curve; ignored when ``detailed``.
+    quartile_palette
+        ggtracks palette for the quartile curves when ``detailed``.
+    base_size
+        ggtracks base font size.
+    show, save
+        Display the plot, and/or write it to this path.
+
+    Returns
+    -------
+    GGPlot
     """
     if coverage_df is None:
         if ldata is None:

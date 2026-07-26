@@ -112,6 +112,9 @@ def compute_psi(
 
     Parameters
     ----------
+    ldata
+        Target container. Needs a ``junction`` modality and a catalog
+        with detected events; ``mod['event']`` is created.
     event_types
         Which event types to include. Default: all seven
         (``SE``, ``A5SS``, ``A3SS``, ``RI``, ``MX``, ``AF``, ``AL``).

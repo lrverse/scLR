@@ -76,19 +76,52 @@ def read_stack(
 ):
     """One row per long read; coloured by intron-chain cluster.
 
-    Parameters largely match the historic matplotlib version; see that
-    git history for the collection knobs (``sample_col``, ``groupby``,
-    ``cluster_by``, the caps). New / changed:
-
-    intron_mode, target_gap_width
-        Compression style forwarded to the mapper (``"scale"`` or
-        ``"clamp"``).
+    Parameters
+    ----------
+    ldata
+        Container with BAM provenance and a catalog containing ``gene``.
+    gene
+        Gene whose reads are drawn.
+    sample_col
+        Column in ``ldata.obs`` naming which BAM each cell came from.
+    groupby
+        ``obs`` column; reads are stacked in one block per group.
+        ``None`` pools every cell.
+    cluster_by
+        How reads are ordered within a group. ``"intron_chain"`` groups
+        reads sharing a splice pattern, which is what makes distinct
+        isoforms visible as bands rather than noise.
+    max_reads_per_cluster
+        Cap on drawn reads per cluster — a plotting cap, not a filter
+        on the analysis.
+    max_clusters_per_group, min_reads_per_group, max_groups
+        Further caps: keep only the largest clusters, drop groups with
+        too few reads, and keep only the largest groups. ``None``
+        leaves the corresponding cap off.
+    row_height_per_read
+        Vertical space per read row; shrink it for deep pileups.
+    block_linewidth
+        Outline width of each aligned block.
+    mapper
+        Pre-built :class:`GenomicMapper` to share an x-axis with other
+        panels. ``None`` derives one from the gene.
+    intron_mode, intron_scale, target_gap_width, collapse_introns, pad
+        Intron-compression controls forwarded to that mapper —
+        ``"scale"`` shrinks introns by ``intron_scale``, ``"clamp"``
+        caps each at ``target_gap_width`` bp, ``pad`` widens the span.
+    cb_tag, ub_tag, min_mapq
+        BAM tags carrying the cell barcode and UMI, and the
+        mapping-quality floor.
     min_intron_size
         Minimum CIGAR ``N`` length to treat as an intron (block split);
         shorter skips stay within a block. Default ``1`` (split every N).
     palette
         Named :func:`ggtracks.track_palettes` palette for cluster
         colours.
+    base_size
+        ggtracks base font size.
+    show, save
+        Display the plot, and/or write it to this path.
 
     Returns
     -------

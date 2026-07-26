@@ -56,6 +56,9 @@ def joint_embedding(
 
     Parameters
     ----------
+    ldata
+        Container holding every modality named in ``modalities``; the
+        embedding lands in ``ldata.obsm[key_added]``.
     modalities
         Which modalities to combine. Each must be present.
     method
@@ -87,6 +90,9 @@ def joint_embedding(
         (variance explained), ``likelihoods``, ``n_factors_active`` and
         ``n_factors_requested``, the concat_pca branch adds
         ``n_features`` and ``n_missing_imputed``.
+    copy
+        Standard scLR semantics — ``False`` mutates ``ldata`` and
+        returns ``None``; ``True`` returns a new container.
 
     Notes
     -----

@@ -245,6 +245,9 @@ def read_visium_lr(
     require_all_spots
         When True, every LR cell must have a Visium spot; otherwise
         intersect.
+    catalog, bam_path, sample_name, sample_col, sample_meta
+        Standard reader arguments, forwarded to ``lr_reader`` per the
+        scLR Reader Contract; see :func:`read_flames`.
 
     Raises
     ------
@@ -395,6 +398,25 @@ def read_stereo_lr(
 
     Parameters
     ----------
+    coords
+        Per-spot coordinates — a delimited file (Stereo-seq ships TSV,
+        hence the ``sep`` default) or an in-memory
+        :class:`~pandas.DataFrame`.
+    lr_path
+        Path forwarded to ``lr_reader``.
+    lr_reader
+        Callable returning a :class:`LongData` — typically one of the
+        ``sclr.read_*`` readers.
+    lr_kwargs
+        Extra keyword arguments for ``lr_reader``.
+    barcode_col, x_col, y_col
+        Column names in ``coords``. ``None`` auto-detects the usual
+        spellings.
+    sep
+        Delimiter, when ``coords`` is a path.
+    require_all_spots
+        When True, every LR cell must have a coordinate; otherwise the
+        two sides are intersected.
     catalog, bam_path, sample_name, sample_col, sample_meta
         Forwarded to ``lr_reader``; see
         :func:`read_slide_seq_lr`.
@@ -453,6 +475,35 @@ def read_slide_tags(
     2. **LR-joined** (``lr_reader`` supplied): runs the LR reader,
        attaches the snRNA AnnData as ``mod["gene_sr"]``, and mirrors
        coords. Returns :class:`LongData`.
+
+    Parameters
+    ----------
+    snrna_h5ad
+        Path to the snRNA-seq ``.h5ad``.
+    coords
+        Per-cell spatial coordinates — a delimited file or an in-memory
+        :class:`~pandas.DataFrame`. Slide-tags gives coordinates per
+        *cell*, not per capture spot, which is why they arrive
+        separately instead of inside the matrix.
+    lr_path, lr_reader, lr_kwargs
+        The long-read side: a path, one of the ``sclr.read_*``
+        callables, and extra keyword arguments for it. Supplying
+        ``lr_reader`` is what switches the return type from
+        :class:`~anndata.AnnData` to :class:`~sclr.LongData`.
+    sr_platform
+        Platform label recorded on the short-read modality.
+    barcode_col, x_col, y_col
+        Column names in ``coords``. ``None`` auto-detects the usual
+        spellings.
+    sep
+        Delimiter, when ``coords`` is a path.
+    require_all_spots
+        Raise when a cell in the matrix has no coordinate. The default
+        keeps the run going and drops them — Slide-tags routinely
+        fails to place a fraction of cells.
+    catalog, bam_path, sample_name, sample_col, sample_meta
+        Standard reader arguments, forwarded to the LR reader; they do
+        nothing in SR-only mode.
 
     Returns
     -------

@@ -57,6 +57,8 @@ def intron_retention(
 
     Parameters
     ----------
+    ldata
+        Target container with an ``event`` modality.
     groupby, method, reference, min_coverage, min_cells_per_group, copy
         Forwarded verbatim to :func:`tl.dsplice` (with
         ``event_types=["RI"]``).

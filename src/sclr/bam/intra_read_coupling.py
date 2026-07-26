@@ -109,6 +109,10 @@ def intra_read_coupling(
 
     Parameters
     ----------
+    sample_col
+        Column in ``ldata.obs`` naming which BAM each cell came from.
+        Resolved against ``ldata.bams``; the default suits a
+        single-sample container.
     ldata
         :class:`LongData` with a :class:`TranscriptCatalog` whose
         ``events`` table is populated (call
@@ -721,6 +725,26 @@ def collect_read_event_matrix(
     :func:`intra_read_coupling` uses — it is the same measurement, kept
     here rather than in the plotting layer so the two cannot drift.
     :func:`sclr.pl.intra_read_coupling_heatmap` renders the result.
+
+    Parameters
+    ----------
+    ldata
+        Container with BAM provenance and a catalog whose ``events``
+        table has been built — it raises if events are absent.
+    gene_id
+        Gene whose region is walked.
+    events
+        Event ids to score, and the column order of the result. Ids not
+        in the catalog are dropped, so the returned ``event_ids`` may be
+        shorter than what was asked for.
+    sample_col
+        Column in ``ldata.obs`` naming which BAM each cell came from,
+        as in :func:`intra_read_coupling`.
+    payload_params
+        The ``params`` block of an :func:`intra_read_coupling` payload.
+        Passing it is what keeps the heatmap's filters (``min_mapq``,
+        ``min_intron_size``, the UMI tags) identical to the run that
+        produced the coupling statistics.
 
     Returns
     -------

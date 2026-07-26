@@ -24,6 +24,9 @@ def sync(
 
     Parameters
     ----------
+    ldata
+        Target container. ``mod['gene']`` is the reference every other
+        modality is aligned to.
     obs_keys
         If given, also copy these columns from ``gene.obs`` to every
         other modality's ``obs``. Typical use: propagate cluster labels

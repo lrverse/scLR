@@ -39,6 +39,9 @@ def harmonize_barcodes(
 
     Parameters
     ----------
+    ldata
+        Target container. Every modality is touched unless
+        ``modalities=`` narrows it.
     strip_suffix
         **Literal** string (not a regex): a barcode ending with it has it
         removed, barcodes that don't end with it are left alone. Applied
@@ -166,6 +169,9 @@ def harmonize_ids(
 
     Parameters
     ----------
+    ldata
+        Target container. Every modality is touched unless
+        ``modalities=`` narrows it.
     transform
         Callable mapping an id to its canonical form. Default: strip a
         trailing Ensembl version suffix (the ``.<digits>`` at the end of
@@ -372,6 +378,9 @@ def qualify_modality_ids(
 
     Parameters
     ----------
+    ldata
+        Target container. Every modality is touched unless
+        ``modalities=`` narrows it.
     modality
         Name of the modality whose ``var_names`` to prefix.
     prefix

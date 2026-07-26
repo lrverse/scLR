@@ -55,7 +55,29 @@ def splicing_variability_landscape(
 ) -> Figure:
     """Two-panel landscape: ρ_mean histogram + classification pie.
 
-    Uses the canonical 4-class variability labels.
+    The histogram overlays one translucent series per
+    :func:`sclr.tl.splicing_variability` class and the pie counts them,
+    so the two panels answer
+    "how over-dispersed" and "how many of each kind" together. Features
+    whose fit never converged carry no ``rho_mean`` and are excluded
+    from the histogram while still appearing in the pie as
+    ``untestable``.
+
+    Parameters
+    ----------
+    ldata
+        Container whose ``mod['gene'].uns[key]`` holds a
+        :func:`sclr.tl.splicing_variability` payload.
+    key
+        ``uns`` key written by :func:`sclr.tl.splicing_variability`.
+    figsize, show, save
+        Figure size for the pair of panels, whether to display, and an
+        optional path to write to.
+
+    Returns
+    -------
+    Figure
+        Holding the histogram and the pie.
     """
     cl, _ = _fetch_variability(ldata, key)
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=figsize)
@@ -105,6 +127,29 @@ def variability_heatmap(
 
     A black asterisk in the upper-left of each cell marks a significant
     DM-LRT (after BH-FDR).
+
+    Parameters
+    ----------
+    ldata
+        Container whose ``mod['gene'].uns[key]`` holds a
+        :func:`sclr.tl.splicing_variability` payload.
+    key
+        ``uns`` key written by :func:`sclr.tl.splicing_variability`.
+    top_n
+        How many features to show, ranked by ``rho_max`` — the single
+        most over-dispersed group — so a gene variable in one context
+        only is not lost behind uniformly-moderate ones.
+    figsize
+        ``None`` scales to the feature and group counts.
+    cmap
+        Colormap for ρ.
+    ax, show, save
+        Standard overrides — ``ax=None`` creates a figure, ``save``
+        writes it to that path.
+
+    Returns
+    -------
+    Axes
     """
     cl, per = _fetch_variability(ldata, key)
     top = cl.sort_values("rho_max", ascending=False).head(top_n).index.tolist()

@@ -52,6 +52,9 @@ def read_wf_single_cell(
         ``"processed"`` (filtered) or ``"raw"``. Default "processed".
     gtf, build_catalog
         See :func:`read_flames`.
+    load_qc_sidecar
+        Merge the workflow's ``read_summary.tsv`` into ``obs`` when it
+        sits beside the matrices. A missing sidecar is not an error.
     catalog, bam_path, sample_name, sample_col, sample_meta
         Forwarded to :class:`~lrdata.LongData` per the scLR Reader
         Contract; see :func:`read_flames` for full semantics.

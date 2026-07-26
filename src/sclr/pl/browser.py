@@ -177,11 +177,43 @@ def browser(
 
     Parameters
     ----------
+    ldata
+        Container with a catalog; ``"sashimi"`` additionally needs a
+        ``junction`` modality and ``"coverage"`` needs BAM provenance.
+    gene_id
+        Gene to draw, as an id present in ``catalog.genes``.
     panels
         Subset/order of ``{"tracks", "sashimi", "coverage"}`` (top→bottom).
     groupby
         ``mod["gene"].obs`` column splitting cells into groups (required
         for ``"sashimi"`` and ``"coverage"``).
+    mapper
+        Pre-built :class:`GenomicMapper`. ``None`` derives one from the
+        gene, which is what makes every panel share an x-axis.
+    intron_mode, intron_scale, target_gap_width, collapse_introns, pad
+        Intron-compression controls used to build that mapper —
+        ``"scale"`` shrinks introns by ``intron_scale``, ``"clamp"``
+        caps each at ``target_gap_width`` bp, and ``pad`` widens the
+        drawn span beyond the gene. Ignored when ``mapper`` is given.
+    min_junction_reads
+        Sashimi panel: hide junctions below this pooled count.
+    coverage_n_bins
+        Coverage panel: number of bins across the drawn span.
+    coverage_normalize
+        Coverage panel: ``"cpm"`` (default) makes groups of different
+        depth comparable, ``"max"`` scales each group to its own peak,
+        ``None`` plots raw depth.
+    cb_tag, ub_tag, min_mapq
+        BAM tags and mapping-quality floor for the coverage panel.
+    base_size
+        ggtracks base font size.
+    show, save
+        Display the plot, and/or write it to this path.
+
+    Returns
+    -------
+    GGPlot
+        One composable plot, faceted by panel.
     """
     panel_list = list(panels)
     unknown = [p for p in panel_list if p not in _VALID_PANELS]

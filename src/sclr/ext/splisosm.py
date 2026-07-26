@@ -61,6 +61,11 @@ def hsic_test(
     gene_count
         ``(n_cells, n_genes)`` count matrix for HSIC-GC. Required when
         ``kernel='hsic-gc'``.
+    kernel
+        Which SPLISOSM test to run, and therefore which of the three
+        matrices above is required: ``"hsic-ir"`` on isoform ratios
+        (the default, and the isoform-usage question),
+        ``"hsic-ic"`` on isoform counts, ``"hsic-gc"`` on gene counts.
     bandwidth
         Kernel bandwidth (SPLISOSM default if ``None``).
     use_fft

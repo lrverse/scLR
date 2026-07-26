@@ -37,6 +37,9 @@ def aggregate_tx_to_gene(
 
     Parameters
     ----------
+    ldata
+        Target container. Needs both a ``transcript`` and a ``gene``
+        modality; the gene matrix is rewritten in place.
     layer_in
         Source layer on the transcript modality. ``None`` (default) reads
         from ``mod["transcript"].X``; otherwise reads from the named layer
@@ -59,6 +62,8 @@ def aggregate_tx_to_gene(
         ``False`` (default) mutates in place and returns ``None``;
         ``True`` returns a modified :class:`LongData`.
 
+    Notes
+    -----
     The gene_id → transcript_id mapping is taken from
     ``mod["transcript"].var["gene_id"]`` if that column exists;
     otherwise from ``ldata.catalog.transcripts["gene_id"]``; if neither is

@@ -446,6 +446,8 @@ def switch(
 
     Parameters
     ----------
+    ldata
+        Target container with a ``transcript`` modality.
     along
         **Categorical / string** column on ``ldata.mod['gene'].obs`` carrying
         the sub-group label (cell type, cluster, region, condition,

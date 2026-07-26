@@ -62,6 +62,10 @@ def derive_junction_matrix(
 
     Parameters
     ----------
+    sample_col
+        Column in ``ldata.obs`` naming which BAM each cell came from.
+        Resolved against ``ldata.bams``; the default suits a
+        single-sample container.
     ldata
         Target :class:`LongData` (cells from ``ldata.mod["gene"].obs_names``).
     junctions

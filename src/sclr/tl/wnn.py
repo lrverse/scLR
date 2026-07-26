@@ -227,6 +227,9 @@ def wnn(
 
     Parameters
     ----------
+    ldata
+        Target container holding every modality named in
+        ``modalities``.
     modalities
         ≥ 2 modality keys in ``ldata.mod``. Order matters only for the
         per-modality output column ordering and the per-modality

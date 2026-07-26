@@ -116,6 +116,22 @@ def collect_umi_evidence(
 
     Used by :mod:`sclr.bam.editing` / :mod:`sclr.bam.apa` /
     :mod:`sclr.bam.junction` to assemble evidence in one pass over reads.
+
+    Parameters
+    ----------
+    triples
+        ``(cell, umi, outcome)`` per read, in any order. Reads with a
+        falsy ``umi`` are dropped rather than pooled under a shared
+        empty key, which would merge unrelated molecules into one vote.
+        ``outcome`` only has to be hashable, so callers pick their own
+        vocabulary — a base call, a site id, a junction tuple.
+
+    Returns
+    -------
+    dict
+        ``{(cell, umi): {outcome: n_reads}}``, ready for
+        :func:`umi_majority_vote`. Plain dicts, not defaultdicts, so a
+        lookup miss raises instead of silently creating an entry.
     """
     out: dict[tuple[str, str], dict[Hashable, int]] = defaultdict(
         lambda: defaultdict(int)
