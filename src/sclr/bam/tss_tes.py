@@ -419,13 +419,8 @@ def recover_tss_tes_from_bam(
     }
 
     if write:
-        # We can't go through ldata.mod[key] = ad directly when the
-        # MuData has the v0.3 pull_on_update semantics, so use the
-        # same idiom as the other bam.recover_* helpers.
-        import mudata
-        with mudata.set_options(pull_on_update=False):
-            ldata.mod[key] = ad
-            ldata.update()
+        ldata.mod[key] = ad
+        ldata.update()
     return ad
 
 

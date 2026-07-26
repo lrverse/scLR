@@ -141,7 +141,8 @@ def qc_violin(
             parts = ax.violinplot(col.to_numpy(), positions=[0],
                                   showmeans=True, showmedians=False)
             for b in parts["bodies"]:
-                b.set_facecolor("#1f77b4"); b.set_alpha(0.6)
+                b.set_facecolor("#1f77b4")
+                b.set_alpha(0.6)
             if stripplot and jitter > 0:
                 rng = np.random.default_rng(42)
                 ax.scatter(rng.uniform(-0.18, 0.18, len(col)), col,
@@ -276,7 +277,8 @@ def qc_metrics_bar(
         ax.set_xticks(x)
         ax.set_xticklabels(truncate_labels(cats, max_len=14),
                            rotation=rotation, ha="right")
-        ax.set_ylabel(metric); ax.set_xlabel(groupby)
+        ax.set_ylabel(metric)
+        ax.set_xlabel(groupby)
         clean_axis(ax)
     fig.tight_layout()
     _finalize_fig(fig, show=show, save=save)
@@ -444,7 +446,8 @@ def _violin_on_axes(ldata, metrics, *, groupby, palette, axes):
             parts = ax.violinplot(col.to_numpy(), positions=[0],
                                   showmeans=True, showmedians=False)
             for b in parts["bodies"]:
-                b.set_facecolor("#1f77b4"); b.set_alpha(0.6)
+                b.set_facecolor("#1f77b4")
+                b.set_alpha(0.6)
             ax.set_xticks([])
         ax.set_ylabel(metric)
         clean_axis(ax)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Iterable, Optional
 
-import mudata
 
 from lrdata import LongData
 from sclr._resolvers import gene_modality
@@ -66,40 +65,39 @@ def sync(
     ref = list(gene.obs_names)
     ref_set = set(ref)
 
-    with mudata.set_options(pull_on_update=False):
+    for name, ad in list(ldata.mod.items()):
+        if name == "gene":
+            continue
+        cur = list(ad.obs_names)
+        if set(cur) != ref_set:
+            only_in_mod = set(cur) - ref_set
+            raise ValueError(
+                f"sync: modality {name!r} has {len(only_in_mod)} cells "
+                f"not in gene; cannot align silently. Re-run the upstream "
+                f"reader, or call `pp.harmonize_barcodes` first."
+            )
+        if cur != ref:
+            dict.__setitem__(ldata.mod, name, ad[ref].copy())
+
+    if obs_keys is not None:
+        for key in obs_keys:
+            if key not in gene.obs.columns:
+                continue
+            col = gene.obs[key]
+            for name, ad in ldata.mod.items():
+                if name == "gene":
+                    continue
+                ad.obs[key] = col.reindex(ad.obs_names)
+
+    if var_align:
+        gene_set = set(gene.var_names)
         for name, ad in list(ldata.mod.items()):
             if name == "gene":
                 continue
-            cur = list(ad.obs_names)
-            if set(cur) != ref_set:
-                only_in_mod = set(cur) - ref_set
-                raise ValueError(
-                    f"sync: modality {name!r} has {len(only_in_mod)} cells "
-                    f"not in gene; cannot align silently. Re-run the upstream "
-                    f"reader, or call `pp.harmonize_barcodes` first."
-                )
-            if cur != ref:
-                dict.__setitem__(ldata.mod, name, ad[ref].copy())
+            if "gene_id" not in ad.var.columns:
+                continue
+            keep = ad.var["gene_id"].isin(gene_set).to_numpy()
+            if not keep.all():
+                ad._inplace_subset_var(keep)
 
-        if obs_keys is not None:
-            for key in obs_keys:
-                if key not in gene.obs.columns:
-                    continue
-                col = gene.obs[key]
-                for name, ad in ldata.mod.items():
-                    if name == "gene":
-                        continue
-                    ad.obs[key] = col.reindex(ad.obs_names)
-
-        if var_align:
-            gene_set = set(gene.var_names)
-            for name, ad in list(ldata.mod.items()):
-                if name == "gene":
-                    continue
-                if "gene_id" not in ad.var.columns:
-                    continue
-                keep = ad.var["gene_id"].isin(gene_set).to_numpy()
-                if not keep.all():
-                    ad._inplace_subset_var(keep)
-
-        ldata.update()
+    ldata.update()

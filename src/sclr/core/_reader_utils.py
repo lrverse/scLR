@@ -508,7 +508,6 @@ def _reindex_with_zero_rows(adata: AnnData, target_obs_names: list[str]) -> AnnD
     LongData validation requires obs_name set equality. Returns a NEW
     AnnData; the original is untouched.
     """
-    target_set = set(target_obs_names)
     present = set(adata.obs_names)
     missing = [c for c in target_obs_names if c not in present]
     if not missing:

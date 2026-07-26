@@ -413,7 +413,6 @@ def _order_transcripts(
     explicit: Optional[Sequence[str]],
 ) -> tuple[np.ndarray, list[str]]:
     """Return ``(order_indices, ordered_tx_list)``."""
-    n = len(tx_list)
     if ordering == "explicit":
         if explicit is None:
             raise ValueError(

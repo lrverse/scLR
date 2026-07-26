@@ -102,8 +102,6 @@ def pileup(
 
     distinct_chroms = sites[chrom_col].astype(str).unique().tolist()
     cmap = bam.chrom_map(distinct_chroms)
-    cb_tag = bam.cb_tag
-    ub_tag = bam.ub_tag
     af = bam.af
 
     for site_idx, row in enumerate(sites.itertuples(index=False)):

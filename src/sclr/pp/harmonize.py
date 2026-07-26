@@ -19,7 +19,6 @@ import re
 import warnings
 from typing import Callable, Iterable, Optional
 
-import mudata
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
@@ -131,10 +130,9 @@ def harmonize_barcodes(
 
     if copy:
         ldata = ldata.copy()
-    with mudata.set_options(pull_on_update=False):
-        for name, index in todo.items():
-            ldata.mod[name].obs_names = index
-        ldata.update()
+    for name, index in todo.items():
+        ldata.mod[name].obs_names = index
+    ldata.update()
     return ldata if copy else None
 
 
@@ -239,28 +237,26 @@ def harmonize_ids(
     # Phase 1 — collapse (sum + drop) any modality whose ids stop being
     # unique after ``transform``. Names are NOT changed here, so the edit is
     # a pure filter that ``MuData.update`` can reconcile by name.
-    with mudata.set_options(pull_on_update=False):
-        collapsed = False
-        for name in targets:
-            ad = ldata.mod[name]
-            new_names = [transform(v) for v in ad.var_names]
-            if len(set(new_names)) != len(new_names):
-                dict.__setitem__(
-                    ldata.mod, name, _collapse_modality(ad, new_names),
-                )
-                collapsed = True
-        if collapsed:
-            ldata.update()
+    collapsed = False
+    for name in targets:
+        ad = ldata.mod[name]
+        new_names = [transform(v) for v in ad.var_names]
+        if len(set(new_names)) != len(new_names):
+            dict.__setitem__(
+                ldata.mod, name, _collapse_modality(ad, new_names),
+            )
+            collapsed = True
+    if collapsed:
+        ldata.update()
 
     # Phase 2 — pure rename of ``var_names`` across all targets. A rename
     # with an unchanged count is reconcilable; doing it separately from the
     # filter above is what keeps ``MuData.update`` from giving up (it refuses
     # a simultaneous rename + filter).
-    with mudata.set_options(pull_on_update=False):
-        for name in targets:
-            ad = ldata.mod[name]
-            ad.var_names = pd.Index([transform(v) for v in ad.var_names])
-        ldata.update()
+    for name in targets:
+        ad = ldata.mod[name]
+        ad.var_names = pd.Index([transform(v) for v in ad.var_names])
+    ldata.update()
 
     return ldata if copy else None
 
@@ -407,7 +403,6 @@ def qualify_modality_ids(
     if copy:
         ldata = ldata.copy()
     ad = ldata.mod[modality]
-    with mudata.set_options(pull_on_update=False):
-        ad.var_names = prefix + ad.var_names
-        ldata.update()
+    ad.var_names = prefix + ad.var_names
+    ldata.update()
     return ldata if copy else None

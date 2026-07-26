@@ -54,6 +54,7 @@ __all__ = ["editing_pie", "editing_track"]
 
 
 StemColorBy = Literal["mean_ratio", "region", "edit_type"]
+PieMode = Literal["molecule", "cell"]
 
 
 # ---------------------------------------------------------------------------

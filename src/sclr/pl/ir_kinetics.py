@@ -427,8 +427,6 @@ def _compute_event_summaries(
     col_idx = [ev.var_names.get_loc(e) for e in event_ids]
     incl_block = _dense_cols(ev.layers[inc_name], col_idx)
     excl_block = _dense_cols(ev.layers[exc_name], col_idx)
-    total_block = incl_block + excl_block
-
     incl_total = incl_block.sum(axis=0)
     excl_total = excl_block.sum(axis=0)
 

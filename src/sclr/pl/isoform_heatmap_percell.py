@@ -137,7 +137,6 @@ def isoform_heatmap_percell(
     group_series = gene_modality(ldata).obs[groupby]
     group_order = [str(g) for g in ordered_categories(group_series)]
     labels = group_series.astype(object).astype(str).to_numpy()
-    cells = np.asarray(gene_modality(ldata).obs_names)
     ordered_col_idx, ordered_group_labels = _order_columns(
         M=M, labels=labels,
         group_order=group_order,

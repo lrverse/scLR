@@ -6,6 +6,14 @@ plus an ``approximate`` column that carries ``mod['event']``
 event's ψ came from transcript proportions rather than BAM read
 coverage — informative, but less precise than a coverage-based RI ψ.
 
+Nothing in scLR currently writes ``ri_approximate``: the only event
+producer, :func:`pp.compute_psi`, is junction-derived throughout, so it
+leaves the column absent and the ``approximate`` column does not appear.
+The flag exists for a proportion-derived RI producer to set. It is
+deliberately **not** defaulted to False — a column that is always False
+reads as "checked, and this ψ is coverage-based", a claim nothing here
+has verified.
+
 Caveat — RI ψ is not measurable from ``detect_events`` alone
 ------------------------------------------------------------
 ``catalog.detect_events`` gives every RI event an **empty**
@@ -65,7 +73,9 @@ def intron_retention(
     The :func:`tl.dsplice` payload at
     ``ldata.mod["event"].uns[key_added]``, whose ``tables["results"]``
     gains an ``approximate`` column when ``mod['event'].var`` carries
-    ``ri_approximate`` (it is absent otherwise). Read the module
+    ``ri_approximate``. :func:`pp.compute_psi` does not write that
+    column — its ψ is junction-derived by construction — so the column
+    appears only if a coverage-based RI producer set it. Read the module
     docstring before interpreting an empty table.
     """
     if copy:

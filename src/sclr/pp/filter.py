@@ -14,13 +14,13 @@ from __future__ import annotations
 
 from typing import Optional
 
-import mudata
 import numpy as np
 import pandas as pd
 from anndata import AnnData
 
 from lrdata import LongData
 from sclr._resolvers import gene_modality, resolve_modality
+from sclr.pp.qc import invalidate_qc
 from sclr.pp._utils import (
     n_nonzero_per_col,
     n_nonzero_per_row,
@@ -165,8 +165,10 @@ def filter_genes(
     Rewrites ``mod['gene'].var`` / ``.X`` only: the cell axis, every other
     modality and :attr:`LongData.catalog` are untouched. Per-cell QC columns
     written by :func:`compute_qc` (``n_genes``, ``total_counts_gene``,
-    ``pct_mito``, …) are **not** recomputed and go stale as soon as this
-    drops a gene — re-run :func:`compute_qc` if you depend on them.
+    ``pct_mito``) summarise the gene matrix as it was, so dropping a gene
+    invalidates them: they are **removed** with a :class:`UserWarning`
+    rather than left to be read as if still true. Re-run
+    :func:`compute_qc` if you need them.
 
     Parameters
     ----------
@@ -221,6 +223,7 @@ def filter_genes(
     if whitelist_ir:
         keep_var |= _ir_whitelist(ldata, ad, ir_biotype_keywords)
     _apply_var_mask(ad, keep_var, caller="filter_genes")
+    invalidate_qc(ldata, "gene", caller="pp.filter_genes")
     return ldata if copy else None
 
 
@@ -243,8 +246,9 @@ def filter_transcripts(
     :attr:`LongData.catalog` is left alone, so ``catalog.transcripts`` /
     ``tx2junctions`` still describe the pre-filter universe. Per-cell QC
     columns from :func:`compute_qc` (``n_transcripts``,
-    ``total_counts_transcript``, ``full_length_ratio``) go stale once a
-    transcript is dropped; re-run :func:`compute_qc` if you depend on them.
+    ``total_counts_transcript``, ``full_length_ratio``) are invalidated
+    once a transcript is dropped, so they are **removed** with a
+    :class:`UserWarning`; re-run :func:`compute_qc` if you need them.
 
     Parameters
     ----------
@@ -315,6 +319,7 @@ def filter_transcripts(
             )
         keep_var &= ~ad.var[sqanti_col].astype(str).isin(drop_sqanti).to_numpy()
     _apply_var_mask(ad, keep_var, caller="filter_transcripts")
+    invalidate_qc(ldata, "transcript", caller="pp.filter_transcripts")
     return ldata if copy else None
 
 
@@ -338,8 +343,9 @@ def filter_junctions(
     ``catalog.detect_events()`` does not help — the catalog is derived from
     the annotation, not from what survived here — so filter junctions
     conservatively when PSI is downstream. The per-cell ``n_junctions`` /
-    ``total_counts_junction`` columns written by :func:`compute_qc` go stale
-    as soon as a junction is dropped; re-run it if you depend on them.
+    ``total_counts_junction`` columns written by :func:`compute_qc` are
+    invalidated as soon as a junction is dropped, so they are **removed**
+    with a :class:`UserWarning`; re-run it if you need them.
 
     Parameters
     ----------
@@ -390,6 +396,7 @@ def filter_junctions(
             caller="filter_junctions", kwarg="drop_novel=True",
         )
     _apply_var_mask(jc, keep_var, caller="filter_junctions")
+    invalidate_qc(ldata, "junction", caller="pp.filter_junctions")
     return ldata if copy else None
 
 
@@ -483,10 +490,9 @@ def _apply_obs_mask(
             f"(ldata.mod[{name!r}] = ldata.mod[{name!r}]) to let "
             f"AlignedModDict realign it, then retry."
         )
-    with mudata.set_options(pull_on_update=False):
-        for ad in ldata.mod.values():
-            ad._inplace_subset_obs(mask)
-        ldata.update()
+    for ad in ldata.mod.values():
+        ad._inplace_subset_obs(mask)
+    ldata.update()
 
 
 def _apply_var_mask(ad: AnnData, mask: np.ndarray, *, caller: str) -> None:

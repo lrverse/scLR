@@ -138,18 +138,22 @@ def read_stack(
             clustered = _keep_top_clusters(clustered, max_clusters_per_group)
         rows_per_label[label] = _cap_per_cluster(clustered, max_reads_per_cluster)
 
-    surviving = [l for l in labels if len(rows_per_label[l]) >= min_reads_per_group]
+    surviving = [
+        lab for lab in labels if len(rows_per_label[lab]) >= min_reads_per_group
+    ]
     if max_groups is not None and len(surviving) > max_groups:
-        surviving = sorted(surviving, key=lambda l: -len(rows_per_label[l]))[:max_groups]
-        order = {l: i for i, l in enumerate(labels)}
-        surviving.sort(key=lambda l: order[l])
+        surviving = sorted(
+            surviving, key=lambda lab: -len(rows_per_label[lab]),
+        )[:max_groups]
+        order = {lab: i for i, lab in enumerate(labels)}
+        surviving.sort(key=lambda lab: order[lab])
     labels = surviving
     if not labels:
         raise ValueError(
             f"pl.read_stack: no group reached min_reads_per_group={min_reads_per_group} "
             f"at gene {gene!r}. Lower the threshold or drop groupby."
         )
-    if sum(len(rows_per_label[l]) for l in labels) == 0:
+    if sum(len(rows_per_label[lab]) for lab in labels) == 0:
         raise ValueError(f"pl.read_stack: no reads found at {gene!r} across all groups.")
 
     return _assemble_read_stack(

@@ -97,7 +97,6 @@ def compute_side_bar_matrix(
         )
 
     # Subset to requested tx_ids in given order; missing → NaN.
-    present = [t for t in tx_ids if t in df.columns]
     out = df.reindex(columns=list(tx_ids))
     # Preserve group order from ldata.mod['gene'].obs[groupby] categorical
     # ordering if available (else lexicographic by default).

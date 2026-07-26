@@ -72,8 +72,8 @@ warning)::
             column, and lrdata's writer already JSON-encodes them there)
             plus 'coverage_min' (floor of the per-event min over cells
             of ``total``), 'psi_incomputable',
-            'n_inclusion_junctions_present',
-            'n_exclusion_junctions_present' and 'ri_approximate'
+            'n_inclusion_junctions_present' and
+            'n_exclusion_junctions_present'
     uns     'psi_params' — event_types, min_total and the *resolved*
             junction_id_convention
 """
@@ -84,7 +84,6 @@ import warnings
 from itertools import chain
 from typing import Iterable, Literal, Optional
 
-import mudata
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
@@ -236,8 +235,6 @@ def compute_psi(
     var["n_inclusion_junctions_present"] = n_incl
     var["n_exclusion_junctions_present"] = n_excl
     var["psi_incomputable"] = ~computable
-    if "ri_approximate" not in var.columns:
-        var["ri_approximate"] = np.zeros(len(var), dtype=bool)
 
     ev_ad = AnnData(
         X=psi,
@@ -261,9 +258,8 @@ def compute_psi(
             stacklevel=2,
         )
 
-    with mudata.set_options(pull_on_update=False):
-        ldata.mod["event"] = ev_ad
-        ldata.update()
+    ldata.mod["event"] = ev_ad
+    ldata.update()
 
     return ldata if copy else None
 

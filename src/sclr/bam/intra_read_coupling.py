@@ -73,6 +73,7 @@ from sclr.bam._bc import build_bam_bc_to_cell_from_obs
 from sclr.bam._resolve import resolve_bam_slices
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
+from sclr.bam._blocks import aligned_blocks
 from sclr.bam.junction import _iter_introns
 from lrdata import LongData
 
@@ -431,9 +432,9 @@ def _walk_one_bam(
                 # 0-based half-open → 1-based intronic inclusive
                 read_introns_1b.add((s_0b + 1, e_0b_excl))
 
-            # Read's aligned blocks (for RI continuous-coverage test).
-            # pysam returns half-open 0-based [(b_start, b_end), ...].
-            blocks = read.get_blocks() or []
+            # Read's aligned blocks (for the RI continuous-coverage test),
+            # split on the same N threshold _iter_introns used above.
+            blocks = aligned_blocks(read, min_intron_size=min_intron_size)
 
             # Score each event
             status_vec = np.full(len(event_specs), _STATUS_NA, dtype=np.int8)
@@ -797,7 +798,7 @@ def collect_read_event_matrix(
                 read_introns_1b: set[tuple[int, int]] = set()
                 for s_0b, e_0b_excl, _ in _iter_introns(read, min_intron_size):
                     read_introns_1b.add((s_0b + 1, e_0b_excl))
-                blocks = read.get_blocks() or []
+                blocks = aligned_blocks(read, min_intron_size=min_intron_size)
 
                 vec = np.full(len(specs), np.nan, dtype=np.float64)
                 for k, spec in enumerate(specs):

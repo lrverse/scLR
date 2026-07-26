@@ -129,6 +129,17 @@ class TestComputePsi:
         assert "inclusion" in ldata_for_psi.mod["event"].layers
         assert "exclusion" in ldata_for_psi.mod["event"].layers
 
+    def test_no_ri_approximate_column(self, ldata_for_psi):
+        """ψ here is junction-derived, so the flag has nothing to report.
+
+        Writing it as all-False would read as "checked, and this ψ is
+        coverage-based" — a claim compute_psi cannot make. Absent instead,
+        which is what makes tl.intron_retention's ``approximate`` column a
+        real signal when some producer does set it.
+        """
+        pp.compute_psi(ldata_for_psi, min_total=0)
+        assert "ri_approximate" not in ldata_for_psi.mod["event"].var.columns
+
     def test_se_psi_is_transcript_proportion_not_double_counted(
         self, real_se_catalog
     ):

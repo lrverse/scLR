@@ -31,7 +31,6 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 from matplotlib.axes import Axes
-from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
 from scipy.signal import savgol_filter
@@ -505,7 +504,6 @@ def traj_switch_heatmap(
         raise ValueError(
             "pl.traj_switch_heatmap: transcript modality lacks var['gene_id']."
         )
-    var_gene = tx_ad.var["gene_id"].astype(str).to_numpy()
     pt_all = gene_modality(ldata).obs[pseudotime_key].to_numpy(dtype=np.float64)
 
     pt_cells = pt_all[cell_mask]
@@ -609,9 +607,7 @@ def traj_switch_heatmap(
     ax.tick_params(axis="x", labelsize=6.5)
 
     if colorbar:
-        sm = ScalarMappable(cmap=resolve_cmap(cmap), norm=norm)
-        sm.set_array([])
-        cbar = fig.colorbar(sm, ax=ax, fraction=0.025, pad=0.02)
+        cbar = fig.colorbar(im, ax=ax, fraction=0.025, pad=0.02)
         cbar.set_label("π challenger", fontsize=7)
         cbar.ax.tick_params(labelsize=6.5)
 

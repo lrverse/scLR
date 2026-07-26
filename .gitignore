@@ -52,3 +52,6 @@ ENV/
 .DS_Store
 Thumbs.db
 *.log
+
+# --- Jupyter ---
+.ipynb_checkpoints/

@@ -142,7 +142,6 @@ def coverage(
 
     d_min, d_max = mapper.display_extent
     bin_edges_disp = np.linspace(d_min, d_max, n_bins + 1)
-    bin_edges_gen = mapper.to_genomic_array(bin_edges_disp)
     bin_centers_disp = 0.5 * (bin_edges_disp[:-1] + bin_edges_disp[1:])
 
     densities: dict[str, np.ndarray] = {}

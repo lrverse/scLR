@@ -35,6 +35,7 @@ from anndata import AnnData
 from mudata import MuData
 
 from lrdata import LongData
+from sclr.pp.qc import invalidate_qc
 
 from sclr._resolvers import resolve_modality
 
@@ -131,6 +132,8 @@ def normalize_total(
             resolve_modality(data, modality), target_sum=target_sum,
             layer=layer, key_added=key_added, inplace=True,
         )
+        if layer is None:
+            invalidate_qc(data, modality, caller="pp.normalize_total")
         return data if copy else None
 
     if isinstance(data, MuData):
@@ -200,6 +203,8 @@ def log1p(
         if copy:
             data = data.copy()
         _log1p_inplace(resolve_modality(data, modality), layer=layer, base=base)
+        if layer is None:
+            invalidate_qc(data, modality, caller="pp.log1p")
         return data if copy else None
 
     if isinstance(data, MuData):
@@ -305,6 +310,8 @@ def normalize_clr(
             resolve_modality(data, modality), layer=layer, axis=axis,
             pseudocount=pseudocount, inplace=True,
         )
+        if layer is None:
+            invalidate_qc(data, modality, caller="pp.normalize_clr")
         return data if copy else None
 
     if isinstance(data, MuData):

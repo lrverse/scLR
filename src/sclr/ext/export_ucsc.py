@@ -18,6 +18,7 @@ from lrdata import LongData
 from sclr._resolvers import gene_modality
 from sclr.bam import (
     BamSlice,
+    aligned_blocks,
     build_bam_bc_to_cell,
     open_bam,
     require_pysam,
@@ -257,11 +258,7 @@ def _compute_coverage(
             ref = read.reference_name
             if ref not in out:
                 continue
-            try:
-                blocks = read.get_blocks()
-            except Exception:
-                continue
-            for b_start, b_end in blocks:
+            for b_start, b_end in aligned_blocks(read):
                 lo = b_start // bin_size
                 hi = b_end // bin_size
                 out[ref][lo : hi + 1] += 1.0

@@ -36,16 +36,21 @@ the matrix it was computed from, so:
 - **Cell filtering keeps them valid.** :func:`sclr.pp.filter_cells` (and
   any ``ldata[mask]`` subset) only drops rows; the surviving values are
   unchanged and still correct.
-- **Feature filtering makes them stale.** After
+- **Feature filtering invalidates them.** After
   :func:`sclr.pp.filter_genes` / :func:`sclr.pp.filter_transcripts` /
   :func:`sclr.pp.filter_junctions` the counts no longer sum over the
   features still present — re-run :func:`compute_qc`.
-- **Normalization makes them meaningless.** Run :func:`compute_qc` on raw
-  counts, before :func:`sclr.pp.normalize_total` / :func:`sclr.pp.log1p`;
-  re-running it afterwards would report normalized "counts".
+- **Normalization invalidates them.** Run :func:`compute_qc` on raw
+  counts, before :func:`sclr.pp.normalize_total` / :func:`sclr.pp.log1p` /
+  :func:`sclr.pp.normalize_clr`; re-running it afterwards would report
+  normalized "counts".
 
-Nothing enforces this: the columns carry no provenance stamp, and a
-stale ``pct_mito`` will be used by ``filter_cells`` without complaint.
+Both are enforced. Each of those operations calls :func:`invalidate_qc`
+for the modality it rewrote, which **drops** the affected columns and
+warns — so a stale ``pct_mito`` can no longer reach ``filter_cells``
+unnoticed. Only the matrix that actually changed counts: writing to a
+``layer=`` leaves ``X``-derived columns alone, and cell filtering
+(:func:`sclr.pp.filter_cells`, ``ldata[mask]``) invalidates nothing.
 """
 
 from __future__ import annotations
@@ -61,6 +66,17 @@ from anndata import AnnData
 from lrdata import LongData
 from sclr._resolvers import gene_modality
 from sclr.pp._utils import n_nonzero_per_row, sum_per_row
+
+#: Which ``mod['gene'].obs`` column summarises which modality's matrix.
+#: :func:`invalidate_qc` consults this when that matrix changes; keep it in
+#: step with what :func:`compute_qc` writes.
+QC_COLUMNS: dict[str, tuple[str, ...]] = {
+    "gene": ("n_genes", "total_counts_gene", "pct_mito"),
+    "transcript": (
+        "n_transcripts", "total_counts_transcript", "full_length_ratio",
+    ),
+    "junction": ("n_junctions", "total_counts_junction"),
+}
 
 
 def compute_qc(
@@ -159,6 +175,46 @@ def compute_qc(
         gene.obs["total_counts_junction"] = sum_per_row(jc.X).astype(np.float64)
 
     return ldata if copy else None
+
+
+def invalidate_qc(ldata: LongData, modality: str, *, caller: str) -> None:
+    """Drop the QC columns a change to ``mod[modality]``'s matrix invalidated.
+
+    Every column :func:`compute_qc` writes is a per-cell reduction over one
+    modality's matrix, so rewriting that matrix — filtering its features,
+    rescaling or log-transforming its values — leaves the column describing
+    a matrix that no longer exists. The numbers stay plausible, which is
+    what makes them dangerous: :func:`filter_cells` would happily threshold
+    on a stale ``pct_mito``.
+
+    Dropping is deliberate rather than recomputing. Recomputation is only
+    meaningful for a feature filter; after :func:`normalize_total` or
+    :func:`log1p` a recomputed ``total_counts_gene`` would report the sum
+    of normalized values, which is not a count at all. Removal turns a
+    silent wrong number into an obvious absence, and re-running
+    :func:`compute_qc` is the one-line remedy where it makes sense.
+
+    A no-op when the columns were never computed, so preprocessing that
+    skipped :func:`compute_qc` is unaffected. Invalidation is per modality
+    and covers that modality's layers as well as its ``X`` — conservative
+    by one case (rescaling ``transcript.X`` also drops
+    ``full_length_ratio``, which is derived from a layer), and the cost of
+    that is a recompute rather than a wrong answer.
+    """
+    if "gene" not in ldata.mod:
+        return
+    obs = ldata.mod["gene"].obs
+    stale = [c for c in QC_COLUMNS.get(modality, ()) if c in obs.columns]
+    if not stale:
+        return
+    obs.drop(columns=stale, inplace=True)
+    warnings.warn(
+        f"{caller}: dropped per-cell QC column(s) {stale} from "
+        f"mod['gene'].obs — they summarise mod[{modality!r}] as it was "
+        f"before this call. Re-run pp.compute_qc(ldata) if you need them.",
+        UserWarning,
+        stacklevel=3,
+    )
 
 
 # ---------------------------------------------------------------------------
