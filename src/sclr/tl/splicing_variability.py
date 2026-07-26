@@ -139,6 +139,7 @@ def splicing_variability(
     on: Literal["transcript"] = "transcript",
     method: Literal["dm_lrt"] = "dm_lrt",
     counts_layer: Optional[str] = None,
+    allow_fractional_counts: bool = False,
     min_total_count: int = 3,
     min_cells_per_group: int = 10,
     fdr_threshold: float = 0.05,
@@ -179,6 +180,12 @@ def splicing_variability(
     counts_layer
         ``None`` (default) reads ``tx.X``; a string reads
         ``tx.layers[counts_layer]``. Validated as count-like.
+    allow_fractional_counts
+        Accept non-integer counts. Off by default, so a layer that was
+        normalised by mistake is caught rather than tested. Turn it on
+        for EM output (oarfish / lr_kallisto ``em_counts``): the DM
+        likelihood is defined on non-negative reals, so the LRT
+        evaluates fractional counts exactly as intended.
     min_total_count, min_cells_per_group, fdr_threshold
         Cascade thresholds documented above.
     coordination_filter
@@ -251,6 +258,7 @@ def splicing_variability(
     counts = resolve_counts_matrix(
         tx_ad, counts_layer, caller="tl.splicing_variability",
         require_nonnegative_int=True,
+        allow_fractional=allow_fractional_counts,
     )
     gene_groups = resolve_gene_groups(tx_ad)
     labels = resolve_obs_groups(ldata, groupby, modality="transcript").astype(str).to_numpy()
@@ -364,6 +372,7 @@ def splicing_variability(
             "fdr_threshold": fdr_threshold,
             "coordination_filter": coordination_filter,
             "classify": classify,
+            "allow_fractional_counts": allow_fractional_counts,
         },
         tables=tables,
         source_modality="transcript",

@@ -58,6 +58,7 @@ def alt_tss_test(
     min_reads: int = 10,
     min_sites_per_gene: int = 2,
     top_k_sites: int = 10,
+    allow_fractional_counts: bool = False,
     key_added: str = "alt_tss",
     copy: bool = False,
 ) -> Optional[LongData]:
@@ -82,7 +83,9 @@ def alt_tss_test(
         gene_id_hint=_GENE_ID_HINT,
         method=method, reference=reference, layer=layer,
         min_reads=min_reads, min_sites_per_gene=min_sites_per_gene,
-        top_k_sites=top_k_sites, key_added=key_added, copy=copy,
+        top_k_sites=top_k_sites,
+        allow_fractional_counts=allow_fractional_counts,
+        key_added=key_added, copy=copy,
     )
 
 
@@ -96,6 +99,7 @@ def alt_tes_test(
     min_reads: int = 10,
     min_sites_per_gene: int = 2,
     top_k_sites: int = 10,
+    allow_fractional_counts: bool = False,
     key_added: str = "alt_tes",
     copy: bool = False,
 ) -> Optional[LongData]:
@@ -112,5 +116,7 @@ def alt_tes_test(
         gene_id_hint=_GENE_ID_HINT,
         method=method, reference=reference, layer=layer,
         min_reads=min_reads, min_sites_per_gene=min_sites_per_gene,
-        top_k_sites=top_k_sites, key_added=key_added, copy=copy,
+        top_k_sites=top_k_sites,
+        allow_fractional_counts=allow_fractional_counts,
+        key_added=key_added, copy=copy,
     )

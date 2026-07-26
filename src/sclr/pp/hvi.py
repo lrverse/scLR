@@ -15,7 +15,8 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from lrdata import LongData
-from sclr._resolvers import gene_modality
+from sclr._resolvers import gene_modality, resolve_gene_groups
+from sclr._stats._usage import nan_undetected_composition
 
 
 def highly_variable_isoforms(
@@ -78,9 +79,17 @@ def highly_variable_isoforms(
 
     NaN semantics
     -------------
-    The scored layer may legitimately carry NaN — a PSI-like layer is
-    NaN wherever coverage was insufficient. Variance is therefore taken
-    with :func:`numpy.nanvar`, i.e. **pairwise-complete per feature**:
+    ``compositional_variance`` expects a **per-gene composition** layer
+    (what :func:`sclr.pp.normalize_proportion` writes). That layer stores
+    ``0.0``, not NaN, where a cell never detected the gene, so the zeros
+    are decoded back to NaN — via
+    :func:`sclr._stats._usage.nan_undetected_composition` — before
+    anything is scored. Without that step a transcript's variance would
+    be driven by how often its gene is undetected instead of by how
+    variable its usage is among the cells that saw it.
+
+    Variance is then taken with :func:`numpy.nanvar`, i.e.
+    **pairwise-complete per feature**:
     each transcript is scored on however many cells actually observed
     it, with no shared-cell requirement across transcripts and no
     penalty for being observed in few cells. A transcript observed in
@@ -127,7 +136,15 @@ def highly_variable_isoforms(
                 "pp.normalize_proportion(...) first."
             )
         L = adata.layers[layer]
-        arr = L.toarray() if sp.issparse(L) else np.asarray(L)
+        # The layer stores 0.0 where a cell never detected the gene. Left
+        # as-is those zeros enter the variance as real observations, so a
+        # transcript's score would track how often its gene is undetected
+        # rather than how variable its usage is.
+        arr = nan_undetected_composition(
+            L.toarray() if sp.issparse(L) else np.asarray(L),
+            resolve_gene_groups(adata),
+            caller=f"pp.highly_variable_isoforms(layer={layer!r})",
+        )
         unobserved = np.isnan(arr).all(axis=0)
         if unobserved.any():
             scores = np.full(adata.n_vars, -np.inf, dtype=np.float64)

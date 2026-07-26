@@ -11,7 +11,7 @@ at all.
 
 from __future__ import annotations
 
-from typing import Optional, Sequence
+from typing import Mapping, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -25,7 +25,90 @@ __all__ = [
     "jsd_squared",
     "is_dominant_switched",
     "gene_passes_coordination_filter",
+    "nan_undetected_composition",
 ]
+
+
+def nan_undetected_composition(
+    proportions: np.ndarray,
+    gene_groups: Mapping[str, np.ndarray],
+    *,
+    caller: str,
+) -> np.ndarray:
+    """Return a copy of a composition matrix with undetected blocks NaN'd.
+
+    :func:`sclr.pp.normalize_proportion` writes ``0.0``, not NaN, for a
+    ``(cell, gene)`` the cell never detected, so the layer stays a plain
+    non-negative float block that preserves the input's zero pattern.
+    Per entry that is ambiguous; per ``(cell, gene)`` block it is not,
+    since a gene's transcripts total exactly 0 there and something
+    positive everywhere else. The encoding is lossless, but it is not
+    what the statistics want: a cell that never saw the gene has no
+    isoform composition to contribute, and averaging its zeros in biases
+    every downstream π toward 0 in proportion to how often the gene goes
+    undetected.
+
+    This is the decoder. ``gene_groups`` is the usual
+    :func:`sclr._resolvers.resolve_gene_groups` mapping, which partitions
+    the columns exactly as ``normalize_proportion`` did when it wrote the
+    layer. Every ``(cell, gene)`` block whose entries sum to 0 comes back
+    as NaN, so the NaN-aware
+    reductions downstream — :func:`numpy.nanvar`, the pairwise-complete
+    means, the Welch t-test — see "not measured" where the layer stores
+    "measured as nothing".
+
+    A ``pseudocount > 0`` composition has no undetected blocks by
+    construction (every gene gets the smoothed prior), so it round-trips
+    unchanged — correctly, since the pseudocount is a claim that the
+    absent cells should be treated as uninformative rather than dropped.
+
+    The test is ``block sum > 0``, not ``block sum == 1``, and that is
+    deliberate. Dropping columns after normalising
+    (:func:`sclr.pp.filter_transcripts`) leaves the survivors summing to
+    less than 1 while still describing shares of the gene, and a
+    ``pseudocount`` layer sums to 1 everywhere. Only an exact 0 means
+    "nothing was measured here" — which also makes the decode correct on
+    a raw counts matrix, where a zero block means the same thing.
+
+    Raises
+    ------
+    ValueError
+        The matrix holds negative values. Summing a gene's entries is
+        then meaningless as a detection test — a centred layer (CLR)
+        can sum to 0 across a gene that was fully observed — so it is
+        refused rather than silently NaN'd out.
+    """
+    arr = np.array(proportions, dtype=np.float64, copy=True)
+    n_cols = arr.shape[1]
+    if np.nanmin(arr, initial=0.0) < 0.0:
+        raise ValueError(
+            f"{caller}: the matrix is not a per-gene composition — it "
+            f"holds negative values (min {float(np.nanmin(arr))!r}). Pass "
+            "the layer written by pp.normalize_proportion, not a CLR- or "
+            "otherwise centred one."
+        )
+    if not gene_groups or n_cols == 0:
+        return arr
+
+    gene_codes = np.full(n_cols, -1, dtype=np.int64)
+    for code, idx in enumerate(gene_groups.values()):
+        gene_codes[idx] = code
+    if (gene_codes < 0).any():
+        raise ValueError(
+            f"{caller}: gene_groups covers {int((gene_codes >= 0).sum())} of "
+            f"{n_cols} columns; every column must belong to a gene for the "
+            "per-gene totals to mean anything."
+        )
+    n_genes = len(gene_groups)
+    incidence = sp.csr_matrix(
+        (np.ones(n_cols), gene_codes, np.arange(n_cols + 1)),
+        shape=(n_cols, n_genes),
+    )
+
+    block_sums = arr @ incidence
+    arr[~(block_sums > 0)[:, gene_codes]] = np.nan
+    return arr
+
 
 def _get_layer(adata: AnnData, layer: Optional[str]) -> np.ndarray:
     """Pull a 2D float array from ``adata.X`` (layer=None) or layer."""

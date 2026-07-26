@@ -72,6 +72,7 @@ def differential_variability(
     on: Literal["transcript"] = "transcript",
     method: Literal["delta_rho_perm"] = "delta_rho_perm",
     counts_layer: Optional[str] = None,
+    allow_fractional_counts: bool = False,
     min_total_count: int = 3,
     min_cells_per_group: int = 30,
     n_perms: int = 200,
@@ -98,6 +99,12 @@ def differential_variability(
         Currently only ``"delta_rho_perm"``.
     counts_layer, min_total_count, min_cells_per_group
         Per-gene filtering thresholds.
+    allow_fractional_counts
+        Accept non-integer counts. Off by default, so a layer that was
+        normalised by mistake is caught rather than tested. Turn it on
+        for EM output (oarfish / lr_kallisto ``em_counts``): ρ comes
+        from a DM fit, which is defined on non-negative reals, and the
+        null permutes cell labels rather than resampling counts.
     n_perms
         Number of label permutations for the null. Bumping helps
         small-p resolution but costs linearly in the per-gene DM fit
@@ -160,6 +167,7 @@ def differential_variability(
     counts = resolve_counts_matrix(
         tx_ad, counts_layer, caller="tl.differential_variability",
         require_nonnegative_int=True,
+        allow_fractional=allow_fractional_counts,
     )
     gene_groups = resolve_gene_groups(tx_ad)
     labels = resolve_group_labels(
@@ -280,6 +288,7 @@ def differential_variability(
             "group_a": group_a, "group_b": group_b,
             "on": on, "method": method,
             "counts_layer": counts_layer,
+            "allow_fractional_counts": allow_fractional_counts,
             "min_total_count": min_total_count,
             "min_cells_per_group": min_cells_per_group,
             "n_perms": n_perms,

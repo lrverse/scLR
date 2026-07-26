@@ -340,15 +340,29 @@ def normalize_proportion(
     where ``p = pseudocount`` and ``gene(t)`` is the gene that transcript
     ``t`` belongs to, read from ``var["gene_id"]``.
 
-    **Unobserved (cell, gene) pairs are written as 0.0, not NaN.** With
-    the default ``pseudocount=0`` a cell with zero counts for a whole
-    gene has an undefined composition; this function writes ``0.0``, so
-    "this isoform is 0% of its gene" and "this gene was not detected in
-    this cell" are *indistinguishable* in the output layer. Consumers
-    that must tell them apart (e.g. averaging proportions across cells)
-    have to re-derive the per-gene totals from the counts matrix and
-    mask the empty cells themselves — ``tl.dtu`` / ``tl.switch`` read
-    counts, not this layer, for exactly that reason.
+    **Undetected (cell, gene) pairs are written as 0.0, not NaN** — a
+    cell with zero counts for a whole gene has no composition, and this
+    writes zeros rather than NaN so that ``pseudocount=0`` preserves the
+    input's sparsity pattern exactly and the layer stays a plain
+    non-negative float block.
+
+    Per *entry* that is ambiguous — ``0.0`` reads the same for "this
+    isoform is 0% of its gene" as for "this gene was not detected here".
+    Per *(cell, gene) block* it is not: a detected gene's transcripts
+    sum to exactly 1 and an undetected gene's sum to exactly 0, so the
+    distinction is fully recoverable from the layer alone, with no need
+    to go back to the counts.
+    :func:`sclr._stats._usage.nan_undetected_composition` is that
+    decoder, and every consumer that averages or scores proportions
+    across cells (:func:`sclr.tl.switch`,
+    :func:`sclr.pp.highly_variable_isoforms`) runs it first. Anything
+    reading this layer directly must do the same, or undetected cells
+    will be averaged in as genuine zeros.
+
+    ``pseudocount > 0`` gives every gene a uniform prior, so no block
+    sums to 0 and the distinction is deliberately gone: the smoothing is
+    itself a claim that undetected cells should count as uninformative
+    rather than be dropped.
 
     **Intentional deviation from scanpy/muon convention.** Unlike
     :func:`normalize_total` / :func:`log1p` / :func:`normalize_clr` which

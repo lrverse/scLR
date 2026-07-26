@@ -67,6 +67,7 @@ def apa_test(
     min_reads: int = 10,
     min_sites_per_gene: int = 2,
     top_k_sites: int = 10,
+    allow_fractional_counts: bool = False,
     key_added: str = "apa_test",
     copy: bool = False,
 ) -> Optional[LongData]:
@@ -92,9 +93,9 @@ def apa_test(
         ``None`` → all unordered pairs.
     layer
         Layer on ``mod["apa"]`` to read counts from. ``None`` (default)
-        reads ``.X``. Must hold non-negative integer-like counts
-        (fractional EM counts are accepted); ``"proportion"`` /
-        ``"log1p"`` layers are rejected by the count gate.
+        reads ``.X``. Must hold non-negative whole counts; ``"proportion"``
+        / ``"log1p"`` layers are rejected by the count gate. SCALPEL's
+        fractional EM counts need ``allow_fractional_counts=True``.
     min_reads
         Minimum total counts at the gene IN EACH GROUP. Genes below
         threshold on either side are skipped for that comparison and
@@ -108,6 +109,13 @@ def apa_test(
         Only used when ``method="fisher"``: cap the contingency table
         at top-K sites by pooled count, plus an "other" residual
         column (same convention as :func:`sclr.tl.die`).
+    allow_fractional_counts
+        Accept non-integer counts. Off by default: the integer check is
+        what catches a layer that was normalised by mistake. Turn it on
+        for SCALPEL / EM output, whose fractions come from splitting a
+        read across sites — the Dirichlet-Multinomial likelihood is
+        defined on non-negative reals and evaluates it exactly. Rejected
+        with ``method="fisher"``, whose kernel rounds to whole reads.
     key_added
         Key under which results land: ``ldata.mod["apa"].uns[key_added]``.
     copy
@@ -144,7 +152,9 @@ def apa_test(
         ),
         method=method, reference=reference, layer=layer,
         min_reads=min_reads, min_sites_per_gene=min_sites_per_gene,
-        top_k_sites=top_k_sites, key_added=key_added, copy=copy,
+        top_k_sites=top_k_sites,
+        allow_fractional_counts=allow_fractional_counts,
+        key_added=key_added, copy=copy,
     )
 
 

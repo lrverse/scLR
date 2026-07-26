@@ -82,6 +82,7 @@ def isoform_state(
     ldata: LongData,
     *,
     counts_layer: Optional[str] = None,
+    allow_fractional_counts: bool = False,
     min_total_count: int = 3,
     coordination_filter: bool = False,
     key_added: str = "isoform_state",
@@ -112,6 +113,12 @@ def isoform_state(
         ``tx.layers[counts_layer]``. Validated as count-like by
         :func:`sclr._resolvers.resolve_counts_matrix` — passing a
         proportion / log1p / clr layer raises.
+    allow_fractional_counts
+        Accept non-integer counts. Off by default, so a normalised layer
+        is caught rather than summarised. Turn it on for EM output
+        (oarfish / lr_kallisto ``em_counts``): every statistic here —
+        dominant transcript, its fraction, the entropy — is a ratio of
+        sums and is well defined on non-negative reals.
     min_total_count
         Per-(cell, gene) count threshold below which the cell is NaN
         in the dominant-fraction / entropy matrices. It gates only those
@@ -154,6 +161,7 @@ def isoform_state(
     resolve_counts_matrix(
         tx_ad, counts_layer, caller="pp.isoform_state",
         require_nonnegative_int=True,
+        allow_fractional=allow_fractional_counts,
     )
     gene_groups = resolve_gene_groups(tx_ad)
 
@@ -178,6 +186,7 @@ def isoform_state(
         key_added,
         params={
             "counts_layer": counts_layer,
+            "allow_fractional_counts": allow_fractional_counts,
             "min_total_count": min_total_count,
             "coordination_filter": coordination_filter,
             "layer_added": layer_added,

@@ -130,6 +130,7 @@ def resolve_counts_matrix(
     *,
     caller: str,
     require_nonnegative_int: bool = True,
+    allow_fractional: bool = False,
 ) -> np.ndarray:
     """Resolve a count matrix for a count-based statistical test.
 
@@ -144,6 +145,14 @@ def resolve_counts_matrix(
     integer-like (``abs(x - round(x)) < 1e-9``). Float layers like
     ``"proportion"`` or ``"log1p"`` are rejected with a precise error,
     never silently coerced.
+
+    ``allow_fractional=True`` keeps the non-negativity check but drops
+    the integer one, for EM output (oarfish, lr_kallisto) that is counts
+    by construction and fractional only because a multi-mapping read was
+    split. **It must never be set from inside the library on a caller's
+    behalf**: integrality is the one signal that catches a matrix
+    normalised in place — the accident this gate exists for — so
+    relaxing it has to be the user's stated intent, not an inference.
     """
     if counts_layer is None:
         X = adata.X
@@ -165,14 +174,19 @@ def resolve_counts_matrix(
         # proportional to the value, so a 0.5 deviation passes as
         # "integer-like" above ~1e5 while 3.7 is rejected. The gate has to
         # mean the same thing at every expression level.
-        if arr.size > 0 and not np.allclose(arr, np.round(arr), rtol=0, atol=1e-9):
+        if (
+            not allow_fractional
+            and arr.size > 0
+            and not np.allclose(arr, np.round(arr), rtol=0, atol=1e-9)
+        ):
             bad = arr[~np.isclose(arr, np.round(arr), rtol=0, atol=1e-9)]
             raise ValueError(
                 f"{caller}: counts_layer={counts_layer!r} contains "
                 f"{bad.size} non-integer value(s) (e.g. {bad[0]!r}). "
                 "Count-likelihood tests need whole counts — a proportion / "
-                "log1p / clr layer is not a valid input, and fractional EM "
-                "output (oarfish, lr_kallisto) is not accepted here either."
+                "log1p / clr layer is not a valid input. If this really is "
+                "fractional EM output (oarfish, lr_kallisto), pass "
+                "allow_fractional_counts=True to say so."
             )
     return arr
 

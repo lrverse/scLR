@@ -61,6 +61,7 @@ def _composition_test(
     min_reads: int,
     min_sites_per_gene: int,
     top_k_sites: int,
+    allow_fractional_counts: bool,
     key_added: str,
     copy: bool,
 ) -> Optional[LongData]:
@@ -92,10 +93,21 @@ def _composition_test(
             "{chi2, dirichlet_multinomial, em, fisher}."
         )
 
+    if allow_fractional_counts and method_resolved == "fisher":
+        raise ValueError(
+            f"{caller}: allow_fractional_counts=True is incompatible with "
+            "method='fisher'. Fisher's exact test enumerates hypergeometric "
+            "tables, so the kernel rounds its input to whole reads — "
+            "fractional counts would be silently altered before the test. "
+            "Use method='dirichlet_multinomial' (defined on non-negative "
+            "reals) or round the counts yourself and own the choice."
+        )
+
     # χ² / Fisher / DM are all count-based; the gate rejects
     # proportion / log1p layers instead of silently testing them.
     X = resolve_counts_matrix(
         mod, layer, caller=caller, require_nonnegative_int=True,
+        allow_fractional=allow_fractional_counts,
     )
 
     groups = resolve_group_labels(
@@ -158,6 +170,7 @@ def _composition_test(
             "min_reads": min_reads,
             "min_sites_per_gene": min_sites_per_gene,
             "top_k_sites": top_k_sites,
+            "allow_fractional_counts": allow_fractional_counts,
         },
         tables={"results": df},
         source_modality=modality,

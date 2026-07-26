@@ -128,13 +128,22 @@ def refit_quantification(
     Notes
     -----
     EM refits are **fractional** counts (oarfish emits values like
-    ``3.7``). ``layers["em_counts"]`` is therefore accepted by
-    ``tl.dtu(method="chi2")`` but currently **rejected** by the
-    integer-likelihood tests (``dirichlet_multinomial`` /
-    ``beta_binomial`` / ``pseudobulk_glm``), whose
-    ``resolve_counts_matrix(require_nonnegative_int=True)`` gate treats
-    ``3.7`` as non-integer. Round the layer yourself if you need those
-    methods.
+    ``3.7``), so ``layers["em_counts"]`` trips the count gate, which
+    rejects non-integers by default because that is what catches a layer
+    someone normalised by mistake. Downstream tools whose likelihood is
+    defined on non-negative reals take ``allow_fractional_counts=True``
+    to accept it — :func:`sclr.tl.dtu` (``dirichlet_multinomial`` /
+    ``beta_binomial`` / ``pseudobulk_glm``),
+    :func:`sclr.tl.splicing_variability`,
+    :func:`sclr.tl.differential_variability`,
+    :func:`sclr.pp.isoform_state`, and the compositional tests
+    (:func:`sclr.tl.apa_test` and friends) other than ``method="fisher"``.
+    Tests built on χ²-with-integer-tables or exact enumeration
+    (:func:`sclr.tl.die`, :func:`sclr.tl.switch`) and the permutation
+    tools that resample from a multinomial
+    (:func:`sclr.tl.coordinated_splicing`,
+    :func:`sclr.tl.differential_coordination`) have no such flag — round
+    the layer yourself if you need them, and own the choice.
 
     Raises
     ------

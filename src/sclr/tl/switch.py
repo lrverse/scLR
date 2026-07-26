@@ -56,7 +56,11 @@ from sclr._resolvers import (
 )
 from sclr._stats._testing import fisher_chi2_dispatch, topk_or_active_pool
 from sclr._stats._testing import apply_bh_per_pair
-from sclr._stats._usage import is_dominant_switched, jsd_squared
+from sclr._stats._usage import (
+    is_dominant_switched,
+    jsd_squared,
+    nan_undetected_composition,
+)
 from lrdata import LongData
 
 
@@ -622,9 +626,14 @@ def switch(
                 f"tl.switch: layer {layer!r} not on transcript modality."
             )
         P = tx_ad.layers[layer]
-        proportions = (
-            P.toarray() if sp.issparse(P) else np.asarray(P)
-        ).astype(np.float64, copy=False)
+        # The layer stores 0.0 for a gene the cell never detected, which
+        # would otherwise be averaged in as "π = 0" rather than skipped;
+        # decode those blocks back to NaN before any reduction sees them.
+        proportions = nan_undetected_composition(
+            P.toarray() if sp.issparse(P) else np.asarray(P),
+            gene_to_idx,
+            caller=f"tl.switch(layer={layer!r})",
+        )
         finite = ~np.isnan(proportions)
     else:
         counts = resolve_counts_matrix(

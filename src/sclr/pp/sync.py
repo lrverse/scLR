@@ -46,13 +46,14 @@ def sync(
     state, and creating a new container at every call would be wasteful.
 
     Reordered modalities are written straight into ``.mod`` and reconciled
-    by a single closing ``ldata.update()``. Going through
-    ``AlignedModDict.__setitem__`` instead would re-order each modality to
-    whichever one happens to be *first* in ``.mod`` — not necessarily
-    ``gene`` — which silently undoes the alignment being made here
-    whenever ``gene`` is not the first modality. The set check below is
-    the same validation that assignment would have run, so nothing is
-    lost by bypassing it.
+    by a single closing ``ldata.update()``. ``AlignedModDict.__setitem__``
+    cannot do this job: it aligns to whichever modality comes *first* in
+    ``.mod`` rather than to ``gene``, and it refuses to act at all while
+    the existing modalities disagree with each other — which is precisely
+    the state ``sync`` exists to repair. Sync is the repair primitive, so
+    it works one level below the invariant and re-establishes it on the
+    way out. The set check below is the same validation assignment would
+    have run, so nothing is lost.
 
     Raises
     ------

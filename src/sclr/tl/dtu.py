@@ -96,6 +96,7 @@ def dtu(
     min_isoforms_per_gene: int = 2,
     rare_isoform_threshold: float = 0.05,
     min_reads_per_group: int = 20,
+    allow_fractional_counts: bool = False,
     key_added: str = "dtu",
     copy: bool = False,
 ) -> Optional[LongData]:
@@ -132,6 +133,16 @@ def dtu(
         (default 0.05) controls which isoforms get pooled into the
         ``other`` column; ``min_reads_per_group`` (default 20)
         skips genes that fail the per-group read floor.
+    allow_fractional_counts
+        Accept non-integer counts. The count methods
+        (``dirichlet_multinomial``, ``beta_binomial``, ``pseudobulk_glm``)
+        otherwise require whole counts, which is what catches a layer that
+        was normalised or log1p'd by mistake. Set this only when the input
+        really is EM output (oarfish / lr_kallisto ``em_counts``), whose
+        fractions come from splitting a multi-mapping read: the
+        Dirichlet-Multinomial and Beta-Binomial likelihoods are defined on
+        non-negative reals, so they evaluate exactly as intended there.
+        Ignored by ``method='chi2'``, which never checked.
     key_added
         Key under which results are written: ``ldata.mod["gene"].uns[key_added]``.
     copy
@@ -189,6 +200,7 @@ def dtu(
         tx_ad, layer,
         caller="tl.dtu",
         require_nonnegative_int=method in _COUNT_METHODS,
+        allow_fractional=allow_fractional_counts,
     )
 
     groups = resolve_group_labels(
@@ -284,6 +296,7 @@ def dtu(
             "min_isoforms_per_gene": min_isoforms_per_gene,
             "rare_isoform_threshold": rare_isoform_threshold,
             "min_reads_per_group": min_reads_per_group,
+            "allow_fractional_counts": allow_fractional_counts,
         },
         tables={"results": df},
         source_modality="transcript",
