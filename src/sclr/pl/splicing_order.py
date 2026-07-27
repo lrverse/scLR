@@ -73,7 +73,6 @@ def splicing_order_arrows(
     show_insignificant: bool = False,
     annotate_pvals: bool = False,
     base_size: float = PUB_BASE_SIZE,
-    show: bool = True,
     save: Union[str, Path, None] = None,
 ):
     """Co-transcriptional splicing-order arrow diagram (Biobabel grammar).
@@ -114,8 +113,10 @@ def splicing_order_arrows(
         Label each arrow with its adjusted p-value.
     base_size
         ggtracks base font size.
-    show, save
-        Display the plot, and/or write it to this path.
+    save
+        Write the figure to this path; sizing matches what the
+        notebook renders. There is no ``show=``: the ``ggplot`` is
+        always returned and renders itself once as the cell result.
 
     Returns
     -------
@@ -214,6 +215,6 @@ def splicing_order_arrows(
         + gg.theme(axis_text_y=gg.element_blank(), axis_ticks_y=gg.element_blank(),
                    axis_text_x=gg.element_blank(), axis_ticks_x=gg.element_blank())
     )
-    return finalize_gg(p, show=show, save=save, height=natural_height(p) + max(1.1, 0.2 * n_lanes + 0.3))
+    return finalize_gg(p, save=save, height=natural_height(p) + max(1.1, 0.2 * n_lanes + 0.3))
 
 

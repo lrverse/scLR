@@ -293,18 +293,18 @@ class TestArrowsPlot:
     def test_plot_renders(self, ld_2cells, order_bam):
         from ggplot2_py.plot import GGPlot, ggplot_build
         self._run(ld_2cells)
-        p = pl.splicing_order_arrows(ld_2cells, "G", show=False)
+        p = pl.splicing_order_arrows(ld_2cells, "G")
         assert isinstance(p, GGPlot)
         ggplot_build(p)
 
     def test_no_payload_raises(self, ld_2cells):
         with pytest.raises(ValueError, match="not found"):
-            pl.splicing_order_arrows(ld_2cells, "G", show=False)
+            pl.splicing_order_arrows(ld_2cells, "G")
 
     def test_unknown_gene_raises(self, ld_2cells, order_bam):
         self._run(ld_2cells)
         with pytest.raises(ValueError, match="not in results"):
-            pl.splicing_order_arrows(ld_2cells, "BOGUS", show=False)
+            pl.splicing_order_arrows(ld_2cells, "BOGUS")
 
     def test_show_insignificant_doesnt_crash(self, ld_2cells, order_bam):
         self._run(ld_2cells)
@@ -313,6 +313,5 @@ class TestArrowsPlot:
             ld_2cells, "G",
             show_insignificant=True,
             annotate_pvals=True,
-            show=False,
         )
         assert isinstance(p, GGPlot)

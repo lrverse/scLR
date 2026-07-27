@@ -58,7 +58,6 @@ def coverage(
     intron_mode: Literal["scale", "clamp"] = "scale",
     target_gap_width: int = 100,
     base_size: float = PUB_BASE_SIZE,
-    show: bool = True,
     save: str | Path | None = None,
 ):
     """Per-cluster BAM coverage panels above the gene model.
@@ -114,8 +113,10 @@ def coverage(
         Intron-compression style forwarded to the mapper.
     base_size
         ggtracks base font size.
-    show, save
-        scanpy-style finalize hooks; returns the ``ggplot``.
+    save
+        Write the figure to this path; sizing matches what the
+        notebook renders. There is no ``show=``: the ``ggplot`` is
+        always returned and renders itself once as the cell result.
 
     Returns
     -------
@@ -214,7 +215,7 @@ def coverage(
     )
     if fill_values:
         p = p + gg.scale_fill_manual(values=fill_values)
-    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 0.5 * n_panels)
+    return finalize_gg(p, save=save, height=natural_height(p) + 0.5 * n_panels)
 
 
 def _resolve_clusters(

@@ -134,18 +134,18 @@ from ggplot2_py.plot import GGPlot, ggplot_build
 
 class TestEditingTrackSmoke:
     def test_returns_ggplot(self, ldata_editing):
-        p = pl.editing_track(ldata_editing, "G1", show=False)
+        p = pl.editing_track(ldata_editing, "G1")
         assert isinstance(p, GGPlot)
         ggplot_build(p)
 
     def test_with_groupby(self, ldata_editing):
-        p = pl.editing_track(ldata_editing, "G1", groupby="cluster", show=False)
+        p = pl.editing_track(ldata_editing, "G1", groupby="cluster")
         assert isinstance(p, GGPlot)
         ggplot_build(p)
 
     def test_saves_file(self, ldata_editing, tmp_path):
         out = tmp_path / "t.png"
-        pl.editing_track(ldata_editing, "G1", show=False, save=out)
+        pl.editing_track(ldata_editing, "G1", save=out)
         assert out.exists() and out.stat().st_size > 0
 
 
@@ -153,7 +153,7 @@ class TestEditingTrackHeights:
     def test_mean_ratio_per_group_directionally_correct(self, ldata_editing):
         # site_A_hi (A high, B low) and site_B_hi (mirror) → per-group mean
         # ratios should span a high (>0.7) and a low (<0.3) value.
-        p = pl.editing_track(ldata_editing, "G1", groupby="cluster", show=False)
+        p = pl.editing_track(ldata_editing, "G1", groupby="cluster")
         built = ggplot_build(p)
         ys = []
         for d in built.data:
@@ -164,24 +164,24 @@ class TestEditingTrackHeights:
 
 class TestEditingTrackOptions:
     def test_color_by_region(self, ldata_editing):
-        p = pl.editing_track(ldata_editing, "G1", color_by="region", show=False)
+        p = pl.editing_track(ldata_editing, "G1", color_by="region")
         assert isinstance(p, GGPlot)
         ggplot_build(p)
 
     def test_color_by_edit_type(self, ldata_editing):
-        p = pl.editing_track(ldata_editing, "G1", color_by="edit_type", show=False)
+        p = pl.editing_track(ldata_editing, "G1", color_by="edit_type")
         assert isinstance(p, GGPlot)
         ggplot_build(p)
 
     def test_invalid_color_by_raises(self, ldata_editing):
         with pytest.raises(ValueError, match="color_by"):
             pl.editing_track(
-                ldata_editing, "G1", color_by="nope", show=False,
+                ldata_editing, "G1", color_by="nope",
             )
 
     def test_unknown_gene_in_catalog_raises(self, ldata_editing):
         with pytest.raises(ValueError, match="not in catalog"):
-            pl.editing_track(ldata_editing, "G_not_here", show=False)
+            pl.editing_track(ldata_editing, "G_not_here")
 
     def test_missing_modality_raises(self):
         ld = LongData({
@@ -197,7 +197,7 @@ class TestEditingTrackOptions:
             ),
         })
         with pytest.raises(ValueError):
-            pl.editing_track(ld, "G1", show=False)
+            pl.editing_track(ld, "G1")
 
 
 class TestEditingTrackEmptyGene:
@@ -206,7 +206,7 @@ class TestEditingTrackEmptyGene:
         # the silent placeholder Axes).
         ldata_editing.mod["editing"].var["gene_id"] = "G_other"
         with pytest.raises(ValueError, match="no editing sites"):
-            pl.editing_track(ldata_editing, "G1", show=False)
+            pl.editing_track(ldata_editing, "G1")
 
 
 # ---------------------------------------------------------------------------

@@ -78,7 +78,7 @@ def switch_plot(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Stacked-proportion plot of one gene's transcripts across ``along``.
 
     Parameters
@@ -159,7 +159,9 @@ def switch_plot(
 
     Returns
     -------
-    matplotlib.axes.Axes
+    matplotlib.axes.Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
 
     Raises
     ------

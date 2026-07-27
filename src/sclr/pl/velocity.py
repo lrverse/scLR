@@ -30,6 +30,7 @@ from matplotlib.figure import Figure
 
 from lrdata import LongData
 from sclr._resolvers import gene_modality
+from sclr._scvelo import require_scvelo
 from sclr.pl._utils import _finalize_ax, _finalize_fig
 
 
@@ -60,7 +61,7 @@ def velocity_stream(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Cell-level velocity overlay on a 2D embedding (UMAP / PCA / etc.).
 
     Parameters
@@ -106,7 +107,9 @@ def velocity_stream(
 
     Returns
     -------
-    matplotlib.axes.Axes
+    matplotlib.axes.Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
 
     Raises
     ------
@@ -118,7 +121,7 @@ def velocity_stream(
         :func:`tl.gene_velocity` / :func:`tl.isoform_velocity` not yet
         run).
     """
-    scv = _import_scvelo()
+    scv = require_scvelo("pl.velocity_*")
     ad = _resolve_modality(ldata, level=level, caller="pl.velocity_stream")
     _check_velocity_ready(ad, basis=basis, caller="pl.velocity_stream")
 
@@ -200,7 +203,7 @@ def velocity_phase(
     fig: Optional[Figure] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Figure:
+) -> Optional[Figure]:
     """Per-feature phase portrait: unspliced (u) vs spliced (s) per cell.
 
     For one (or several) feature(s), shows:
@@ -236,7 +239,9 @@ def velocity_phase(
 
     Returns
     -------
-    matplotlib.figure.Figure
+    matplotlib.figure.Figure or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
 
     Raises
     ------
@@ -246,7 +251,7 @@ def velocity_phase(
         ``level`` unknown; ``feature_id`` not in modality var_names;
         velocity fits absent.
     """
-    scv = _import_scvelo()
+    scv = require_scvelo("pl.velocity_*")
     ad = _resolve_modality(ldata, level=level, caller="pl.velocity_phase")
     _check_velocity_ready(ad, basis=None, caller="pl.velocity_phase")
 
@@ -291,18 +296,6 @@ def velocity_phase(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _import_scvelo():
-    """Import scVelo, friendly ImportError pointing to the extras group."""
-    try:
-        import scvelo as scv
-    except ImportError as exc:
-        raise ImportError(
-            "pl.velocity_* require scvelo. Install via "
-            "`pip install sclr[velocity]` (pulls scvelo>=0.3)."
-        ) from exc
-    return scv
 
 
 def _resolve_modality(

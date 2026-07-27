@@ -88,7 +88,7 @@ class TestSashimi:
         from ggplot2_py.plot import ggplot_build
         p = pl.sashimi(
             ldata_with_junction, gene="G1", groupby="cluster",
-            min_junction_reads=0, show=False,
+            min_junction_reads=0,
         )
         assert isinstance(p, GGPlot)
         built = ggplot_build(p)  # junction arc layer builds
@@ -100,7 +100,7 @@ class TestSashimi:
         from ggplot2_py.plot import ggplot_build
         p = pl.sashimi(
             ldata_with_junction, gene="G1", groupby="cluster",
-            min_junction_reads=0, show=False,
+            min_junction_reads=0,
         )
         built = ggplot_build(p)
         assert len(built.data) >= 1
@@ -110,7 +110,7 @@ class TestSashimi:
         with pytest.raises(ValueError, match="read support"):
             pl.sashimi(
                 ldata_with_junction, gene="G1", groupby="cluster",
-                min_junction_reads=10**9, show=False,
+                min_junction_reads=10**9,
             )
 
     def test_no_junction_modality_raises(self, gene_adata, tx_adata, minimal_catalog):
@@ -118,7 +118,7 @@ class TestSashimi:
             {"gene": gene_adata, "transcript": tx_adata}, catalog=minimal_catalog
         )
         with pytest.raises(ValueError):
-            pl.sashimi(ld, gene="ENSG00000000", groupby="cluster", show=False)
+            pl.sashimi(ld, gene="ENSG00000000", groupby="cluster")
 
     # NOTE: the `normalize=` and `track_kwargs=` params were removed in the
     # grammar rebuild (D7). Per-group arc height now uses GeomJunction's
@@ -137,7 +137,7 @@ class TestJunctionArc:
         from ggplot2_py.plot import ggplot_build
         p = pl.junction_arc(
             ldata_with_junction, region="chr1:100-1000",
-            groupby="cluster", min_junction_reads=0, show=False,
+            groupby="cluster", min_junction_reads=0,
         )
         assert isinstance(p, GGPlot)
         ggplot_build(p)
@@ -146,14 +146,14 @@ class TestJunctionArc:
         with pytest.raises(ValueError, match="region"):
             pl.junction_arc(
                 ldata_with_junction, region="not-a-region",
-                groupby="cluster", show=False,
+                groupby="cluster",
             )
 
     def test_region_with_no_junctions_raises(self, ldata_with_junction):
         with pytest.raises(ValueError, match="no junctions in region"):
             pl.junction_arc(
                 ldata_with_junction, region="chrZ:1-100",
-                groupby="cluster", show=False,
+                groupby="cluster",
             )
 
 

@@ -168,7 +168,7 @@ def psi_matrix(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Heatmap of ψ for the top variable events.
 
     Parameters
@@ -207,6 +207,12 @@ def psi_matrix(
     ax, show, save
         Standard overrides — ``ax=None`` creates a figure, ``save``
         writes it to that path.
+
+    Returns
+    -------
+    matplotlib.axes.Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
 
     Raises
     ------

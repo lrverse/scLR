@@ -77,7 +77,6 @@ def tracks(
     n_reads_fmt: str = "{:,d}",
     side_bar: Optional[str] = None,
     base_size: float = PUB_BASE_SIZE,
-    show: bool = True,
     save: Union[str, Path, None] = None,
 ):
     """Draw transcript exon/CDS/UTR tracks for a single gene.
@@ -133,8 +132,10 @@ def tracks(
         ggtracks base font size.
     side_bar
         Deprecated here — raises, pointing to :func:`sclr.pl.browser`.
-    show, save
-        scanpy-style finalize. Returns the ``ggplot`` either way.
+    save
+        Write the figure to this path; sizing matches what the
+        notebook renders. There is no ``show=``: the ``ggplot`` is
+        always returned and renders itself once as the cell result.
 
     Returns
     -------
@@ -282,4 +283,4 @@ def tracks(
             data=lab_df, inherit_aes=False, hjust=0.0, size=2.6,
         )
 
-    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 0.24 * len(tx_ids))
+    return finalize_gg(p, save=save, height=natural_height(p) + 0.24 * len(tx_ids))

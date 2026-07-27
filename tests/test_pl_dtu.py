@@ -14,6 +14,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np
 import pandas as pd
 import pytest
+
+from tests.conftest import replace_results
 import scipy.sparse as sp
 from anndata import AnnData
 
@@ -86,9 +88,11 @@ def ldata_with_dtu_results():
 @pytest.fixture
 def ldata_single_pair(ldata_with_dtu_results):
     """Trim the DTU table down to ONE pair so auto-detection works."""
-    df = ldata_with_dtu_results.mod["gene"].uns["dtu"]["results"]
-    one_pair = df.xs(("A", "B"), level=("group_a", "group_b"), drop_level=False)
-    ldata_with_dtu_results.mod["gene"].uns["dtu"]["results"] = one_pair
+    payload = ldata_with_dtu_results.mod["gene"].uns["dtu"]
+    one_pair = payload["results"].xs(
+        ("A", "B"), level=("group_a", "group_b"), drop_level=False
+    )
+    replace_results(payload, one_pair)
     return ldata_with_dtu_results
 
 
@@ -157,26 +161,23 @@ class TestPairSelection:
 
 class TestResultFetch:
     def test_missing_key_raises(self, ldata_with_dtu_results):
-        with pytest.raises(ValueError, match="no key"):
+        with pytest.raises(ValueError, match="not found"):
             pl.dtu_volcano(
                 ldata_with_dtu_results, key="not_a_key",
                 group_a="A", group_b="B", show=False,
             )
 
     def test_empty_results_raises(self, ldata_with_dtu_results):
-        ldata_with_dtu_results.mod["gene"].uns["dtu"]["results"] = (
-            ldata_with_dtu_results.mod["gene"].uns["dtu"]["results"].iloc[0:0]
-        )
+        payload = ldata_with_dtu_results.mod["gene"].uns["dtu"]
+        replace_results(payload, payload["results"].iloc[0:0])
         with pytest.raises(ValueError, match="empty"):
             pl.dtu_volcano(
                 ldata_with_dtu_results, group_a="A", group_b="B", show=False,
             )
 
     def test_missing_columns_raise(self, ldata_with_dtu_results):
-        ldata_with_dtu_results.mod["gene"].uns["dtu"]["results"] = (
-            ldata_with_dtu_results.mod["gene"].uns["dtu"]["results"]
-            .drop(columns=["p_adj"])
-        )
+        payload = ldata_with_dtu_results.mod["gene"].uns["dtu"]
+        replace_results(payload, payload["results"].drop(columns=["p_adj"]))
         with pytest.raises(ValueError, match="columns missing"):
             pl.dtu_volcano(
                 ldata_with_dtu_results, group_a="A", group_b="B",

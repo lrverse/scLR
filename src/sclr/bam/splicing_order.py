@@ -66,6 +66,7 @@ from sclr._stats._testing import bh_fdr
 from sclr.bam._resolve import resolve_bam_context
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
+from sclr.bam._payload import write_pair_payload
 from sclr.bam.junction import _iter_introns
 from lrdata import LongData
 
@@ -177,7 +178,7 @@ def splicing_order(
     if not gene_introns:
         empty = _empty_results_df()
         if write:
-            _write_payload(
+            write_pair_payload(
                 ldata, empty, key_added,
                 params=_make_params(
                     genes=genes,
@@ -186,6 +187,7 @@ def splicing_order(
                     cb_tag=cb_tag, ub_tag=ub_tag,
                     min_mapq=min_mapq, min_intron_size=min_intron_size,
                 ),
+                feature_axis="intron_pair",
                 n_genes_tested=0, n_pairs_tested=0,
             )
         return empty
@@ -338,7 +340,7 @@ def splicing_order(
     n_pairs_tested = int(len(df))
 
     if write:
-        _write_payload(
+        write_pair_payload(
             ldata, df, key_added,
             params=_make_params(
                 genes=genes,
@@ -347,6 +349,7 @@ def splicing_order(
                 cb_tag=cb_tag, ub_tag=ub_tag,
                 min_mapq=min_mapq, min_intron_size=min_intron_size,
             ),
+            feature_axis="intron_pair",
             n_genes_tested=n_genes_tested,
             n_pairs_tested=n_pairs_tested,
             metrics=dict(metrics),
@@ -438,39 +441,3 @@ def _make_params(**kwargs) -> dict:
     return dict(kwargs)
 
 
-def _write_payload(
-    ldata: LongData,
-    df: pd.DataFrame,
-    key_added: str,
-    *,
-    params: dict,
-    n_genes_tested: int,
-    n_pairs_tested: int,
-    metrics: Optional[dict] = None,
-) -> None:
-    """Write addon §2.7 payload on LongData.uns.
-
-    LongData-level because the analysis combines catalog + raw BAM and
-    doesn't sit on a single modality (mirror of intra_read_coupling).
-    """
-
-    n_sig = (
-        int((df["p_adj"] < 0.05).sum())
-        if "p_adj" in df.columns and len(df) > 0 else 0
-    )
-    summary = {
-        "n_genes_tested": int(n_genes_tested),
-        "n_pairs_tested": int(n_pairs_tested),
-        "n_sig_at_fdr_0_05": n_sig,
-    }
-    if metrics:
-        summary["metrics"] = dict(metrics)
-    payload = {
-        "params": dict(params),
-        "source_modality": "<catalog+bam>",
-        "feature_axis": "intron_pair",
-        "tables": {"results": df},
-        "results": df,
-        "summary": summary,
-    }
-    ldata.uns[key_added] = payload

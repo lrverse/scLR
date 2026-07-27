@@ -50,9 +50,9 @@ def splicing_variability_landscape(
     *,
     key: str = "splicing_variability",
     figsize: tuple[float, float] = (6.8, 3.2),
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Figure:
+) -> Optional[Figure]:
     """Two-panel landscape: ρ_mean histogram + classification pie.
 
     The histogram overlays one translucent series per
@@ -76,8 +76,10 @@ def splicing_variability_landscape(
 
     Returns
     -------
-    Figure
+    Figure or None
         Holding the histogram and the pie.
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     cl, _ = _fetch_variability(ldata, key)
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=figsize)
@@ -120,9 +122,9 @@ def variability_heatmap(
     figsize: Optional[tuple[float, float]] = None,
     cmap: str = "viridis",
     ax: Optional[Axes] = None,
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Top-N features × groups ρ heatmap (rows ranked by ρ_max desc).
 
     A black asterisk in the upper-left of each cell marks a significant
@@ -149,7 +151,9 @@ def variability_heatmap(
 
     Returns
     -------
-    Axes
+    Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     cl, per = _fetch_variability(ldata, key)
     top = cl.sort_values("rho_max", ascending=False).head(top_n).index.tolist()

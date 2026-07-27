@@ -71,7 +71,6 @@ def read_stack(
     min_intron_size: int = 1,
     palette: str = "stallion",
     base_size: float = PUB_BASE_SIZE,
-    show: bool = True,
     save: str | Path | None = None,
 ):
     """One row per long read; coloured by intron-chain cluster.
@@ -120,8 +119,10 @@ def read_stack(
         colours.
     base_size
         ggtracks base font size.
-    show, save
-        Display the plot, and/or write it to this path.
+    save
+        Write the figure to this path; sizing matches what the
+        notebook renders. There is no ``show=``: the ``ggplot`` is
+        always returned and renders itself once as the cell result.
 
     Returns
     -------
@@ -192,13 +193,13 @@ def read_stack(
     return _assemble_read_stack(
         rows_per_label, labels, mapper, gene, cluster_by,
         row_height_per_read=row_height_per_read, palette=palette,
-        block_linewidth=block_linewidth, base_size=base_size, show=show, save=save,
+        block_linewidth=block_linewidth, base_size=base_size, save=save,
     )
 
 
 def _assemble_read_stack(
     rows_per_label, labels, mapper, gene, cluster_by,
-    *, row_height_per_read, palette, show, save, base_size=PUB_BASE_SIZE,
+    *, row_height_per_read, palette, save, base_size=PUB_BASE_SIZE,
     block_linewidth=0.1,
 ):
     """Tidy the collected reads into block/intron frames and build the ggplot."""
@@ -259,7 +260,7 @@ def _assemble_read_stack(
         + theme_tracks(base_size)
         + gg.theme(axis_text_y=gg.element_blank(), axis_ticks_y=gg.element_blank())
     )
-    return finalize_gg(p, show=show, save=save, height=natural_height(p) + sum(panel_heights))
+    return finalize_gg(p, save=save, height=natural_height(p) + sum(panel_heights))
 
 
 # ---------------------------------------------------------------------------

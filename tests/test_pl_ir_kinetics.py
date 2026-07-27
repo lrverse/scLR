@@ -168,7 +168,7 @@ class TestValidation:
             )
 
     def test_missing_key_raises(self, ldata_with_ri):
-        with pytest.raises(ValueError, match="no key"):
+        with pytest.raises(ValueError, match="not found"):
             pl.ir_kinetics(ldata_with_ri, key="not_a_key", show=False)
 
     def test_distribution_requires_groupby(self, ldata_with_ri):

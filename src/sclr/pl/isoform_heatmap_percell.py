@@ -48,7 +48,7 @@ def isoform_heatmap_percell(
     show: bool = True,
     save: str | Path | None = None,
     fig: Optional[Figure] = None,
-) -> Figure:
+) -> Optional[Figure]:
     """Per-cell × per-isoform heatmap for a single gene.
 
     Parameters
@@ -92,7 +92,9 @@ def isoform_heatmap_percell(
 
     Returns
     -------
-    matplotlib.figure.Figure
+    matplotlib.figure.Figure or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
 
     Raises
     ------

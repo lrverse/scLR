@@ -39,7 +39,7 @@ def switch_grid(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: str | Path | None = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Pairwise heatmap summarizing a :func:`tl.switch` result.
 
     Parameters
@@ -85,7 +85,9 @@ def switch_grid(
 
     Returns
     -------
-    matplotlib.axes.Axes
+    matplotlib.axes.Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     df = _resolve_switch_df(ldata, switch_df, key)
     required = [group_col_a, group_col_b, sig_col]

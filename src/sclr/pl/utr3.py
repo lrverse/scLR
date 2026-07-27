@@ -17,7 +17,12 @@ from matplotlib.axes import Axes
 from lrdata import LongData
 from sclr._resolvers import gene_modality
 from sclr.pl._palettes import PaletteSpec
-from sclr.pl._utils import _finalize_ax, place_labels, prepare_ax
+from sclr.pl._utils import (
+    _finalize_ax,
+    place_labels,
+    prepare_ax,
+    resolve_label_text,
+)
 from sclr.pl._volcano import (
     DEFAULT_CATEGORY_ORDER,
     LabelBy,
@@ -63,9 +68,9 @@ def utr3_volcano(
     title: Optional[str] = None,
     figsize: tuple[float, float] = (3.4, 3.2),
     ax: Optional[Axes] = None,
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Volcano plot of differential 3' UTR length results.
 
     x = median UTR3 difference (nt), y = −log10(p_adj).
@@ -118,7 +123,9 @@ def utr3_volcano(
 
     Returns
     -------
-    Axes
+    Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     results = _get_results(ldata, key, group_a, group_b)
     if results.empty:
@@ -166,7 +173,9 @@ def utr3_volcano(
         )
         if order.size:
             gene_ids = results.index.get_level_values("gene_id").to_numpy()
-            labels = _resolve_label_text(ldata, gene_ids[order], label_col)
+            labels = resolve_label_text(
+                ldata, gene_ids[order], label_col, caller="pl.utr3_volcano"
+            )
             place_labels(
                 ax, eff[order], neglog_p[order], labels,
                 fontsize=6, text_kwargs=label_kwargs,
@@ -194,9 +203,9 @@ def utr3_distribution(
     rug: bool = False,
     figsize: tuple[float, float] = (3.5, 2.5),
     ax: Optional[Axes] = None,
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Per-group distribution of 3' UTR lengths for a single gene.
 
     Parameters
@@ -227,7 +236,9 @@ def utr3_distribution(
 
     Returns
     -------
-    Axes
+    Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     from scipy.stats import gaussian_kde
 
@@ -371,26 +382,3 @@ def _resolve_pair(results: pd.DataFrame) -> tuple[str, str]:
     return pairs[0]
 
 
-def _resolve_label_text(
-    ldata: LongData,
-    gene_ids: np.ndarray,
-    label_col: Optional[str],
-) -> list[str]:
-    """Map gene IDs to label strings."""
-    if label_col is None:
-        return [str(g) for g in gene_ids]
-    var = gene_modality(ldata).var
-    if label_col not in var.columns:
-        raise ValueError(
-            f"utr3_volcano: label_col={label_col!r} not in "
-            f"gene.var columns."
-        )
-    series = var[label_col]
-    out: list[str] = []
-    for gid in gene_ids:
-        gid_s = str(gid)
-        if gid_s in series.index and pd.notna(series.loc[gid_s]):
-            out.append(str(series.loc[gid_s]))
-        else:
-            out.append(gid_s)
-    return out

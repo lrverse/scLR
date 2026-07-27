@@ -534,7 +534,7 @@ _PAYLOAD_ID_COLS_OR_INDEX = {
 
 
 def write_uns_payload(
-    adata: AnnData,
+    target: Union[AnnData, LongData],
     key_added: str,
     *,
     params: dict[str, Any],
@@ -545,7 +545,13 @@ def write_uns_payload(
 ) -> None:
     """Write the canonical addon §2.7 payload.
 
-    Resulting ``adata.uns[key_added]`` shape::
+    ``target`` is normally the modality the result belongs to. Pass the
+    :class:`~lrdata.LongData` itself for a container-level result — what
+    the ``bam`` derivations produce, since they depend on the catalog
+    plus the raw BAM rather than on any one modality. Both are read back
+    by :func:`read_uns_payload` (``modality=None`` for the latter).
+
+    Resulting ``target.uns[key_added]`` shape::
 
         {
           "params":          {**params},
@@ -599,7 +605,7 @@ def write_uns_payload(
     for tname, df in tables.items():
         if tname not in payload:
             payload[tname] = df
-    adata.uns[key_added] = payload
+    target.uns[key_added] = payload
 
 
 def read_uns_payload(

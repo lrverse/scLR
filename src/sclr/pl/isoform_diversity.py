@@ -42,7 +42,7 @@ def isoform_diversity_violin(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Per-cluster violin of isoform-usage Shannon entropy.
 
     Parameters
@@ -69,7 +69,9 @@ def isoform_diversity_violin(
 
     Returns
     -------
-    matplotlib.axes.Axes
+    matplotlib.axes.Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     if groupby not in gene_modality(ldata).obs.columns:
         raise ValueError(
@@ -160,7 +162,7 @@ def isoform_diversity_volcano(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Volcano of the per-(gene, pair) differential-entropy test.
 
     Each point is one ``(gene, group_a, group_b)`` triple; x =
@@ -191,7 +193,9 @@ def isoform_diversity_volcano(
 
     Returns
     -------
-    Axes
+    Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     payload = gene_modality(ldata).uns.get(key)
     if payload is None:

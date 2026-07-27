@@ -39,7 +39,6 @@ def protein_domains(
     show_aa_ticks: bool = True,
     palette: str = "stallion",
     base_size: float = PUB_BASE_SIZE,
-    show: bool = True,
     save: str | Path | None = None,
 ):
     """Protein-domain track in amino-acid coordinates (Biobabel grammar).
@@ -74,8 +73,10 @@ def protein_domains(
         ggtracks palette for the domain fills.
     base_size
         ggtracks base font size.
-    show, save
-        Display the plot, and/or write it to this path.
+    save
+        Write the figure to this path; sizing matches what the
+        notebook renders. There is no ``show=``: the ``ggplot`` is
+        always returned and renders itself once as the cell result.
 
     Returns
     -------
@@ -153,7 +154,7 @@ def protein_domains(
     )
     if not show_aa_ticks:
         p = p + gg.theme(axis_text_x=gg.element_blank(), axis_ticks_x=gg.element_blank())
-    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 0.26 * len(transcripts))
+    return finalize_gg(p, save=save, height=natural_height(p) + 0.26 * len(transcripts))
 
 
 def _cds_aa_lengths(catalog, transcripts: Sequence[str]) -> dict[str, int]:

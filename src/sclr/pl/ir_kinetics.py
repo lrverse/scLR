@@ -56,6 +56,7 @@ import scipy.sparse as sp
 from matplotlib.axes import Axes
 
 from lrdata import LongData
+from sclr._resolvers import read_uns_payload
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import (
     _finalize_ax,
@@ -72,6 +73,7 @@ from sclr.pl._volcano import (
     categorize,
     draw_scatter_by_category,
     neg_log10_safe,
+    select_pair,
     select_top_for_labels,
     validate_category_order,
 )
@@ -128,7 +130,7 @@ def ir_kinetics(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Intron-retention kinetics view of :func:`sclr.tl.intron_retention`.
 
     Parameters
@@ -214,7 +216,9 @@ def ir_kinetics(
 
     Returns
     -------
-    matplotlib.axes.Axes
+    matplotlib.axes.Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
 
     Raises
     ------
@@ -241,7 +245,18 @@ def ir_kinetics(
 
         raise ValueError("pl.ir_kinetics" + f" requires modality {'event'!r}.")
     ev = ldata.mod['event']
-    results = _fetch_results(ev, key)
+    _, results = read_uns_payload(
+        ldata, key, caller="pl.ir_kinetics", modality="event",
+        hint="Run sclr.tl.intron_retention(...) first.",
+    )
+    if results.empty:
+        raise ValueError(
+            f"pl.ir_kinetics: mod['event'].uns[{key!r}]['results'] is empty."
+        )
+    if "event_id" not in results.index.names:
+        raise ValueError(
+            "pl.ir_kinetics: result index must carry an 'event_id' level."
+        )
     incl_total, excl_total, mean_psi_all, per_group = _compute_event_summaries(
         ldata=ldata, ev=ev,
         groupby=groupby,
@@ -275,7 +290,9 @@ def ir_kinetics(
         )
 
     # --- scatter modes (kinetics / paired) ---------------------------------
-    pair, sub = _select_pair(results, group_a, group_b)
+    sub, ga, gb = select_pair(
+        results, group_a, group_b, caller="pl.ir_kinetics"
+    )
     pair_ids = sub.index.get_level_values("event_id").to_numpy()
     # Sub-table reindex by event_ids — they are unique within one pair.
     # Subset our coverage / psi vectors to those event ids in the same order.
@@ -283,7 +300,7 @@ def ir_kinetics(
     if common_ids.size == 0:
         raise ValueError(
             "pl.ir_kinetics: no events overlap between tl.intron_retention "
-            f"results pair {pair!r} and the coverage-filtered event set."
+            f"results pair {(ga, gb)!r} and the coverage-filtered event set."
         )
     pos = pd.Index(event_ids).get_indexer(common_ids)
     sub_aligned = sub.loc[common_ids]
@@ -316,7 +333,7 @@ def ir_kinetics(
             threshold_line_kwargs=threshold_line_kwargs,
             title=title, xlabel=xlabel, ylabel=ylabel,
             xlim=xlim, ylim=ylim,
-            pair=pair, pvalue_col=pvalue_col,
+            pair=(ga, gb), pvalue_col=pvalue_col,
             figsize=figsize, show=show, save=save,
         )
     # mode == "paired"
@@ -325,7 +342,6 @@ def ir_kinetics(
             "pl.ir_kinetics: mode='paired' requires groupby= so per-group "
             "mean ψ_RI vectors can be computed."
         )
-    ga, gb = pair
     if ga not in per_group or gb not in per_group:
         raise ValueError(
             f"pl.ir_kinetics: pair ({ga!r}, {gb!r}) is in the result table "
@@ -363,37 +379,6 @@ def ir_kinetics(
 # ---------------------------------------------------------------------------
 # Data prep
 # ---------------------------------------------------------------------------
-
-
-def _fetch_results(ev, key: str) -> pd.DataFrame:
-    """Fetch and validate ``ev.uns[key]['results']`` from the event modality."""
-    if key not in ev.uns:
-        raise ValueError(
-            f"pl.ir_kinetics: ldata.mod['event'].uns has no key {key!r}; "
-            f"available: {sorted(ev.uns)}. Run sclr.tl.intron_retention(...) "
-            "first."
-        )
-    payload = ev.uns[key]
-    if not isinstance(payload, Mapping) or "results" not in payload:
-        raise ValueError(
-            f"pl.ir_kinetics: ldata.mod['event'].uns[{key!r}] does not contain a "
-            f"'results' DataFrame (got {type(payload).__name__})."
-        )
-    df = payload["results"]
-    if not isinstance(df, pd.DataFrame):
-        raise ValueError(
-            f"pl.ir_kinetics: ldata.mod['event'].uns[{key!r}]['results'] must be a "
-            f"DataFrame, got {type(df).__name__}."
-        )
-    if df.empty:
-        raise ValueError(
-            f"pl.ir_kinetics: ldata.mod['event'].uns[{key!r}]['results'] is empty."
-        )
-    if "event_id" not in df.index.names:
-        raise ValueError(
-            "pl.ir_kinetics: result index must carry an 'event_id' level."
-        )
-    return df
 
 
 def _compute_event_summaries(
@@ -453,46 +438,6 @@ def _dense_cols(layer, col_idx: list[int]) -> np.ndarray:
     """Slice ``layer[:, col_idx]`` and densify it to a float64 ndarray."""
     sub = layer[:, col_idx]
     return (sub.toarray() if sp.issparse(sub) else np.asarray(sub)).astype(np.float64)
-
-
-def _select_pair(
-    df: pd.DataFrame,
-    group_a: Optional[str],
-    group_b: Optional[str],
-) -> tuple[tuple[str, str], pd.DataFrame]:
-    """Return ``(pair, sub_table)`` for the requested ``(group_a, group_b)``."""
-    if not all(lvl in df.index.names for lvl in ("group_a", "group_b")):
-        raise ValueError(
-            "pl.ir_kinetics: results index must have ('group_a', 'group_b') "
-            f"levels; got {df.index.names}."
-        )
-    available = (
-        df.index.droplevel("event_id").unique().tolist()
-        if "event_id" in df.index.names
-        else df.index.unique().tolist()
-    )
-    if group_a is None and group_b is None:
-        if len(available) == 1:
-            pair = available[0]
-        else:
-            raise ValueError(
-                f"pl.ir_kinetics: multiple group pairs ({len(available)}); "
-                "pass group_a= and group_b= to disambiguate. "
-                f"Available pairs: {available[:6]}..."
-            )
-    elif group_a is None or group_b is None:
-        raise ValueError(
-            "pl.ir_kinetics: pass BOTH group_a and group_b, or neither."
-        )
-    else:
-        pair = (group_a, group_b)
-        if pair not in available:
-            raise ValueError(
-                f"pl.ir_kinetics: pair {pair!r} not in results. Available: "
-                f"{available[:6]}..."
-            )
-    sub = df.xs(pair, level=("group_a", "group_b"))
-    return pair, sub
 
 
 # ---------------------------------------------------------------------------

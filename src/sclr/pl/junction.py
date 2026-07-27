@@ -117,7 +117,7 @@ def _dodge_count_labels(lab, mapper, *, base=0.96, step=0.18, min_frac=0.075):
 
 
 def _sashimi_plot(df, group_labels, mapper, *, title, palette, annotate_counts,
-                  show, save, base_size=PUB_BASE_SIZE):
+                  save, base_size=PUB_BASE_SIZE):
     """Assemble the faceted GeomJunction figure."""
     cats = [str(g) for g in group_labels if str(g) in set(df["group"])]
     df = df.copy()
@@ -143,7 +143,7 @@ def _sashimi_plot(df, group_labels, mapper, *, title, palette, annotate_counts,
         lab = _dodge_count_labels(lab, mapper)
         p = p + gg.geom_text(gg.aes(x="xmid", y="ymid", label="label"),
                              data=lab, inherit_aes=False, size=1.85)
-    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 0.72 * len(cats))
+    return finalize_gg(p, save=save, height=natural_height(p) + 0.72 * len(cats))
 
 
 def sashimi(
@@ -161,7 +161,6 @@ def sashimi(
     annotate_counts: Union[bool, Literal["auto"]] = "auto",
     max_count_labels: int = 18,
     base_size: float = PUB_BASE_SIZE,
-    show: bool = True,
     save: Union[str, Path, None] = None,
 ):
     """Per-group sashimi arc panels; arc height scales with junction count.
@@ -196,8 +195,10 @@ def sashimi(
         The cut-off ``annotate_counts="auto"`` uses.
     base_size
         ggtracks base font size.
-    show, save
-        Display the plot, and/or write it to this path.
+    save
+        Write the figure to this path; sizing matches what the
+        notebook renders. There is no ``show=``: the ``ggplot`` is
+        always returned and renders itself once as the cell result.
 
     Returns
     -------
@@ -224,7 +225,7 @@ def sashimi(
     )
     return _sashimi_plot(df, group_labels, mapper, title=f"{gene} — sashimi",
                          palette=palette, annotate_counts=do_labels, base_size=base_size,
-                         show=show, save=save)
+                         save=save)
 
 
 def junction_arc(
@@ -240,7 +241,6 @@ def junction_arc(
     annotate_counts: Union[bool, Literal["auto"]] = "auto",
     max_count_labels: int = 18,
     base_size: float = PUB_BASE_SIZE,
-    show: bool = True,
     save: Union[str, Path, None] = None,
 ):
     """Per-group junction arcs over a free-form ``chrom:start-end`` region.
@@ -272,8 +272,10 @@ def junction_arc(
         The cut-off ``annotate_counts="auto"`` uses.
     base_size
         ggtracks base font size.
-    show, save
-        Display the plot, and/or write it to this path.
+    save
+        Write the figure to this path; sizing matches what the
+        notebook renders. There is no ``show=``: the ``ggplot`` is
+        always returned and renders itself once as the cell result.
 
     Returns
     -------
@@ -311,4 +313,4 @@ def junction_arc(
     )
     return _sashimi_plot(df, group_labels, mapper, title=f"{region} — junctions",
                          palette=palette, annotate_counts=do_labels, base_size=base_size,
-                         show=show, save=save)
+                         save=save)

@@ -29,9 +29,9 @@ def rbp_association_dotplot(
     target_id: Optional[str] = None,
     top_n: int = 20,
     figsize: Optional[tuple[float, float]] = None,
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Figure:
+) -> Optional[Figure]:
     """Top-N RBPs per target ranked by significance.
 
     Parameters
@@ -54,7 +54,9 @@ def rbp_association_dotplot(
 
     Returns
     -------
-    Figure
+    Figure or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     if key not in ldata.uns:
         raise ValueError(

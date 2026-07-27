@@ -63,7 +63,7 @@ def spatial_isoform(
     show: bool = True,
     save: str | Path | None = None,
     fig: Optional[Figure] = None,
-) -> Figure:
+) -> Optional[Figure]:
     """Faceted spatial scatter for a gene's isoforms.
 
     Parameters
@@ -127,7 +127,9 @@ def spatial_isoform(
 
     Returns
     -------
-    matplotlib.figure.Figure
+    matplotlib.figure.Figure or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     ad = _require_modality(ldata, modality)
     coords = _require_coords(ad, spatial_key)
@@ -238,7 +240,7 @@ def spatial_isoform_pie(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: str | Path | None = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Per-spot scatterpie of isoform proportions for a single gene.
 
     Each spot is rendered as a small pie chart whose slices encode
@@ -284,7 +286,9 @@ def spatial_isoform_pie(
 
     Returns
     -------
-    matplotlib.axes.Axes
+    matplotlib.axes.Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     ad = _require_modality(ldata, modality)
     coords = _require_coords(ad, spatial_key)

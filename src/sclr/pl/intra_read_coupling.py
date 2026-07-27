@@ -71,7 +71,7 @@ def intra_read_coupling_heatmap(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Union[Axes, Figure]:
+) -> Optional[Union[Axes, Figure]]:
     """Render the per-gene intra-read coupling heatmap.
 
     BAM paths are resolved from ``ldata.bams`` (via
@@ -125,8 +125,10 @@ def intra_read_coupling_heatmap(
 
     Returns
     -------
-    matplotlib.axes.Axes or matplotlib.figure.Figure
+    matplotlib.axes.Axes or matplotlib.figure.Figure or None
         Single heatmap → :class:`Axes`; with read raster → :class:`Figure`.
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
 
     Raises
     ------

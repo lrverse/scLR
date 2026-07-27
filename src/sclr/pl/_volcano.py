@@ -5,8 +5,10 @@ produced it: effect size on x, ``-log10(pvalue)`` on y, five categorical
 colors, optional threshold lines, optional point labels. The differences
 between :func:`sclr.tl.dtu` and :func:`sclr.tl.apa_test` (and any future
 test producing a ``(feature_id, group_a, group_b)`` result table with
-effect + p columns) live in the **fetch** + **select-pair** + **label
-resolution** stage. This module owns only the drawing.
+effect + p columns) live in the **fetch** stage, which is
+:func:`sclr._resolvers.read_uns_payload`. This module owns the drawing
+plus the two steps that operate on the fetched table itself —
+:func:`select_pair` and :func:`validate_columns`.
 
 This module is private; consumers import from ``sclr.pl._volcano``.
 """
@@ -17,6 +19,7 @@ from collections.abc import Mapping
 from typing import Literal, Optional, Sequence
 
 import numpy as np
+import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 
@@ -35,6 +38,84 @@ DEFAULT_CATEGORY_ORDER: tuple[str, ...] = (
 )
 
 LabelBy = Literal["combined", "p", "effect"]
+
+
+def select_pair(
+    df: pd.DataFrame,
+    group_a: Optional[str],
+    group_b: Optional[str],
+    *,
+    caller: str,
+) -> tuple[pd.DataFrame, str, str]:
+    """Slice a per-pair result table down to one ``(group_a, group_b)``.
+
+    ``tl`` writes one row per feature *per contrast*, so a result table
+    holding several contrasts cannot be plotted as a single panel. The
+    pair is taken from the index levels ``group_a`` / ``group_b``; any
+    further level (``gene_id``, ``event_id``, …) is ignored when
+    enumerating the available pairs.
+
+    Passing neither group auto-selects when exactly one contrast is
+    present, which is the common case and keeps the call short. Passing
+    only one of the two is rejected rather than guessed at.
+
+    Parameters
+    ----------
+    df
+        Result table indexed by at least ``group_a`` and ``group_b``.
+    group_a, group_b
+        The contrast to plot, or both ``None`` to auto-select.
+    caller
+        Public function name to prefix errors with.
+
+    Returns
+    -------
+    ``(subset, group_a, group_b)`` — the subset has the two group levels
+    dropped.
+    """
+    pair_levels = ("group_a", "group_b")
+    if not all(lvl in df.index.names for lvl in pair_levels):
+        raise ValueError(
+            f"{caller}: results index must have levels {pair_levels}; "
+            f"got {df.index.names}."
+        )
+    extra = [n for n in df.index.names if n not in pair_levels]
+    available = df.index.droplevel(extra).unique().tolist()
+
+    if group_a is None and group_b is None:
+        if len(available) != 1:
+            raise ValueError(
+                f"{caller}: multiple group pairs in results "
+                f"({len(available)}); pass group_a= and group_b= to "
+                f"disambiguate. Available pairs: {available[:6]}..."
+            )
+        ga, gb = available[0]
+    elif group_a is None or group_b is None:
+        raise ValueError(
+            f"{caller}: pass BOTH group_a and group_b, or neither "
+            "(in which case the pair is auto-detected when unique)."
+        )
+    else:
+        ga, gb = group_a, group_b
+        if (ga, gb) not in available:
+            raise ValueError(
+                f"{caller}: pair ({ga!r}, {gb!r}) not in results. "
+                f"Available pairs: {available[:6]}..."
+            )
+
+    return df.xs((ga, gb), level=pair_levels), ga, gb
+
+
+def validate_columns(
+    sub: pd.DataFrame, pvalue_col: str, effect_col: str, *, caller: str
+) -> None:
+    """Raise if the per-pair sub-table lacks ``pvalue_col`` or ``effect_col``."""
+    missing = [c for c in (pvalue_col, effect_col) if c not in sub.columns]
+    if missing:
+        raise ValueError(
+            f"{caller}: result columns missing: {missing!r}; "
+            f"available: {sorted(sub.columns)}."
+        )
 
 
 def neg_log10_safe(p: np.ndarray) -> np.ndarray:

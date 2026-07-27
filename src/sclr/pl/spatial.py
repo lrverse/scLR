@@ -76,7 +76,7 @@ def spatial(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Spatial overlay of one ``value`` across cells.
 
     Parameters
@@ -160,7 +160,9 @@ def spatial(
 
     Returns
     -------
-    matplotlib.axes.Axes
+    matplotlib.axes.Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     coords = _get_spatial_coords(ldata, spatial_key)
 

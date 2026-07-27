@@ -20,7 +20,7 @@ from matplotlib.axes import Axes
 
 from lrdata import LongData
 from sclr._resolvers import read_uns_payload
-from sclr.pl._utils import _finalize_ax
+from sclr.pl._utils import _finalize_ax, spring_layout
 
 
 __all__ = [
@@ -33,57 +33,6 @@ _DISTINCT_COLORS = (
     "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
     "#8c564b", "#e377c2", "#bcbd22", "#17becf", "#7f7f7f",
 )
-
-
-def _spring_layout(
-    nodes: list[str],
-    edges: pd.DataFrame,
-    *,
-    k: float = 1.0,
-    n_iter: int = 50,
-    seed: int = 0,
-) -> dict[str, tuple[float, float]]:
-    """Fruchterman-Reingold layout in pure numpy.
-
-    Mirrors ``nx.spring_layout(seed=0)`` qualitatively without depending
-    on networkx.
-    """
-    if not nodes:
-        return {}
-    rng = np.random.default_rng(seed)
-    n = len(nodes)
-    pos = rng.uniform(-1.0, 1.0, size=(n, 2))
-    idx = {g: i for i, g in enumerate(nodes)}
-    el_rows = [
-        (idx[a], idx[b])
-        for a, b in zip(edges["feature1"], edges["feature2"])
-        if a in idx and b in idx
-    ]
-    el = np.array(el_rows, dtype=np.int64).reshape(-1, 2) if el_rows else np.zeros((0, 2), dtype=np.int64)
-
-    optimal_dist = k / np.sqrt(n)
-    temp = 0.1
-    for _ in range(n_iter):
-        delta = pos[:, None, :] - pos[None, :, :]
-        dist = np.sqrt((delta ** 2).sum(axis=2)) + 1e-9
-        repulsion = (optimal_dist ** 2) / dist
-        np.fill_diagonal(repulsion, 0.0)
-        force = (delta / dist[..., None]) * repulsion[..., None]
-        disp = force.sum(axis=1)
-        if el.size:
-            a_ix, b_ix = el[:, 0], el[:, 1]
-            d = pos[a_ix] - pos[b_ix]
-            dlen = np.sqrt((d ** 2).sum(axis=1)) + 1e-9
-            attr = (dlen ** 2) / optimal_dist
-            v = (d / dlen[:, None]) * attr[:, None]
-            np.add.at(disp, a_ix, -v)
-            np.add.at(disp, b_ix, +v)
-        dlen = np.sqrt((disp ** 2).sum(axis=1)) + 1e-9
-        pos += (disp / dlen[:, None]) * np.minimum(dlen, temp)[:, None]
-        temp *= 0.95
-    pos -= pos.mean(axis=0)
-    pos /= max(np.abs(pos).max(), 1.0)
-    return {nodes[i]: (float(pos[i, 0]), float(pos[i, 1])) for i in range(n)}
 
 
 # ---------------------------------------------------------------------------
@@ -102,9 +51,9 @@ def isoform_coexpression_network(
     edge_alpha: float = 0.25,
     figsize: tuple[float, float] = (4.0, 4.0),
     ax: Optional[Axes] = None,
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Force-directed network of co-expressed isoform pairs.
 
     Nodes = isoforms, edges = significant co-expression.  Node colour
@@ -139,7 +88,9 @@ def isoform_coexpression_network(
 
     Returns
     -------
-    Axes
+    Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     payload, edges = read_uns_payload(
         ldata, key, caller="isoform_coexpression_network",
@@ -155,7 +106,7 @@ def isoform_coexpression_network(
         )
 
     nodes = sorted(set(edges["feature1"]).union(set(edges["feature2"])))
-    pos = _spring_layout(nodes, edges, seed=layout_seed)
+    pos = spring_layout(nodes, edges, seed=layout_seed)
 
     if ax is None:
         _, ax = plt.subplots(figsize=figsize)
@@ -233,9 +184,9 @@ def isoform_coexpression_heatmap(
     cmap: str = "RdBu_r",
     figsize: Optional[tuple[float, float]] = None,
     ax: Optional[Axes] = None,
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Heatmap of module eigengenes or module adjacency.
 
     Parameters
@@ -265,7 +216,9 @@ def isoform_coexpression_heatmap(
 
     Returns
     -------
-    Axes
+    Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     payload, _ = read_uns_payload(
         ldata, key, caller="isoform_coexpression_heatmap",

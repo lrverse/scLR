@@ -58,7 +58,6 @@ def tss_arch(
     normalize: Literal["counts", "proportion"] = "counts",
     annotate_n: bool = True,
     base_size: float = PUB_BASE_SIZE,
-    show: bool = True,
     save: Union[str, Path, None] = None,
 ):
     """Per-gene alt-TSS / alt-TES usage track (Biobabel grammar).
@@ -98,8 +97,10 @@ def tss_arch(
         Print the read count behind each series.
     base_size
         ggtracks base font size.
-    show, save
-        Display the plot, and/or write it to this path.
+    save
+        Write the figure to this path; sizing matches what the
+        notebook renders. There is no ``show=``: the ``ggplot`` is
+        always returned and renders itself once as the cell result.
 
     Returns
     -------
@@ -215,7 +216,7 @@ def tss_arch(
             + gg.guides(colour=gg.guide_legend(ncol=ncol, override_aes={"size": 1.5}))
         )
         extra_h = 0.16 * nrow + 0.2
-    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 1.5 + extra_h)
+    return finalize_gg(p, save=save, height=natural_height(p) + 1.5 + extra_h)
 
 
 def _fmt_count(v: float, normalize: str) -> str:

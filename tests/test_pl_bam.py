@@ -192,7 +192,7 @@ def _n_panels(p):
 class TestCoverage:
     def test_groupby_partition(self, ldata_gene1, bam_two_clusters):
         from ggplot2_py.plot import GGPlot, ggplot_build
-        p = pl.coverage(ldata_gene1, "GENE1", groupby="cluster", show=False)
+        p = pl.coverage(ldata_gene1, "GENE1", groupby="cluster")
         assert isinstance(p, GGPlot)
         assert _n_panels(p) == 2  # two cluster panels
         # the area layer (aes y=depth) carries positive coverage
@@ -203,12 +203,12 @@ class TestCoverage:
 
     def test_per_sample_default(self, ldata_gene1, bam_two_clusters):
         # Default (groupby=None) → one panel per sample in ldata.bams.
-        p = pl.coverage(ldata_gene1, "GENE1", show=False)
+        p = pl.coverage(ldata_gene1, "GENE1")
         assert _n_panels(p) == 1
 
     def test_normalize_cpm_normalizes_per_panel(self, ldata_gene1, bam_two_clusters):
         from ggplot2_py.plot import ggplot_build
-        p = pl.coverage(ldata_gene1, "GENE1", groupby="cluster", normalize="cpm", show=False)
+        p = pl.coverage(ldata_gene1, "GENE1", groupby="cluster", normalize="cpm")
         built = ggplot_build(p)
         area = next((d for d in built.data if d is not None and "y" in d.columns
                      and "PANEL" in d.columns), None)
@@ -230,24 +230,24 @@ class TestCoverage:
 class TestReadStack:
     def test_clusters_by_intron_chain(self, ldata_gene1, bam_two_clusters):
         from ggplot2_py.plot import GGPlot, ggplot_build
-        p = pl.read_stack(ldata_gene1, "GENE1", cluster_by="intron_chain", show=False)
+        p = pl.read_stack(ldata_gene1, "GENE1", cluster_by="intron_chain")
         assert isinstance(p, GGPlot)
         ggplot_build(p)  # real BAM → aligned_blocks → grammar render, builds
 
     def test_cluster_by_tss(self, ldata_gene1, bam_two_clusters):
         from ggplot2_py.plot import GGPlot
-        p = pl.read_stack(ldata_gene1, "GENE1", cluster_by="tss", show=False)
+        p = pl.read_stack(ldata_gene1, "GENE1", cluster_by="tss")
         assert isinstance(p, GGPlot)
 
     def test_groupby_makes_n_panels(self, ldata_gene1, bam_two_clusters):
-        p = pl.read_stack(ldata_gene1, "GENE1", groupby="cluster", show=False)
+        p = pl.read_stack(ldata_gene1, "GENE1", groupby="cluster")
         assert _n_panels(p) == 2  # two clusters
 
     def test_max_reads_per_cluster(self, ldata_gene1, bam_two_clusters):
         from ggplot2_py.plot import GGPlot
         p = pl.read_stack(
             ldata_gene1, "GENE1",
-            cluster_by="intron_chain", max_reads_per_cluster=2, show=False,
+            cluster_by="intron_chain", max_reads_per_cluster=2,
         )
         assert isinstance(p, GGPlot)
 
@@ -278,7 +278,7 @@ class TestCoverageProfile:
             n_bins=10, min_counts=1,
         )
         from ggplot2_py.plot import GGPlot, ggplot_build
-        p = pl.gene_body_coverage(ldata_gene1, show=False)
+        p = pl.gene_body_coverage(ldata_gene1)
         assert isinstance(p, GGPlot)
         built = ggplot_build(p)
         ys = [v for d in built.data if d is not None and "y" in d.columns for v in d["y"]]
@@ -290,7 +290,7 @@ class TestCoverageProfile:
             n_bins=10, min_counts=1,
         )
         from ggplot2_py.plot import GGPlot, ggplot_build
-        p = pl.gene_body_coverage(ldata_gene1, detailed=True, show=False)
+        p = pl.gene_body_coverage(ldata_gene1, detailed=True)
         assert isinstance(p, GGPlot)
         ggplot_build(p)  # 1+ quartile curves; never crashes
 
@@ -329,7 +329,7 @@ class TestProteinDomains:
             {"tx_id": "Tx_A", "name": "Other", "start_aa": 80, "end_aa": 100},
         ])
         from ggplot2_py.plot import GGPlot, ggplot_build
-        p = pl.protein_domains(ld, ["Tx_A"], domains, show=False)
+        p = pl.protein_domains(ld, ["Tx_A"], domains)
         # One backbone line + 2 domain rectangles = 3 children added.
         assert isinstance(p, GGPlot)
         built = ggplot_build(p)
@@ -355,7 +355,6 @@ class TestProteinDomains:
                 ld, ["Tx_A"],
                 pd.DataFrame([{"tx_id": "Tx_A", "name": "X",
                                "start_aa": 1, "end_aa": 10}]),
-                show=False,
             )
 
 

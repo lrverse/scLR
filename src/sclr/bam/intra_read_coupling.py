@@ -73,6 +73,7 @@ from sclr.bam._bc import build_bam_bc_to_cell_from_obs
 from sclr.bam._resolve import resolve_bam_slices
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
+from sclr.bam._payload import write_pair_payload
 from sclr.bam._blocks import aligned_blocks
 from sclr.bam.junction import _iter_introns
 from lrdata import LongData
@@ -224,7 +225,7 @@ def intra_read_coupling(
     if not events_by_gene:
         empty = _empty_results_df(compute_mi=compute_mi)
         if write:
-            _write_payload(
+            write_pair_payload(
                 ldata, empty, key_added, params=_make_params(
                     genes=genes, event_types=event_types,
                     min_events_per_gene=min_events_per_gene,
@@ -233,6 +234,7 @@ def intra_read_coupling(
                     min_mapq=min_mapq, min_intron_size=min_intron_size,
                     method=method, compute_mi=compute_mi,
                 ),
+                feature_axis="event_pair",
                 n_genes_tested=0, n_pairs_tested=0,
             )
         return empty
@@ -344,7 +346,7 @@ def intra_read_coupling(
     n_pairs_tested = int(len(df))
 
     if write:
-        _write_payload(
+        write_pair_payload(
             ldata, df, key_added,
             params=_make_params(
                 genes=genes, event_types=event_types,
@@ -354,6 +356,7 @@ def intra_read_coupling(
                 min_mapq=min_mapq, min_intron_size=min_intron_size,
                 method=method, compute_mi=compute_mi,
             ),
+            feature_axis="event_pair",
             n_genes_tested=n_genes_tested,
             n_pairs_tested=n_pairs_tested,
             metrics=dict(metrics),
@@ -664,50 +667,6 @@ def _empty_results_df(*, compute_mi: bool) -> pd.DataFrame:
 def _make_params(**kwargs) -> dict:
     """Build the payload params dict, stringifying paths for h5 portability."""
     return dict(kwargs)
-
-
-def _write_payload(
-    ldata: LongData,
-    df: pd.DataFrame,
-    key_added: str,
-    *,
-    params: dict,
-    n_genes_tested: int,
-    n_pairs_tested: int,
-    metrics: Optional[dict] = None,
-) -> None:
-    """Write addon §2.7 payload directly on LongData.uns.
-
-    Notes
-    -----
-    We cannot call :func:`sclr._resolvers.write_uns_payload` here because
-    that helper writes onto an AnnData modality, and the intra-read
-    coupling result is a LongData-level artefact (it depends on the
-    catalog + raw BAM, not on any single modality). Mirror its shape
-    by hand.
-    """
-
-    n_sig = (
-        int((df["p_adj"] < 0.05).sum())
-        if "p_adj" in df.columns and len(df) > 0 else 0
-    )
-    summary = {
-        "n_genes_tested": int(n_genes_tested),
-        "n_pairs_tested": int(n_pairs_tested),
-        "n_sig_at_fdr_0_05": n_sig,
-    }
-    if metrics:
-        summary["metrics"] = dict(metrics)
-
-    payload = {
-        "params": dict(params),
-        "source_modality": "<catalog+bam>",
-        "feature_axis": "event_pair",
-        "tables": {"results": df},
-        "results": df,  # top-level convenience handle (addon §2.7)
-        "summary": summary,
-    }
-    ldata.uns[key_added] = payload
 
 
 def collect_read_event_matrix(

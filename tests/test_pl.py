@@ -65,7 +65,7 @@ class TestTracks:
         from ggplot2_py.plot import GGPlot
         from ggplot2_py.plot import ggplot_build
         gene = _gene_with_at_least_n_transcripts(ldata_with_catalog)
-        p = pl.tracks(ldata_with_catalog, gene=gene, show=False)
+        p = pl.tracks(ldata_with_catalog, gene=gene)
         assert isinstance(p, GGPlot)
         built = ggplot_build(p)  # builds without error, draws ≥1 box layer
         assert any((d is not None and not d.empty) for d in built.data)
@@ -73,11 +73,11 @@ class TestTracks:
     def test_no_catalog_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         with pytest.raises(ValueError):
-            pl.tracks(ld, gene="ENSG00000000", show=False)
+            pl.tracks(ld, gene="ENSG00000000")
 
     def test_unknown_gene_raises(self, ldata_with_catalog):
         with pytest.raises(ValueError, match="not in catalog"):
-            pl.tracks(ldata_with_catalog, gene="ENSG_DOES_NOT_EXIST", show=False)
+            pl.tracks(ldata_with_catalog, gene="ENSG_DOES_NOT_EXIST")
 
     def test_explicit_transcripts_subset(self, ldata_with_catalog):
         from ggplot2_py.plot import ggplot_build
@@ -86,8 +86,7 @@ class TestTracks:
             ldata_with_catalog.catalog.transcripts["gene_id"] == gene
         ].tolist()
         p = pl.tracks(
-            ldata_with_catalog, gene=gene, transcripts=all_tx[:1], show=False
-        )
+            ldata_with_catalog, gene=gene, transcripts=all_tx[:1])
         # exactly one transcript row drawn (one distinct y level across layers)
         built = ggplot_build(p)
         ys = set()
@@ -99,7 +98,7 @@ class TestTracks:
     def test_save_writes_file(self, ldata_with_catalog, tmp_path):
         gene = _gene_with_at_least_n_transcripts(ldata_with_catalog)
         out = tmp_path / "track.png"
-        pl.tracks(ldata_with_catalog, gene=gene, show=False, save=str(out))
+        pl.tracks(ldata_with_catalog, gene=gene, save=str(out))
         assert out.exists() and out.stat().st_size > 0
 
 

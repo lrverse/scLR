@@ -166,7 +166,6 @@ def browser(
     ub_tag: str = "UB",
     min_mapq: int = 0,
     base_size: float = PUB_BASE_SIZE,
-    show: bool = True,
     save: Union[str, Path, None] = None,
 ):
     """Stacked genome browser for ``gene_id`` on the Biobabel grammar.
@@ -207,8 +206,10 @@ def browser(
         BAM tags and mapping-quality floor for the coverage panel.
     base_size
         ggtracks base font size.
-    show, save
-        Display the plot, and/or write it to this path.
+    save
+        Write the figure to this path; sizing matches what the
+        notebook renders. There is no ``show=``: the ``ggplot`` is
+        always returned and renders itself once as the cell result.
 
     Returns
     -------
@@ -254,4 +255,4 @@ def browser(
         raise ValueError("pl.browser: no tracks to draw.")
     order = [t.name for t in tracks]
     return plot_tracks(tracks, mapper, track_order=order, title=gene_id,
-                       base_size=base_size, show=show, save=save)
+                       base_size=base_size, save=save)

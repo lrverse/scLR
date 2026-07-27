@@ -13,14 +13,13 @@ from pathlib import Path
 from typing import Optional, Union
 
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 import seaborn as sns
 from matplotlib.axes import Axes
 
 from lrdata import LongData
 from sclr._resolvers import gene_modality
-from sclr.pl._utils import _finalize_ax
+from sclr.pl._utils import _finalize_ax, spring_layout
 
 
 __all__ = ["coordinated_splicing_network", "module_activity"]
@@ -32,52 +31,6 @@ _DISTINCT_COLORS = (
 )
 
 
-def _spring_layout(
-    nodes: list[str], edges: pd.DataFrame, *, k: float = 1.0, n_iter: int = 50,
-    seed: int = 0,
-) -> dict[str, tuple[float, float]]:
-    """Fruchterman-Reingold layout in pure numpy.
-
-    networkx is not a hard dependency, so this mirrors a default
-    ``nx.spring_layout(seed=0)`` qualitatively.
-    """
-    if not nodes:
-        return {}
-    rng = np.random.default_rng(seed)
-    n = len(nodes)
-    pos = rng.uniform(-1.0, 1.0, size=(n, 2))
-    idx = {g: i for i, g in enumerate(nodes)}
-    el = np.array(
-        [(idx[a], idx[b]) for a, b in zip(edges["feature1"], edges["feature2"])
-         if a in idx and b in idx],
-        dtype=np.int64,
-    ).reshape(-1, 2) if not edges.empty else np.zeros((0, 2), dtype=np.int64)
-
-    optimal_dist = k / np.sqrt(n)
-    temp = 0.1
-    for _ in range(n_iter):
-        delta = pos[:, None, :] - pos[None, :, :]
-        dist = np.sqrt((delta ** 2).sum(axis=2)) + 1e-9
-        repulsion = (optimal_dist ** 2) / dist
-        np.fill_diagonal(repulsion, 0.0)
-        force = (delta / dist[..., None]) * repulsion[..., None]
-        disp = force.sum(axis=1)
-        if el.size:
-            a, b = el[:, 0], el[:, 1]
-            d = pos[a] - pos[b]
-            dlen = np.sqrt((d ** 2).sum(axis=1)) + 1e-9
-            attr = (dlen ** 2) / optimal_dist
-            v = (d / dlen[:, None]) * attr[:, None]
-            np.add.at(disp, a, -v)
-            np.add.at(disp, b, +v)
-        dlen = np.sqrt((disp ** 2).sum(axis=1)) + 1e-9
-        pos += (disp / dlen[:, None]) * np.minimum(dlen, temp)[:, None]
-        temp *= 0.95
-    pos -= pos.mean(axis=0)
-    pos /= max(np.abs(pos).max(), 1.0)
-    return {nodes[i]: (float(pos[i, 0]), float(pos[i, 1])) for i in range(n)}
-
-
 def coordinated_splicing_network(
     ldata: LongData,
     *,
@@ -87,9 +40,9 @@ def coordinated_splicing_network(
     label_top_hubs: int = 6,
     figsize: tuple[float, float] = (3.5, 3.5),
     ax: Optional[Axes] = None,
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Force-directed network of significant pairs.
 
     Edges colour by sign (positive = red, negative = blue); width
@@ -121,7 +74,9 @@ def coordinated_splicing_network(
 
     Returns
     -------
-    Axes
+    Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     if key not in gene_modality(ldata).uns:
         raise ValueError(
@@ -136,7 +91,7 @@ def coordinated_splicing_network(
             "Try lowering p_threshold or bumping n_perms."
         )
     nodes = sorted(set(edges["feature1"]).union(set(edges["feature2"])))
-    pos = _spring_layout(nodes, edges, seed=layout_seed)
+    pos = spring_layout(nodes, edges, seed=layout_seed)
 
     if ax is None:
         _, ax = plt.subplots(figsize=figsize)
@@ -194,9 +149,9 @@ def module_activity(
     cmap: str = "viridis",
     figsize: Optional[tuple[float, float]] = None,
     ax: Optional[Axes] = None,
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Modules × clusters heatmap of mean module activity (NaN-tolerant).
 
     Cells are annotated with the value, so the grid doubles as a table.
@@ -220,7 +175,9 @@ def module_activity(
 
     Returns
     -------
-    Axes
+    Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     if key not in gene_modality(ldata).uns:
         raise ValueError(

@@ -82,9 +82,9 @@ def qc_violin(
     stripplot: bool = True,
     jitter: float = 0.3,
     size: float = 1.0,
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> list[Axes]:
+) -> Optional[list[Axes]]:
     """Violin plot of per-cell QC metrics.
 
     When ``groupby`` has many categories, subplots stack vertically so
@@ -114,8 +114,10 @@ def qc_violin(
 
     Returns
     -------
-    list of Axes
+    list of Axes or None
         One per metric.
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     chosen = _resolve_metrics(ldata, metrics)
     n_metrics = len(chosen)
@@ -180,7 +182,7 @@ def qc_violin(
 
     fig.tight_layout()
     _finalize_fig(fig, show=show, save=save)
-    return axes
+    return None if show else axes
 
 
 # ---------------------------------------------------------------------------
@@ -204,9 +206,9 @@ def qc_scatter(
     title: Optional[str] = None,
     ax: Optional[Axes] = None,
     figsize: tuple[float, float] = (3.2, 3.0),
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Scatter plot of two per-cell QC metrics.
 
     The primary "filter gate" view: ``total_counts_gene`` vs ``n_genes``
@@ -238,7 +240,9 @@ def qc_scatter(
 
     Returns
     -------
-    Axes
+    Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     obs = gene_modality(ldata).obs
     for col in (x, y):
@@ -299,9 +303,9 @@ def qc_metrics_bar(
     palette: PaletteSpec = None,
     figsize: Optional[tuple[float, float]] = None,
     rotation: float = 45.0,
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> list[Axes]:
+) -> Optional[list[Axes]]:
     """Per-group mean ± sd bar chart for QC metrics.
 
     Parameters
@@ -324,8 +328,10 @@ def qc_metrics_bar(
 
     Returns
     -------
-    list of Axes
+    list of Axes or None
         One per metric.
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     chosen = _resolve_metrics(ldata, metrics)
     groups = get_groupby_values(ldata, groupby)
@@ -361,7 +367,7 @@ def qc_metrics_bar(
         clean_axis(ax)
     fig.tight_layout()
     _finalize_fig(fig, show=show, save=save)
-    return flat
+    return None if show else flat
 
 
 # ---------------------------------------------------------------------------
@@ -381,9 +387,9 @@ def qc_read_length(
     ax: Optional[Axes] = None,
     figsize: tuple[float, float] = (3.6, 2.6),
     title: Optional[str] = None,
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Read-length histogram from BAM sampling, with optional KDE overlay.
 
     Reads are streamed from the BAMs registered in ``ldata.bams`` and
@@ -411,7 +417,9 @@ def qc_read_length(
 
     Returns
     -------
-    Axes
+    Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     bams = ldata.bams
     if bams is None or len(bams) == 0:
@@ -464,9 +472,9 @@ def qc_summary(
     cb_tag: str = "CB",
     ub_tag: str = "UB",
     figsize: tuple[float, float] = (7.0, 5.5),
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Figure:
+) -> Optional[Figure]:
     """Four-panel QC dashboard: violin, scatter, read-length, bar.
 
     A one-call overview combining :func:`qc_violin`, :func:`qc_scatter`,
@@ -497,7 +505,9 @@ def qc_summary(
 
     Returns
     -------
-    Figure
+    Figure or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     chosen = _resolve_metrics(ldata, metrics)
     top = [m for m in _CORE_METRICS if m in chosen] or chosen[:2]

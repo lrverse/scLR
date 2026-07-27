@@ -161,7 +161,7 @@ def isoform_heatmap(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Per-group × per-transcript mean-layer heatmap.
 
     Parameters
@@ -190,7 +190,9 @@ def isoform_heatmap(
 
     Returns
     -------
-    matplotlib.axes.Axes
+    matplotlib.axes.Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     tx_ids, group_labels, M = _gather_per_group(
         ldata, gene, groupby, layer, transcripts,
@@ -251,7 +253,7 @@ def isoform_dotplot(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Per-group × per-transcript dotplot.
 
     Dot **size** = prevalence (fraction of cells in the group with
@@ -287,7 +289,9 @@ def isoform_dotplot(
 
     Returns
     -------
-    Axes
+    Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     tx_ids, group_labels, M_mean = _gather_per_group(
         ldata, gene, groupby, layer, transcripts,
@@ -359,7 +363,7 @@ def isoform_stacked_bar(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Per-group stacked-bar of mean transcript composition.
 
     One bar per group; segments are transcripts; segment height =
@@ -393,7 +397,9 @@ def isoform_stacked_bar(
 
     Returns
     -------
-    Axes
+    Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     tx_ids, group_labels, M = _gather_per_group(
         ldata, gene, groupby, layer, transcripts,
@@ -446,7 +452,7 @@ def isoform_violin(
     figsize: Optional[tuple[float, float]] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> tuple[Figure, list[Axes]]:
+) -> Optional[tuple[Figure, list[Axes]]]:
     """Per-transcript violin grid; within each panel one violin per group.
 
     Inherently multi-axes (one sub-axes per transcript), so returns a
@@ -483,8 +489,10 @@ def isoform_violin(
 
     Returns
     -------
-    tuple of (Figure, list of Axes)
+    tuple of (Figure, list of Axes) or None
         One axes per transcript.
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     tx_ids, df = _gather_long(ldata, gene, groupby, layer, transcripts)
     group_labels = list(pd.unique(df["group"]))
@@ -534,4 +542,4 @@ def isoform_violin(
     fig.suptitle(f"{gene} — per-transcript violin by {groupby}")
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     _finalize_fig(fig, show=show, save=save)
-    return fig, violin_axes
+    return None if show else (fig, violin_axes)

@@ -214,13 +214,13 @@ class TestAltTesTest:
 class TestTssArch:
     def test_renders_no_groupby(self, ld_with_tss):
         from ggplot2_py.plot import GGPlot, ggplot_build
-        p = pl.tss_arch(ld_with_tss, "GENE_PLUS", show=False)
+        p = pl.tss_arch(ld_with_tss, "GENE_PLUS")
         assert isinstance(p, GGPlot)
         assert any(d is not None and not d.empty for d in ggplot_build(p).data)
 
     def test_renders_per_group(self, ld_with_tss):
         from ggplot2_py.plot import ggplot_build
-        p = pl.tss_arch(ld_with_tss, "GENE_PLUS", groupby="cluster", show=False)
+        p = pl.tss_arch(ld_with_tss, "GENE_PLUS", groupby="cluster")
         built = ggplot_build(p)
         groups = set()
         for d in built.data:
@@ -231,7 +231,7 @@ class TestTssArch:
     def test_proportion_normalize_sums_to_one(self, ld_with_tss):
         from ggplot2_py.plot import ggplot_build
         p = pl.tss_arch(ld_with_tss, "GENE_PLUS", groupby="cluster",
-                        normalize="proportion", show=False)
+                        normalize="proportion")
         built = ggplot_build(p)
         # geom_segment layer: per-peak (x) sum of usage (yend) across groups ≈ 1
         seg = next((d for d in built.data
@@ -242,16 +242,16 @@ class TestTssArch:
 
     def test_single_peak_gene_renders(self, ld_with_tss):
         from ggplot2_py.plot import GGPlot
-        p = pl.tss_arch(ld_with_tss, "GENE_MINUS", show=False)
+        p = pl.tss_arch(ld_with_tss, "GENE_MINUS")
         assert isinstance(p, GGPlot)
 
     def test_unknown_gene_raises(self, ld_with_tss):
         with pytest.raises(ValueError, match="not in catalog"):
-            pl.tss_arch(ld_with_tss, "BOGUS_GENE", show=False)
+            pl.tss_arch(ld_with_tss, "BOGUS_GENE")
 
     def test_modality_validation(self, ld_with_tss):
         with pytest.raises(ValueError, match="modality="):
-            pl.tss_arch(ld_with_tss, "GENE_PLUS", modality="bad", show=False)
+            pl.tss_arch(ld_with_tss, "GENE_PLUS", modality="bad")
 
 
 # ===========================================================================
@@ -268,5 +268,4 @@ class TestBrowserTssPeaks:
             pl.browser(
                 ld_with_tss, "GENE_PLUS",
                 panels=("tss_peaks", "tracks"),
-                show=False,
             )

@@ -33,12 +33,22 @@ def _finalize_ax(
     *,
     show: bool,
     save: Union[str, Path, None],
-) -> Axes:
-    """Apply save= / show= side effects and return the axes."""
+) -> Optional[Axes]:
+    """Apply ``save=`` / ``show=`` and return the axes, or ``None`` if shown.
+
+    The scanpy convention, and it is what keeps a notebook from drawing
+    the same figure twice: under the inline backend ``plt.show()``
+    *displays and closes* every open figure, so a returned artifact would
+    be rendered a second time by the cell result and would in any case be
+    attached to a closed figure that no longer responds to edits.
+    Returning ``None`` says the figure is finished; ``show=False`` says
+    the caller wants to keep working on it.
+    """
     if save is not None:
         ax.figure.savefig(str(save), bbox_inches="tight", dpi=DEFAULT_SAVE_DPI)
     if show:
         plt.show()
+        return None
     return ax
 
 
@@ -47,11 +57,13 @@ def _finalize_fig(
     *,
     show: bool,
     save: Union[str, Path, None],
-) -> Figure:
+) -> Optional[Figure]:
+    """Figure-level counterpart of :func:`_finalize_ax`."""
     if save is not None:
         fig.savefig(str(save), bbox_inches="tight", dpi=DEFAULT_SAVE_DPI)
     if show:
         plt.show()
+        return None
     return fig
 
 
@@ -398,6 +410,107 @@ def truncate_labels(labels: Sequence[str], max_len: int = 28) -> list[str]:
             text = text[: max_len - 1] + "…"
         out.append(text)
     return out
+
+
+def resolve_label_text(
+    ldata: LongData,
+    gene_ids: Sequence,
+    label_col: Optional[str],
+    *,
+    caller: str,
+) -> list[str]:
+    """Map gene IDs to display labels via ``ldata.mod['gene'].var[label_col]``.
+
+    Returns the raw ID when ``label_col`` is ``None``, and for any gene
+    absent from ``var`` or carrying a missing value there — a symbol
+    table is rarely complete, and an unlabelled point is more useful
+    than a failed figure. A ``label_col`` that does not exist at all
+    still raises, since that is a typo rather than sparse annotation.
+    """
+    ids = [str(g) for g in gene_ids]
+    if label_col is None:
+        return ids
+    var = gene_modality(ldata).var
+    if label_col not in var.columns:
+        raise ValueError(
+            f"{caller}: label_col={label_col!r} not in ldata.mod['gene'].var "
+            f"columns; available: {list(var.columns)[:8]}."
+        )
+    labels = var[label_col].reindex(ids)
+    return [gid if pd.isna(val) else str(val) for gid, val in zip(ids, labels)]
+
+
+def spring_layout(
+    nodes: Sequence[str],
+    edges: pd.DataFrame,
+    *,
+    k: float = 1.0,
+    n_iter: int = 50,
+    seed: int = 0,
+) -> dict[str, tuple[float, float]]:
+    """Fruchterman-Reingold force-directed layout in pure numpy.
+
+    Nodes repel each other by ``optimal_dist ** 2 / distance`` and
+    connected pairs attract by ``distance ** 2 / optimal_dist``, with the
+    step size annealed by 5 % per iteration. Coordinates are centred and
+    scaled into roughly ``[-1, 1]``.
+
+    networkx is not a dependency, so this mirrors a default
+    ``nx.spring_layout(seed=0)`` qualitatively rather than exactly.
+    Cost is O(n²) per iteration; intended for the tens-to-hundreds of
+    nodes a readable network panel can hold.
+
+    Parameters
+    ----------
+    nodes
+        Node names, in the order coordinates are keyed by.
+    edges
+        Edge table with ``feature1`` / ``feature2`` columns. Pairs naming
+        a node outside ``nodes`` are ignored.
+    k
+        Spring constant; ``optimal_dist = k / sqrt(n_nodes)``.
+    n_iter, seed
+        Iteration count and seed for the initial random placement.
+
+    Returns
+    -------
+    Mapping of node name to ``(x, y)``. Empty when ``nodes`` is empty.
+    """
+    nodes = list(nodes)
+    if not nodes:
+        return {}
+    rng = np.random.default_rng(seed)
+    n = len(nodes)
+    pos = rng.uniform(-1.0, 1.0, size=(n, 2))
+    idx = {g: i for i, g in enumerate(nodes)}
+    el_rows = [
+        (idx[a], idx[b])
+        for a, b in zip(edges["feature1"], edges["feature2"])
+        if a in idx and b in idx
+    ]
+    el = np.array(el_rows, dtype=np.int64).reshape(-1, 2)
+
+    optimal_dist = k / np.sqrt(n)
+    temp = 0.1
+    for _ in range(n_iter):
+        delta = pos[:, None, :] - pos[None, :, :]
+        dist = np.sqrt((delta**2).sum(axis=2)) + 1e-9
+        repulsion = (optimal_dist**2) / dist
+        np.fill_diagonal(repulsion, 0.0)
+        disp = ((delta / dist[..., None]) * repulsion[..., None]).sum(axis=1)
+        if el.size:
+            a_ix, b_ix = el[:, 0], el[:, 1]
+            d = pos[a_ix] - pos[b_ix]
+            dlen = np.sqrt((d**2).sum(axis=1)) + 1e-9
+            v = (d / dlen[:, None]) * ((dlen**2) / optimal_dist)[:, None]
+            np.add.at(disp, a_ix, -v)
+            np.add.at(disp, b_ix, +v)
+        dlen = np.sqrt((disp**2).sum(axis=1)) + 1e-9
+        pos += (disp / dlen[:, None]) * np.minimum(dlen, temp)[:, None]
+        temp *= 0.95
+    pos -= pos.mean(axis=0)
+    pos /= max(np.abs(pos).max(), 1.0)
+    return {nodes[i]: (float(pos[i, 0]), float(pos[i, 1])) for i in range(n)}
 
 
 def add_text_outline(texts: Sequence, *, linewidth: float = 2.0, color: str = "white") -> None:

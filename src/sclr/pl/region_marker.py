@@ -98,7 +98,7 @@ def region_marker_grid(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Region × top-isoform dotplot driven by :func:`sclr.tl.region_isoform_marker`.
 
     Parameters
@@ -204,7 +204,9 @@ def region_marker_grid(
 
     Returns
     -------
-    matplotlib.axes.Axes
+    matplotlib.axes.Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
 
     Raises
     ------

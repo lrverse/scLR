@@ -158,7 +158,7 @@ class TestBrowser:
     def test_sashimi_plus_tracks_returns_ggplot(self, ld_full):
         from ggplot2_py.plot import GGPlot, ggplot_build
         p = browser(ld_full, "G", panels=("sashimi", "tracks"),
-                    groupby="cluster", min_junction_reads=0, show=False)
+                    groupby="cluster", min_junction_reads=0)
         assert isinstance(p, GGPlot)
         built = ggplot_build(p)
         # two facet rows (sashimi + gene model)
@@ -170,17 +170,17 @@ class TestBrowser:
 
     def test_tracks_only(self, ld_full):
         from ggplot2_py.plot import GGPlot
-        p = browser(ld_full, "G", panels=("tracks",), show=False)
+        p = browser(ld_full, "G", panels=("tracks",))
         assert isinstance(p, GGPlot)
 
     def test_unknown_panel_raises(self, ld_full):
         with pytest.raises(ValueError, match="unknown panel"):
-            browser(ld_full, "G", panels=("bogus",), show=False)
+            browser(ld_full, "G", panels=("bogus",))
 
     def test_unknown_gene_raises(self, ld_full):
         with pytest.raises(ValueError, match="not in catalog"):
-            browser(ld_full, "NOPE", panels=("tracks",), show=False)
+            browser(ld_full, "NOPE", panels=("tracks",))
 
     def test_sashimi_without_groupby_raises(self, ld_full):
         with pytest.raises(ValueError, match="groupby"):
-            browser(ld_full, "G", panels=("sashimi",), show=False)
+            browser(ld_full, "G", panels=("sashimi",))

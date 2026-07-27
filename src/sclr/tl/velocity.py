@@ -56,6 +56,7 @@ import pandas as pd
 from anndata import AnnData
 
 from sclr._resolvers import write_uns_payload
+from sclr._scvelo import require_scvelo
 from lrdata import LongData
 
 
@@ -345,7 +346,7 @@ def _run_velocity(
             f"{caller}: fit_quantile={fit_quantile!r}; expected 0 < q < 0.5 "
             "(it is the tail fraction of extreme cells used for the γ fit)."
         )
-    scv = _import_scvelo()
+    scv = require_scvelo("tl.{gene,isoform}_velocity")
     if modality not in ldata.mod:
         raise ValueError(f"{caller} requires modality {modality!r}.")
     ad = ldata.mod[modality]
@@ -384,18 +385,6 @@ def _run_velocity(
             "diff_kinetics": diff_kinetics,
         },
     )
-
-
-def _import_scvelo():
-    """Import scVelo, raise ImportError pointing at the extras group otherwise."""
-    try:
-        import scvelo as scv
-    except ImportError as exc:
-        raise ImportError(
-            "tl.{gene,isoform}_velocity require scvelo. Install via "
-            "`pip install sclr[velocity]` (pulls scvelo>=0.3)."
-        ) from exc
-    return scv
 
 
 def _check_velocity_layers(ad: AnnData, *, caller: str) -> None:

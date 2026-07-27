@@ -105,7 +105,7 @@ from ggplot2_py.plot import ggplot_build
 class TestBackwardCompat:
 
     def test_returns_ggplot_when_no_extras(self, ld_4cells):
-        p = tracks(ld_4cells, "G", show=False)
+        p = tracks(ld_4cells, "G")
         assert isinstance(p, GGPlot)
         assert not isinstance(p, dict)
         ggplot_build(p)  # builds
@@ -114,7 +114,7 @@ class TestBackwardCompat:
 class TestShowNReads:
 
     def test_annotation_layer_added(self, ld_4cells):
-        p = tracks(ld_4cells, "G", show_n_reads=True, show=False)
+        p = tracks(ld_4cells, "G", show_n_reads=True)
         built = ggplot_build(p)
         labels = []
         for d in built.data:
@@ -124,7 +124,7 @@ class TestShowNReads:
         assert any("23" in s for s in labels)
 
     def test_fmt_passed_through(self, ld_4cells):
-        p = tracks(ld_4cells, "G", show_n_reads=True, n_reads_fmt="N={:d}", show=False)
+        p = tracks(ld_4cells, "G", show_n_reads=True, n_reads_fmt="N={:d}")
         built = ggplot_build(p)
         labels = []
         for d in built.data:
@@ -139,7 +139,7 @@ class TestSideBarMovedToBrowser:
         # The abundance side bar is now composed in pl.browser as a facet
         # column; pl.tracks rejects it loudly rather than silently ignoring.
         with pytest.raises(NotImplementedError, match="pl.browser"):
-            tracks(ld_4cells, "G", side_bar="proportion", show=False)
+            tracks(ld_4cells, "G", side_bar="proportion")
 
 
 class TestValidation:
@@ -149,5 +149,4 @@ class TestValidation:
             tracks(
                 ld_4cells, "G",
                 show_n_reads=True, n_reads_layer="bogus_layer",
-                show=False,
             )

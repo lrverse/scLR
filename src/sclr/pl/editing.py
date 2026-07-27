@@ -41,7 +41,6 @@ from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr.pl._palettes import PaletteSpec, resolve_cmap, resolve_palette
 from sclr.pl._utils import (
-    _finalize_ax,
     _finalize_fig,
     get_obs_column,
     ordered_categories,
@@ -83,7 +82,6 @@ def editing_track(
     show_zero_line: bool = True,
     title: Optional[str] = None,
     base_size: float = PUB_BASE_SIZE,
-    show: bool = True,
     save: Union[str, Path, None] = None,
 ):
     """Per-gene-body lollipop track of RNA-editing sites (Biobabel grammar).
@@ -135,8 +133,10 @@ def editing_track(
         Plot title; ``None`` uses the gene.
     base_size
         ggtracks base font size.
-    show, save
-        Display the plot, and/or write it to this path.
+    save
+        Write the figure to this path; sizing matches what the
+        notebook renders. There is no ``show=``: the ``ggplot`` is
+        always returned and renders itself once as the cell result.
 
     Returns
     -------
@@ -242,7 +242,7 @@ def editing_track(
                   y="mean editing ratio")
         + theme_tracks(base_size)
     )
-    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 1.2)
+    return finalize_gg(p, save=save, height=natural_height(p) + 1.2)
 
 
 def editing_pie(
@@ -266,7 +266,7 @@ def editing_pie(
     fig: Optional[Figure] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Figure:
+) -> Optional[Figure]:
     """Per-group pie of edited / unedited / no-coverage composition.
 
     Two modes:
@@ -325,7 +325,9 @@ def editing_pie(
 
     Returns
     -------
-    matplotlib.figure.Figure
+    matplotlib.figure.Figure or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
 
     Raises
     ------
@@ -670,30 +672,6 @@ def _draw_region_strip(
             )
         )
     ax.set_ylim(y0, ymax)
-
-
-def _draw_empty_track(
-    *,
-    ax: Optional[Axes],
-    gene: str,
-    figsize: Optional[tuple[float, float]],
-    title: Optional[str],
-    show: bool,
-    save: Union[str, Path, None],
-) -> Axes:
-    """Draw an explicit ``"(no editing sites for <gene>)"`` placeholder axes."""
-    if ax is None:
-        if figsize is None:
-            figsize = (6, 2)
-        _, ax = plt.subplots(figsize=figsize)
-    ax.text(
-        0.5, 0.5, f"(no editing sites for {gene})",
-        ha="center", va="center", transform=ax.transAxes,
-        fontsize=9, color="gray",
-    )
-    ax.set_axis_off()
-    ax.set_title(title or f"{gene} — RNA editing", fontsize=10)
-    return _finalize_ax(ax, show=show, save=save)
 
 
 # ---------------------------------------------------------------------------

@@ -85,7 +85,7 @@ def traj_switch_curves(
     ax: Optional[Axes] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Per-(gene, lineage) isoform-proportion curves along pseudotime.
 
     Parameters
@@ -165,7 +165,9 @@ def traj_switch_curves(
 
     Returns
     -------
-    matplotlib.axes.Axes
+    matplotlib.axes.Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
 
     Raises
     ------
@@ -378,12 +380,12 @@ def traj_switch_heatmap(
     fig: Optional[Figure] = None,
     show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Figure:
+) -> Optional[Figure]:
     """Multi-gene heatmap of challenger-π across pseudotime bins, per lineage.
 
     For each surviving (gene, lineage) row, computes the per-bin mean
-    :math:`\\pi_\\mathrm{chal} = c_\\mathrm{challenger} / (c_\\mathrm{incumbent} +
-    c_\\mathrm{challenger})` across all cells in the lineage, then renders
+    :math:`\pi_\mathrm{chal} = c_\mathrm{challenger} / (c_\mathrm{incumbent} +
+    c_\mathrm{challenger})` across all cells in the lineage, then renders
     the (genes × bins) matrix as a heatmap. Rows are the top-N switched
     genes (by ``rank_by``); a tick marks each row's ``switch_point``.
 
@@ -431,7 +433,9 @@ def traj_switch_heatmap(
 
     Returns
     -------
-    matplotlib.figure.Figure
+    matplotlib.figure.Figure or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
 
     Raises
     ------

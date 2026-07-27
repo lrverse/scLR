@@ -41,7 +41,6 @@ def gene_body_coverage(
     line_color: str = "steelblue",
     quartile_palette: str = "stallion",
     base_size: float = PUB_BASE_SIZE,
-    show: bool = True,
     save: str | Path | None = None,
 ):
     """5'→3' gene-body coverage meta-profile (Biobabel grammar).
@@ -79,8 +78,10 @@ def gene_body_coverage(
         ggtracks palette for the quartile curves when ``detailed``.
     base_size
         ggtracks base font size.
-    show, save
-        Display the plot, and/or write it to this path.
+    save
+        Write the figure to this path; sizing matches what the
+        notebook renders. There is no ``show=``: the ``ggplot`` is
+        always returned and renders itself once as the cell result.
 
     Returns
     -------
@@ -156,4 +157,4 @@ def gene_body_coverage(
                   x="Position along transcript (5' → 3')", y=ylab)
         + theme_tracks(base_size)
     )
-    return finalize_gg(p, show=show, save=save, height=natural_height(p) + 1.5)
+    return finalize_gg(p, save=save, height=natural_height(p) + 1.5)

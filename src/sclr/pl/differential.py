@@ -18,8 +18,13 @@ from matplotlib.figure import Figure
 
 from lrdata import LongData
 from sclr._resolvers import gene_modality
-from sclr.pl._utils import _finalize_ax, _finalize_fig, clean_axis, place_labels
-from sclr.pl.coordination import _spring_layout
+from sclr.pl._utils import (
+    _finalize_ax,
+    _finalize_fig,
+    clean_axis,
+    place_labels,
+    spring_layout,
+)
 
 
 __all__ = [
@@ -36,9 +41,9 @@ def differential_variability_volcano(
     fdr_threshold: Optional[float] = None,
     figsize: tuple[float, float] = (3.4, 3.0),
     ax: Optional[Axes] = None,
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Axes:
+) -> Optional[Axes]:
     """Δρ vs −log10(p_adj) volcano. Significant genes coloured by direction.
 
     Δρ is the difference in Dirichlet-Multinomial over-dispersion
@@ -66,7 +71,9 @@ def differential_variability_volcano(
 
     Returns
     -------
-    Axes
+    Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     if key not in gene_modality(ldata).uns:
         raise ValueError(
@@ -130,9 +137,9 @@ def differential_coordination_networks(
     layout_seed: int = 0,
     label_top_hubs: int = 6,
     figsize: tuple[float, float] = (6.5, 3.3),
-    show: bool = False,
+    show: bool = True,
     save: Union[str, Path, None] = None,
-) -> Figure:
+) -> Optional[Figure]:
     """Side-by-side per-condition networks coloured by edge class.
 
     Both panels share node positions (from the union node set) so visual
@@ -158,8 +165,10 @@ def differential_coordination_networks(
 
     Returns
     -------
-    Figure
+    Figure or None
         Holding the two condition panels.
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
     """
     if key not in gene_modality(ldata).uns:
         raise ValueError(
@@ -175,7 +184,7 @@ def differential_coordination_networks(
     group_b = payload["summary"].get("group_b", "B")
 
     nodes = sorted(set(edge_class["feature1"]).union(set(edge_class["feature2"])))
-    pos = _spring_layout(nodes, edge_class, seed=layout_seed)
+    pos = spring_layout(nodes, edge_class, seed=layout_seed)
 
     fig, axes = plt.subplots(1, 2, figsize=figsize, sharex=True, sharey=True)
     for side, (ax, label, sig_col) in enumerate(zip(
