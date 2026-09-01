@@ -89,8 +89,7 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from lrdata._core.events import EVENT_TYPES
-from lrdata import LongData
+from lrdata import EVENT_TYPES, LongData
 
 from sclr._resolvers import resolve_modality
 

@@ -50,6 +50,7 @@ from typing import Optional, Sequence
 import numpy as np
 import pandas as pd
 
+from sclr._resolvers import write_uns_payload
 from sclr.bam._resolve import resolve_bam_context
 from sclr.bam._io import open_bam
 from sclr.bam._pysam import require_pysam
@@ -103,9 +104,9 @@ def assign_reads_to_transcripts(
         ``(gene, cell, UMI)`` triple. When False, every read is
         emitted (useful for raw-read QC).
     write
-        When True, attach the result table at ``ldata.uns[key_added]``.
-        Default False — the table is large per-read output, attaching
-        it bloats the LongData.
+        When True, write the canonical container-level payload at
+        ``ldata.uns[key_added]``. Default False — the table is large
+        per-read output, attaching it bloats the LongData.
     key_added
         ``ldata.uns`` key when ``write=True``.
 
@@ -146,6 +147,13 @@ def assign_reads_to_transcripts(
             "`ldata.catalog`."
         )
     cat = ldata.catalog
+    params = _make_params(
+        genes=genes,
+        min_match_score=min_match_score,
+        cb_tag=cb_tag, ub_tag=ub_tag,
+        min_mapq=min_mapq, min_intron_size=min_intron_size,
+        dedupe_umi=dedupe_umi,
+    )
 
     # Resolve gene list (and validate).
     if genes is None:
@@ -166,16 +174,12 @@ def assign_reads_to_transcripts(
     if not gene_tx_introns:
         df = _empty_results_df()
         if write:
-            ldata.uns[key_added] = {
-                "params": _make_params(
-                    genes=genes,
-                    min_match_score=min_match_score,
-                    cb_tag=cb_tag, ub_tag=ub_tag,
-                    min_mapq=min_mapq, min_intron_size=min_intron_size,
-                    dedupe_umi=dedupe_umi,
-                ),
-                "results": df,
-            }
+            write_uns_payload(
+                ldata, key_added, params=params,
+                tables={"results": df},
+                source_modality="<catalog+bam>", feature_axis="read",
+                summary=_summarize(df, {}),
+            )
         return df
 
     ctx = resolve_bam_context(ldata, sample_col=sample_col)
@@ -270,29 +274,12 @@ def assign_reads_to_transcripts(
         df = _empty_results_df()
 
     if write:
-        ldata.uns[key_added] = {
-            "params": _make_params(
-                genes=genes,
-                min_match_score=min_match_score,
-                cb_tag=cb_tag, ub_tag=ub_tag,
-                min_mapq=min_mapq, min_intron_size=min_intron_size,
-                dedupe_umi=dedupe_umi,
-            ),
-            "source_modality": "<catalog+bam>",
-            "feature_axis": "read",
-            "results": df,
-            "tables": {"results": df},
-            "summary": {
-                "n_reads_assigned": int(metrics.get("reads_assigned", 0)),
-                "n_reads_unique": int((~df["is_novel"]).sum())
-                if len(df) else 0,
-                "n_reads_ambiguous": int(df["is_ambiguous"].sum())
-                if len(df) else 0,
-                "n_reads_novel": int(df["is_novel"].sum())
-                if len(df) else 0,
-                "metrics": dict(metrics),
-            },
-        }
+        write_uns_payload(
+            ldata, key_added, params=params,
+            tables={"results": df},
+            source_modality="<catalog+bam>", feature_axis="read",
+            summary=_summarize(df, metrics),
+        )
     return df
 
 
@@ -400,6 +387,17 @@ def _is_ambiguous(
             if ties >= 2:
                 return True
     return False
+
+
+def _summarize(df: pd.DataFrame, metrics: dict) -> dict:
+    """The payload ``summary`` block, identical for empty and full results."""
+    return {
+        "n_reads_assigned": int(metrics.get("reads_assigned", 0)),
+        "n_reads_unique": int((~df["is_novel"]).sum()) if len(df) else 0,
+        "n_reads_ambiguous": int(df["is_ambiguous"].sum()) if len(df) else 0,
+        "n_reads_novel": int(df["is_novel"].sum()) if len(df) else 0,
+        "metrics": dict(metrics),
+    }
 
 
 def _empty_results_df() -> pd.DataFrame:
