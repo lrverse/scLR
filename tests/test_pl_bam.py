@@ -69,15 +69,15 @@ def catalog_gene1():
     juncs = pd.DataFrame([
         {"jid": "chr1:201-499:+", "chrom": "chr1", "start": 201, "end": 499,
          "strand": "+", "motif": "GT-AG", "canonical": True, "novel": False,
-         "gene_id": "GENE1", "gene_ids_all": "GENE1",
+         "gene_id": "GENE1", "gene_ids_all": ["GENE1"],
          "donor_site": 201, "acceptor_site": 499},
         {"jid": "chr1:601-899:+", "chrom": "chr1", "start": 601, "end": 899,
          "strand": "+", "motif": "GT-AG", "canonical": True, "novel": False,
-         "gene_id": "GENE1", "gene_ids_all": "GENE1",
+         "gene_id": "GENE1", "gene_ids_all": ["GENE1"],
          "donor_site": 601, "acceptor_site": 899},
         {"jid": "chr1:601-799:+", "chrom": "chr1", "start": 601, "end": 799,
          "strand": "+", "motif": "GT-AG", "canonical": True, "novel": False,
-         "gene_id": "GENE1", "gene_ids_all": "GENE1",
+         "gene_id": "GENE1", "gene_ids_all": ["GENE1"],
          "donor_site": 601, "acceptor_site": 799},
     ]).set_index("jid")
     return TranscriptCatalog(

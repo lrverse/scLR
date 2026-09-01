@@ -83,7 +83,9 @@ def ldata_with_ri():
         {
             "event_type": ["RI"] * n_events,
             "gene_id": ["G1"] * n_events,
-            "alt_region": [f"chr1:{100 + 100 * i}-{200 + 100 * i}" for i in range(n_events)],
+            "chrom": ["chr1"] * n_events,
+            "alt_start": [100 + 100 * i for i in range(n_events)],
+            "alt_end": [200 + 100 * i for i in range(n_events)],
             "coverage_min": total_mat.min(axis=0).astype(np.int64),
             "ri_approximate": [False] * n_events,
         },

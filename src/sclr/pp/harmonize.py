@@ -301,7 +301,7 @@ def _harmonize_catalog_ids(catalog, transform: Callable[[str], str]) -> None:
         catalog.junctions["gene_id"] = catalog.junctions["gene_id"].map(transform)
     if "gene_ids_all" in catalog.junctions.columns:
         catalog.junctions["gene_ids_all"] = catalog.junctions["gene_ids_all"].map(
-            lambda s: ",".join(transform(t) for t in str(s).split(","))
+            lambda gene_ids: [transform(g) for g in gene_ids]
         )
     if catalog.events is not None and "gene_id" in catalog.events.columns:
         catalog.events["gene_id"] = catalog.events["gene_id"].map(transform)

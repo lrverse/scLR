@@ -59,7 +59,6 @@ the BAM was produced by sicelore-2 ``umifound.bam`` step.
 from __future__ import annotations
 
 import math
-import re
 from collections import defaultdict
 from typing import Literal, Optional, Sequence
 
@@ -245,12 +244,8 @@ def intra_read_coupling(
     # convention — not user-supplied junction modality var_names — so
     # this layer never depends on whether the user ran
     # `derive_junction_matrix` first.)
-    jct = cat.junctions
     coord_to_jid: dict[tuple[str, int, int], str] = {
-        (str(c), int(s), int(e)): str(jid)
-        for jid, c, s, e in zip(
-            jct.index.astype(str), jct["chrom"], jct["start"], jct["end"],
-        )
+        k[:3]: jid for k, jid in cat.junction_ids_by_coords().items()
     }
 
     # 3. Walk BAM(s) ------------------------------------------------------
@@ -480,9 +475,7 @@ def _build_event_specs(
 
         ri_intron_range: "tuple[int, int] | None" = None
         if event_type == "RI":
-            ri_intron_range = _parse_alt_region(
-                str(row.get("alt_region", "")), str(event_id)
-            )
+            ri_intron_range = (int(row["alt_start"]), int(row["alt_end"]))
 
         specs.append({
             "event_id": str(event_id),
@@ -492,28 +485,6 @@ def _build_event_specs(
             "ri_intron_range": ri_intron_range,
         })
     return specs
-
-
-_ALT_REGION = re.compile(r":(\d+)-(\d+)\s*$")
-
-
-def _parse_alt_region(s: str, event_id: str) -> tuple[int, int]:
-    """Parse an RI event's ``alt_region`` ('chrom:start-end') → 1-based bounds.
-
-    Raises rather than returning a sentinel: without the retained-intron
-    bounds every read scores as non-retained, and that reads as a real
-    biological result ("this intron is never retained") instead of as the
-    parse failure it is. ``detect_events`` always writes this field, so an
-    unusable value means the events table is corrupt.
-    """
-    m = _ALT_REGION.search(s)
-    if m is None:
-        raise ValueError(
-            f"intra_read_coupling: RI event {event_id!r} has an unusable "
-            f"alt_region {s!r}; expected 'chrom:start-end'. Re-run "
-            "catalog.detect_events() to rebuild the events table."
-        )
-    return int(m.group(1)), int(m.group(2))
 
 
 def _score_event(
@@ -725,11 +696,7 @@ def collect_read_event_matrix(
     events_sub = events_sub.reindex(events)
 
     coord_to_jid = {
-        (str(c), int(s), int(e)): str(jid)
-        for jid, c, s, e in zip(
-            cat.junctions.index.astype(str),
-            cat.junctions["chrom"], cat.junctions["start"], cat.junctions["end"],
-        )
+        k[:3]: jid for k, jid in cat.junction_ids_by_coords().items()
     }
 
     chrom_user = str(cat.genes.loc[gene_id, "chrom"])

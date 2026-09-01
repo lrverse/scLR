@@ -78,7 +78,7 @@ def _build_catalog():
             "canonical": [True] * 2,
             "novel": [False] * 2,
             "gene_id": ["G_plus", "G_minus"],
-            "gene_ids_all": ["G_plus", "G_minus"],
+            "gene_ids_all": [["G_plus"], ["G_minus"]],
             "donor_site": [201, 6999],
             "acceptor_site": [1999, 5101],
         },
@@ -279,7 +279,7 @@ def cat_central_junction():
     juncs = pd.DataFrame({
         "chrom": ["chr1"], "start": [12101], "end": [17899],
         "strand": ["+"], "motif": ["GT-AG"], "canonical": [True], "novel": [False],
-        "gene_id": ["G"], "gene_ids_all": ["G"],
+        "gene_id": ["G"], "gene_ids_all": [["G"]],
         "donor_site": [12101], "acceptor_site": [17899],
     }, index=pd.Index(["chr1:12101-17899:+"], name="junction_id"))
     tx2j = sp.csr_matrix(np.array([[True]]), dtype=bool)

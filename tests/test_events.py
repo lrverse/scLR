@@ -155,7 +155,7 @@ class TestSE:
         eid = ev.index[0]
         assert eid.startswith("G1;SE:chr1:")
         # event must reference the middle exon's region
-        assert ev.loc[eid, "alt_region"] == "chr1:400-500"
+        assert (ev.loc[eid, "alt_start"], ev.loc[eid, "alt_end"]) == (400, 500)
         assert ev.loc[eid, "strand"] == "+"
         assert len(ev.loc[eid, "inclusion_junctions"]) == 2
         assert len(ev.loc[eid, "exclusion_junctions"]) == 1
@@ -186,19 +186,16 @@ class TestA5SS:
         #   TX_B intron 301..399 → donor at 301 (acceptor shared at 399)
         # bases ambiguous between the two forms = [201, 300]
         # (intronic in TX_A; exonic in TX_B because its upstream exon ends at 300)
-        assert ev.loc[eid, "alt_region"] == "chr1:201-300"
+        assert (ev.loc[eid, "alt_start"], ev.loc[eid, "alt_end"]) == (201, 300)
 
     def test_a5ss_alt_region_excludes_unambiguously_exonic_bases(self, tmp_path):
-        """Regression: pre-fix code returned chr1:200-300; base 200 is exonic
-        in *both* forms (TX_A exon 100-200, TX_B exon 100-300) so must not
-        appear in alt_region."""
+        """Regression: pre-fix code returned 200-300; base 200 is exonic in
+        *both* forms (TX_A exon 100-200, TX_B exon 100-300) so must not
+        appear in the alternative region."""
         cat = _cat(tmp_path, GTF_A5SS, "a5ss_regress")
         ev = cat.detect_events(types=["A5SS"])
-        alt = ev["alt_region"].iloc[0]
-        chrom, span = alt.split(":")
-        lo, hi = map(int, span.split("-"))
-        assert lo == 201  # NOT 200
-        assert hi == 300
+        assert int(ev["alt_start"].iloc[0]) == 201  # NOT 200
+        assert int(ev["alt_end"].iloc[0]) == 300
 
 
 class TestA3SS:
@@ -213,19 +210,16 @@ class TestA3SS:
         #   TX_B intron 201..349 → acceptor at 349 (donor shared at 201)
         # bases ambiguous = [350, 399]
         # (exonic in TX_B because downstream exon starts at 350; intronic in TX_A)
-        assert ev.loc[eid, "alt_region"] == "chr1:350-399"
+        assert (ev.loc[eid, "alt_start"], ev.loc[eid, "alt_end"]) == (350, 399)
 
     def test_a3ss_alt_region_excludes_unambiguously_exonic_bases(self, tmp_path):
-        """Regression: pre-fix code returned chr1:350-400; base 400 is exonic
-        in *both* forms (TX_A exon 400-500, TX_B exon 350-500) so must not
-        appear in alt_region."""
+        """Regression: pre-fix code returned 350-400; base 400 is exonic in
+        *both* forms (TX_A exon 400-500, TX_B exon 350-500) so must not
+        appear in the alternative region."""
         cat = _cat(tmp_path, GTF_A3SS, "a3ss_regress")
         ev = cat.detect_events(types=["A3SS"])
-        alt = ev["alt_region"].iloc[0]
-        chrom, span = alt.split(":")
-        lo, hi = map(int, span.split("-"))
-        assert lo == 350
-        assert hi == 399  # NOT 400
+        assert int(ev["alt_start"].iloc[0]) == 350
+        assert int(ev["alt_end"].iloc[0]) == 399  # NOT 400
 
 
 class TestRI:

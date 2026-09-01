@@ -216,9 +216,7 @@ def classify_sqanti(
     df = df[list(_RESULT_COLUMNS)]
 
     if write:
-        catalog.transcripts = catalog.transcripts.copy()
-        for col in _RESULT_COLUMNS:
-            catalog.transcripts[col] = df[col].values
+        catalog.annotate_transcripts(df)
     return df
 
 

@@ -138,7 +138,7 @@ def _make_se_catalog() -> TranscriptCatalog:
             "canonical": [True] * len(j_keys),
             "novel": [False] * len(j_keys),
             "gene_id": ["G"] * len(j_keys),
-            "gene_ids_all": ["G"] * len(j_keys),
+            "gene_ids_all": [["G"]] * len(j_keys),
             "donor_site": [s for c, s, e, st in j_keys],
             "acceptor_site": [e for c, s, e, st in j_keys],
         },

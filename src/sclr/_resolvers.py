@@ -15,9 +15,9 @@ import from here as ``from sclr._resolvers import ...``.
 Resolvers
 ---------
 :func:`resolve_modality`
-    Modality alias → :class:`anndata.AnnData`. Wraps
-    :meth:`LongData.require` so failures carry the same hint string
-    everywhere.
+    Modality alias → :class:`anndata.AnnData`, raising a
+    :class:`ValueError` that names the available modalities (the
+    container's own lookup is a bare ``KeyError``).
 :func:`resolve_counts_matrix`
     Layer (or ``.X``) → dense ``float64`` ndarray, with non-negative
     integer-like validation gating count-based tests.
@@ -100,14 +100,10 @@ def resolve_modality(ldata: LongData, on: str) -> AnnData:
 
     Accepts any of the canonical modality keys (``gene``, ``transcript``,
     ``junction``, ``event``, ``apa``, ``tss``, ``tes``, ``editing``,
-    ``gene_sr``). Raises :class:`ValueError` if absent.
+    ``gene_sr``). Delegates to :meth:`LongData.require`, which raises
+    :class:`ValueError` naming the available modalities.
     """
-    if on not in ldata.mod:
-        raise ValueError(
-            f"modality {on!r} not present in this LongData (have: "
-            f"{sorted(ldata.mod.keys())})."
-        )
-    return ldata.mod[on]
+    return ldata.require(on)
 
 
 def gene_modality(ldata: LongData) -> AnnData:

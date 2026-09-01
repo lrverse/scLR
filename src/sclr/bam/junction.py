@@ -340,12 +340,13 @@ def _build_junction_var(
         var["strand"] = [t[3] for t in discovered]
 
     # Carry over remaining schema columns with safe defaults if absent.
+    if "gene_ids_all" not in var.columns:
+        var["gene_ids_all"] = [[] for _ in range(len(var))]
     defaults = {
         "motif": "",
         "canonical": False,
         "novel": True,
         "gene_id": "",
-        "gene_ids_all": "",
         "donor_site": np.nan,
         "acceptor_site": np.nan,
         "confidence": np.nan,

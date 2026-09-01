@@ -47,15 +47,11 @@ def sync(
     primitive other ``pp`` functions can call when they need a clean
     state, and creating a new container at every call would be wasteful.
 
-    Reordered modalities are written straight into ``.mod`` and reconciled
-    by a single closing ``ldata.update()``. ``AlignedModDict.__setitem__``
-    cannot do this job: it aligns to whichever modality comes *first* in
-    ``.mod`` rather than to ``gene``, and it refuses to act at all while
-    the existing modalities disagree with each other — which is precisely
-    the state ``sync`` exists to repair. Sync is the repair primitive, so
-    it works one level below the invariant and re-establishes it on the
-    way out. The set check below is the same validation assignment would
-    have run, so nothing is lost.
+    Reordering is delegated to :meth:`LongData.align_to` — the
+    container's own repair primitive, which works below the assignment
+    invariant and re-establishes it on the way out. ``sync`` adds the
+    scLR conveniences on top: gene as the fixed reference, obs-column
+    propagation, and gene-set var alignment.
 
     Raises
     ------
@@ -65,22 +61,7 @@ def sync(
         we can't fix it silently.
     """
     gene = gene_modality(ldata)
-    ref = list(gene.obs_names)
-    ref_set = set(ref)
-
-    for name, ad in list(ldata.mod.items()):
-        if name == "gene":
-            continue
-        cur = list(ad.obs_names)
-        if set(cur) != ref_set:
-            only_in_mod = set(cur) - ref_set
-            raise ValueError(
-                f"sync: modality {name!r} has {len(only_in_mod)} cells "
-                f"not in gene; cannot align silently. Re-run the upstream "
-                f"reader, or call `pp.harmonize_barcodes` first."
-            )
-        if cur != ref:
-            dict.__setitem__(ldata.mod, name, ad[ref].copy())
+    ldata.align_to("gene")
 
     if obs_keys is not None:
         for key in obs_keys:

@@ -65,7 +65,7 @@ def cat_2genes_5tx():
             "canonical": pd.Series([], dtype=bool),
             "novel": pd.Series([], dtype=bool),
             "gene_id": pd.Series([], dtype=str),
-            "gene_ids_all": pd.Series([], dtype=str),
+            "gene_ids_all": pd.Series([], dtype=object),
             "donor_site": pd.Series([], dtype=int),
             "acceptor_site": pd.Series([], dtype=int),
         },

@@ -222,3 +222,45 @@ class TestHarmonizeBarcodesCopy:
         assert out is not None
         assert all(n.endswith("-1") for n in ldata.mod["gene"].obs_names)
         assert not any(n.endswith("-1") for n in out.mod["gene"].obs_names)
+
+
+class TestHarmonizeGeneIdsAll:
+    def test_gene_ids_all_tokens_are_transformed(self):
+        """Every token of the list-valued ``gene_ids_all`` must go through
+        the transform (regression: multi-gene junctions once kept their
+        versioned ids)."""
+        cells = ["c0", "c1"]
+        gene = AnnData(
+            X=sp.csr_matrix(np.ones((2, 2))),
+            obs=pd.DataFrame(index=cells),
+            var=pd.DataFrame(index=["ENSG01.1", "ENSG02.2"]),
+        )
+        genes = pd.DataFrame(
+            {"chrom": "chr1", "start": 1, "end": 100, "strand": "+",
+             "biotype": "", "name": ""},
+            index=pd.Index(["ENSG01.1", "ENSG02.2"], name="gene_id"),
+        )
+        transcripts = pd.DataFrame(
+            {"gene_id": ["ENSG01.1"], "chrom": "chr1", "start": 1,
+             "end": 100, "strand": "+", "length": 100, "biotype": ""},
+            index=pd.Index(["ENST01.3"], name="tx_id"),
+        )
+        exons = pd.DataFrame(
+            {"tx_id": ["ENST01.3"], "exon_number": 1, "chrom": "chr1",
+             "start": 1, "end": 100}
+        )
+        junctions = pd.DataFrame(
+            {"chrom": ["chr1"], "start": [40], "end": [60],
+             "strand": ["+"], "gene_id": ["ENSG01.1"],
+             "gene_ids_all": [["ENSG01.1", "ENSG02.2"]]},
+            index=pd.Index(["chr1:40-60:+"], name="junction_id"),
+        )
+        cat = TranscriptCatalog(
+            genes=genes, transcripts=transcripts, exons=exons,
+            junctions=junctions,
+            tx2junctions=sp.csr_matrix((1, 1), dtype=bool),
+        )
+        ld = LongData({"gene": gene}, catalog=cat)
+        pp.harmonize_ids(ld)
+        assert ld.catalog.junctions["gene_ids_all"].iloc[0] == ["ENSG01", "ENSG02"]
+        assert ld.catalog.junctions["gene_id"].iloc[0] == "ENSG01"

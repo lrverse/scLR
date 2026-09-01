@@ -165,9 +165,9 @@ def predict_productivity(
     )
 
     if write:
-        catalog.transcripts = catalog.transcripts.copy()
-        catalog.transcripts["productivity"] = series.values
-        catalog.transcripts["nmd"] = series.values == "PTC"
+        catalog.annotate_transcripts(
+            pd.DataFrame({"productivity": series, "nmd": series == "PTC"})
+        )
     return series
 
 

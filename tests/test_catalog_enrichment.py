@@ -58,7 +58,7 @@ def _make_cat(
                 "chrom": ch, "start": d, "end": a, "strand": st,
                 "motif": "GT-AG", "canonical": True, "novel": False,
                 "gene_id": tx_df.loc[tx_id, "gene_id"],
-                "gene_ids_all": tx_df.loc[tx_id, "gene_id"],
+                "gene_ids_all": [tx_df.loc[tx_id, "gene_id"]],
                 "donor_site": d, "acceptor_site": a,
             })
     junc_df = (

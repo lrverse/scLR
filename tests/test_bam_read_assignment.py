@@ -77,7 +77,7 @@ def cat_two_tx():
         "end":   [499, 899, 399, 899],
         "strand": ["+", "+", "+", "+"],
         "motif": ["GT-AG"] * 4, "canonical": [True] * 4, "novel": [False] * 4,
-        "gene_id": ["G"] * 4, "gene_ids_all": ["G"] * 4,
+        "gene_id": ["G"] * 4, "gene_ids_all": [["G"]] * 4,
         "donor_site": [201, 601, 201, 701],
         "acceptor_site": [499, 899, 399, 899],
     }, index=pd.Index([

@@ -326,9 +326,4 @@ def region_isoform_marker(
 
 def _subset_cells(ldata: LongData, keep: list[str]) -> LongData:
     """Return a new LongData restricted to ``keep`` cells (preserving order)."""
-    new_ld = type(ldata)(
-        {name: ad[keep].copy() for name, ad in ldata.mod.items()},
-        catalog=ldata.catalog,
-    )
-    new_ld.uns.update(ldata.uns)
-    return new_ld
+    return ldata.subset_obs(keep)

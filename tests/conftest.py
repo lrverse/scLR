@@ -174,7 +174,7 @@ def minimal_catalog(gene_adata, tx_adata, jc_adata):
             "canonical": True,
             "novel": False,
             "gene_id": [transcripts["gene_id"].iloc[i % len(transcripts)] for i in range(N_JC)],
-            "gene_ids_all": [transcripts["gene_id"].iloc[i % len(transcripts)] for i in range(N_JC)],
+            "gene_ids_all": [[transcripts["gene_id"].iloc[i % len(transcripts)]] for i in range(N_JC)],
             "donor_site": list(jc_adata.var["start"]),
             "acceptor_site": list(jc_adata.var["end"]),
         },

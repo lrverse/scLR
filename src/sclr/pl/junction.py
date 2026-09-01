@@ -37,12 +37,12 @@ _REGION_RE = re.compile(r"^(?P<chrom>[^:]+):(?P<start>[\d,]+)-(?P<end>[\d,]+)$")
 
 
 def _junctions_for_gene(ldata: LongData, gene: str) -> pd.DataFrame:
-    """Junctions assigned to ``gene`` (incl. antisense overlaps via
-    pipe-separated ``gene_ids_all``)."""
+    """Junctions assigned to ``gene`` (incl. antisense overlaps via the
+    list-valued ``gene_ids_all``)."""
     j = ldata.catalog.junctions
     primary = j["gene_id"] == gene
     if "gene_ids_all" in j.columns:
-        secondary = j["gene_ids_all"].astype(str).str.split("|").apply(lambda lst: gene in lst)
+        secondary = j["gene_ids_all"].apply(lambda gene_ids: gene in gene_ids)
         mask = primary | secondary
     else:
         mask = primary

@@ -313,9 +313,7 @@ def filter_transcripts(
                 f"mod['transcript'].var[{sqanti_col!r}]. "
                 f"tl.classify_sqanti(catalog, reference) writes the column to "
                 f"catalog.transcripts, not to var; mirror it across with "
-                f"ldata.mod['transcript'].var[{sqanti_col!r}] = "
-                f"ldata.catalog.transcripts[{sqanti_col!r}]"
-                f".reindex(ldata.mod['transcript'].var_names).to_numpy()"
+                f"ldata.mirror_catalog_columns('transcript', [{sqanti_col!r}])"
             )
         keep_var &= ~ad.var[sqanti_col].astype(str).isin(drop_sqanti).to_numpy()
     _apply_var_mask(ad, keep_var, caller="filter_transcripts")

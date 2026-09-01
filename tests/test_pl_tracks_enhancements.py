@@ -48,12 +48,12 @@ def cat_2tx():
         {"jid": "chr1:251-499:+", "chrom": "chr1",
          "start": 251, "end": 499, "strand": "+", "motif": "GT-AG",
          "canonical": True, "novel": False,
-         "gene_id": "G", "gene_ids_all": "G",
+         "gene_id": "G", "gene_ids_all": ["G"],
          "donor_site": 251, "acceptor_site": 499},
         {"jid": "chr1:601-699:+", "chrom": "chr1",
          "start": 601, "end": 699, "strand": "+", "motif": "GT-AG",
          "canonical": True, "novel": False,
-         "gene_id": "G", "gene_ids_all": "G",
+         "gene_id": "G", "gene_ids_all": ["G"],
          "donor_site": 601, "acceptor_site": 699},
     ]).set_index("jid")
     return TranscriptCatalog(

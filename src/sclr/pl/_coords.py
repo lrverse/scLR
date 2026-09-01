@@ -52,13 +52,12 @@ def mapper_from_gene(
     """
     if gene_id not in catalog.genes.index:
         raise KeyError(f"mapper_from_gene: gene_id={gene_id!r} not in catalog.")
-    tx_for_gene = catalog.transcripts[catalog.transcripts["gene_id"] == gene_id]
-    if tx_for_gene.empty:
+    tx_ids = catalog.transcripts_of_gene(gene_id)
+    if not tx_ids:
         raise ValueError(
             f"mapper_from_gene: gene_id={gene_id!r} has no transcripts in catalog."
         )
-    tx_ids = set(tx_for_gene.index)
-    exons_subset = catalog.exons[catalog.exons["tx_id"].isin(tx_ids)]
+    exons_subset = catalog.exons_of(tx_ids)
     if exons_subset.empty:
         raise ValueError(
             f"mapper_from_gene: gene_id={gene_id!r} has no exons in catalog.exons."

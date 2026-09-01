@@ -69,16 +69,16 @@ def _make_catalog():
     junctions = pd.DataFrame([
         {"jid": "chr1:201-499:+", "chrom": "chr1", "start": 201,
          "end": 499, "strand": "+", "motif": "GT-AG", "canonical": True,
-         "novel": False, "gene_id": "G1", "gene_ids_all": "G1",
+         "novel": False, "gene_id": "G1", "gene_ids_all": ["G1"],
          "donor_site": 201, "acceptor_site": 499, "confidence": np.nan},
         {"jid": "chr1:601-899:+", "chrom": "chr1", "start": 601,
          "end": 899, "strand": "+", "motif": "GT-AG", "canonical": True,
-         "novel": False, "gene_id": "G1", "gene_ids_all": "G1",
+         "novel": False, "gene_id": "G1", "gene_ids_all": ["G1"],
          "donor_site": 601, "acceptor_site": 899, "confidence": np.nan},
         # Skip junction
         {"jid": "chr1:201-899:+", "chrom": "chr1", "start": 201,
          "end": 899, "strand": "+", "motif": "GT-AG", "canonical": True,
-         "novel": False, "gene_id": "G1", "gene_ids_all": "G1",
+         "novel": False, "gene_id": "G1", "gene_ids_all": ["G1"],
          "donor_site": 201, "acceptor_site": 899, "confidence": np.nan},
     ]).set_index("jid")
     return TranscriptCatalog(
@@ -223,7 +223,7 @@ class TestAttachJunctionConfidence:
             "end": [499, 899, 899], "strand": ["+"] * 3,
             "motif": ["GT-AG"] * 3, "canonical": [True] * 3,
             "novel": [False] * 3,
-            "gene_id": ["G1"] * 3, "gene_ids_all": ["G1"] * 3,
+            "gene_id": ["G1"] * 3, "gene_ids_all": [["G1"]] * 3,
             "donor_site": [201, 601, 201],
             "acceptor_site": [499, 899, 899],
             "confidence": [np.nan] * 3,

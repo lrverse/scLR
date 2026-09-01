@@ -84,7 +84,7 @@ def cat_gene_2_introns():
         "strand": ["+", "+"],
         "motif": ["GT-AG", "GT-AG"],
         "canonical": [True, True], "novel": [False, False],
-        "gene_id": ["G", "G"], "gene_ids_all": ["G", "G"],
+        "gene_id": ["G", "G"], "gene_ids_all": [["G"], ["G"]],
         "donor_site": [201, 601], "acceptor_site": [499, 899],
     }, index=pd.Index(["chr1:201-499:+", "chr1:601-899:+"],
                       name="junction_id"))
