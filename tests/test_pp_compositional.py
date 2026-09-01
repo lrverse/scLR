@@ -94,15 +94,30 @@ class TestNormalizeProportion:
         gene_of_tx = ldata.mod["transcript"].var["gene_id"].values
         for g in np.unique(gene_of_tx):
             mask = gene_of_tx == g
-            per_cell = prop[:, mask].sum(axis=1)
+            per_cell = np.asarray(prop[:, mask].sum(axis=1)).ravel()
             assert np.all(np.isclose(per_cell, 1.0) | np.isclose(per_cell, 0.0))
 
     def test_empty_gene_gives_zero_not_nan(self, ldata):
         ldata.mod["transcript"].X = sp.csr_matrix(np.zeros_like(ldata.mod["transcript"].X.toarray()))
         pp.normalize_proportion(ldata)
         prop = ldata.mod["transcript"].layers["proportion"]
-        assert not np.isnan(prop).any()
-        np.testing.assert_array_equal(prop, np.zeros_like(prop))
+        # sparse in, sparse out — densify only to make the assertion
+        dense = prop.toarray() if sp.issparse(prop) else np.asarray(prop)
+        assert not np.isnan(dense).any()
+        np.testing.assert_array_equal(dense, np.zeros_like(dense))
+
+    def test_sparse_input_keeps_a_sparse_layer(self, ldata):
+        """A dense layer here costs n_cells x n_tx floats however sparse the input.
+
+        On a 98k-cell, 388k-transcript matrix at 0.15 % density that is ~152 GB
+        for values identical to a ~30 MB sparse layer, so sparse in must mean
+        sparse out. Values are unchanged; only the container is.
+        """
+        assert sp.issparse(ldata.mod["transcript"].X)
+        pp.normalize_proportion(ldata)
+        prop = ldata.mod["transcript"].layers["proportion"]
+        assert sp.issparse(prop), "sparse counts must not produce a dense layer"
+        assert prop.nnz <= ldata.mod["transcript"].X.nnz
 
     def test_from_layer_kwarg(self, ldata):
         ldata.mod["transcript"].layers["raw"] = ldata.mod["transcript"].X.copy()
@@ -110,7 +125,7 @@ class TestNormalizeProportion:
         pp.normalize_proportion(ldata, from_layer="raw")
         # result is non-zero because we aggregated from layer "raw"
         prop = ldata.mod["transcript"].layers["proportion"]
-        assert (prop != 0).any()
+        assert (prop.nnz if sp.issparse(prop) else np.count_nonzero(prop)) > 0
 
     def test_custom_to_layer(self, ldata):
         pp.normalize_proportion(ldata, to_layer="psi_est")

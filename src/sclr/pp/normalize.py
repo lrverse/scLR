@@ -602,13 +602,18 @@ def _proportion_inplace(
     # and a whole gene of zeros, so the numerator there is 0 too.
     if is_sparse and pseudocount == 0:
         # p == 0 preserves the input's zeros, so only the stored entries can
-        # come out nonzero — divide those instead of a whole dense block.
+        # come out nonzero — divide those instead of a whole dense block, and
+        # keep the result sparse. Densifying here was costing the layer
+        # n_cells x n_transcripts floats regardless of how few were nonzero:
+        # on a 98k-cell, 388k-transcript matrix at 0.15 % density that is
+        # ~152 GB for values identical to a ~30 MB sparse layer.
         rows = np.repeat(np.arange(adata.n_obs), np.diff(counts.indptr))
         denom = gene_totals[rows, codes[counts.indices]]
         stored = np.zeros(denom.shape, dtype=np.float64)
         np.divide(counts.data, denom, out=stored, where=denom > 0)
-        prop = np.zeros(adata.shape, dtype=np.float32)
-        prop[rows, counts.indices] = stored
+        prop = sp.csr_matrix(
+            (stored.astype(np.float32), counts.indices.copy(),
+             counts.indptr.copy()), shape=adata.shape)
     else:
         numer = (counts.toarray() if is_sparse else counts).astype(np.float64)
         numer += pseudocount
