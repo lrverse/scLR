@@ -39,7 +39,7 @@ def gene_body_coverage(
     detailed: bool = False,
     normalize: str = "per_tx",
     line_color: str = "steelblue",
-    quartile_palette: str = "stallion",
+    quartile_palette: str = "ggtracks",
     base_size: float = PUB_BASE_SIZE,
     save: str | Path | None = None,
 ):

@@ -69,7 +69,7 @@ def read_stack(
     ub_tag: str = "UB",
     min_mapq: int = 0,
     min_intron_size: int = 1,
-    palette: str = "stallion",
+    palette: str = "ggtracks",
     base_size: float = PUB_BASE_SIZE,
     save: str | Path | None = None,
 ):

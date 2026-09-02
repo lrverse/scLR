@@ -28,7 +28,7 @@ import pandas as pd
 
 import ggplot2_py as gg
 
-from ggtracks import GenomicMapper
+from ggtracks import FEATURE_COLOURS, GenomicMapper
 from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr.pl._utils import require_catalog
@@ -79,13 +79,13 @@ def _gene_model_track(cat, gene, *, height_per_tx=0.35):
     layers = []
     if not utr_df.empty:
         layers.append(geom_range(gg.aes(xstart="xstart", xend="xend", y="y", fill="feature"),
-                                 data=utr_df, height=0.25, colour="grey30", linewidth=0.1))
+                                 data=utr_df, height=0.25, colour="white", linewidth=0.3))
     if not full_df.empty:
         layers.append(geom_range(gg.aes(xstart="xstart", xend="xend", y="y", fill="feature"),
-                                 data=full_df, height=0.5, colour="grey30", linewidth=0.1))
+                                 data=full_df, height=0.5, colour="white", linewidth=0.3))
     if not intr_df.empty:
         layers.append(geom_intron(gg.aes(xstart="xstart", xend="xend", y="y", strand="strand"),
-                                  data=intr_df, inherit_aes=False, colour="grey30"))
+                                  data=intr_df, inherit_aes=False, colour=FEATURE_COLOURS["intron"]))
     n_tx = max(len(tx_ids), 1)
     return layers, max(0.16 * n_tx + 0.2, 0.4)
 

@@ -30,7 +30,7 @@ import scipy.sparse as sp
 
 import ggplot2_py as gg
 
-from ggtracks import GenomicMapper
+from ggtracks import FEATURE_COLOURS, GenomicMapper
 from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr.pl._utils import require_catalog, resolve_transcripts_for_gene
@@ -92,13 +92,13 @@ def tracks(
     rank_by: Literal["exon_length", "name", "none"] = "exon_length",
     productivity_col: Optional[str] = "productivity",
     productivity_label_suffix: bool = True,
-    exon_color: str = "#4F7DB3",
-    cds_color: str = "#E1812B",
-    utr_color: str = "#B7C9E2",
+    exon_color: str = FEATURE_COLOURS["signal"],
+    cds_color: str = FEATURE_COLOURS["cds"],
+    utr_color: str = FEATURE_COLOURS["exon"],
     intron_style: Literal["line", "chevron"] = "line",
-    box_linewidth: float = 0.1,
-    box_color: str = "grey30",
-    intron_color: str = "grey30",
+    box_linewidth: float = 0.3,
+    box_color: str = "white",
+    intron_color: str = FEATURE_COLOURS["intron"],
     show_n_reads: bool = False,
     n_reads_layer: Optional[str] = None,
     n_reads_fmt: str = "{:,d}",

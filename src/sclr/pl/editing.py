@@ -74,7 +74,7 @@ def editing_track(
     min_coverage: int = 1,
     color_by: "StemColorBy" = "mean_ratio",
     cmap: str = "magma",
-    palette: str = "stallion",
+    palette: str = "ggtracks",
     vmin: Optional[float] = 0.0,
     vmax: Optional[float] = 1.0,
     stem_linewidth: float = 0.8,

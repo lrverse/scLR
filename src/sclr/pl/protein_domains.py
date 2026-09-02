@@ -37,7 +37,7 @@ def protein_domains(
     tx_id_col: str = "tx_id",
     max_domains: int = 12,
     show_aa_ticks: bool = True,
-    palette: str = "stallion",
+    palette: str = "ggtracks",
     base_size: float = PUB_BASE_SIZE,
     save: str | Path | None = None,
 ):

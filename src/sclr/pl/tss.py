@@ -53,7 +53,7 @@ def tss_arch(
     intron_scale: float = 0.15,
     target_gap_width: int = 100,
     collapse_introns: bool = True,
-    palette: str = "stallion",
+    palette: str = "ggtracks",
     color: Optional[str] = None,
     normalize: Literal["counts", "proportion"] = "counts",
     annotate_n: bool = True,
