@@ -293,7 +293,7 @@ class TestDominantTrace:
 
     def test_significance_star_in_title(self, ldata_switch_continuous):
         # Force a low p_adj so the star appears
-        df = ldata_switch_continuous.mod["gene"].uns["switch"]["results"]
+        df = ldata_switch_continuous.mod["gene"].uns["switch"]["tables"]["results"]
         df.loc["G0", "p_adj"] = 0.001
         ax = pl.switch_plot(
             ldata_switch_continuous, gene="G0",
@@ -329,8 +329,8 @@ class TestErrors:
         # to go: write_uns_payload points them at one object, so clearing
         # only the top-level mirror is a state it cannot produce.
         payload = ldata_switch_continuous.mod["gene"].uns["switch"]
-        empty = payload["results"].iloc[0:0]
-        payload["results"] = empty
+        empty = payload["tables"]["results"].iloc[0:0]
+        payload["tables"]["results"] = empty
         payload["tables"]["results"] = empty
         ax = pl.switch_plot(
             ldata_switch_continuous, gene="G0",

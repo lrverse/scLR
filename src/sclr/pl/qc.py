@@ -527,22 +527,14 @@ def qc_summary(
     xm = "total_counts_gene" if "total_counts_gene" in obs.columns else top[0]
     ym = "n_genes" if "n_genes" in obs.columns else top[-1]
     cm = "pct_mito" if "pct_mito" in obs.columns else groupby
-    try:
-        qc_scatter(ldata, x=xm, y=ym, color=cm, palette=palette, ax=ax1, show=False)
-    except Exception:
-        ax1.text(0.5, 0.5, "scatter unavailable", transform=ax1.transAxes,
-                 ha="center", va="center", fontsize=7.5, color="grey")
+    qc_scatter(ldata, x=xm, y=ym, color=cm, palette=palette, ax=ax1, show=False)
     ax1.set_title(f"{ym} vs {xm}")
 
     # bottom-left: read length
     ax2 = fig.add_subplot(2, 2, 3)
     if has_bam:
-        try:
-            qc_read_length(ldata, n_reads=n_reads, cb_tag=cb_tag, ub_tag=ub_tag,
-                           ax=ax2, show=False)
-        except Exception:
-            ax2.text(0.5, 0.5, "read length unavailable", transform=ax2.transAxes,
-                     ha="center", va="center", fontsize=7.5, color="grey")
+        qc_read_length(ldata, n_reads=n_reads, cb_tag=cb_tag, ub_tag=ub_tag,
+                       ax=ax2, show=False)
     else:
         ax2.text(0.5, 0.5, "read length\n(BAM not registered)\n→ ldata.add_bam(...)",
                  transform=ax2.transAxes, ha="center", va="center",
@@ -552,12 +544,8 @@ def qc_summary(
     # bottom-right: bar
     ax3 = fig.add_subplot(2, 2, 4)
     if has_gb:
-        try:
-            _bar_on_axes(ldata, top[:2], groupby=groupby, palette=palette, axes=[ax3])
-            ax3.set_title(f"Per-{groupby} mean ± sd")
-        except Exception:
-            ax3.text(0.5, 0.5, "bar unavailable", transform=ax3.transAxes,
-                     ha="center", va="center", fontsize=7.5, color="grey")
+        _bar_on_axes(ldata, top[:2], groupby=groupby, palette=palette, axes=[ax3])
+        ax3.set_title(f"Per-{groupby} mean ± sd")
     else:
         ax3.text(0.5, 0.5, "per-group summary\n(pass groupby= to enable)",
                  transform=ax3.transAxes, ha="center", va="center",

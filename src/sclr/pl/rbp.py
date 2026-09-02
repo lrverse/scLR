@@ -16,6 +16,7 @@ import pandas as pd
 from matplotlib.figure import Figure
 
 from lrdata import LongData
+from sclr._resolvers import read_uns_payload
 from sclr.pl._utils import _finalize_fig, clean_axis
 
 
@@ -58,11 +59,10 @@ def rbp_association_dotplot(
         ``None`` when ``show=True`` (the default); pass ``show=False``
         to keep it and go on working on the figure.
     """
-    if key not in ldata.uns:
-        raise ValueError(
-            f"rbp_association_dotplot: ldata.uns has no key {key!r}."
-        )
-    df = ldata.uns[key]["tables"]["per_target_rbp"]
+    _, df = read_uns_payload(
+        ldata, key, caller="rbp_association_dotplot", modality=None,
+        table="per_target_rbp", hint="Run sclr.tl.rbp_association first.",
+    )
     if df.empty:
         raise ValueError(
             "rbp_association_dotplot: empty per_target_rbp table."

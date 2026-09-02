@@ -123,11 +123,11 @@ class TestSmoke:
 class TestPayloadResolution:
     def test_missing_payload_raises(self, ldata_region_markers):
         del ldata_region_markers.mod["gene"].uns["region_isoform_marker"]
-        with pytest.raises(ValueError, match="no result payload"):
+        with pytest.raises(ValueError, match="not found"):
             pl.region_marker_grid(ldata_region_markers, show=False)
 
     def test_unknown_key_raises(self, ldata_region_markers):
-        with pytest.raises(ValueError, match="no result payload"):
+        with pytest.raises(ValueError, match="not found"):
             pl.region_marker_grid(
                 ldata_region_markers, key="not_a_key", show=False,
             )

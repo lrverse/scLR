@@ -364,7 +364,7 @@ class TestHeatmapValidation:
 
     def test_no_rows_after_filter(self, ldata_after_traj_switch):
         # Force significance threshold so high that nothing passes
-        df = ldata_after_traj_switch.mod["gene"].uns["traj_switch"]["results"]
+        df = ldata_after_traj_switch.mod["gene"].uns["traj_switch"]["tables"]["results"]
         df["significant"] = False
         with pytest.raises(ValueError, match="no rows"):
             pl.traj_switch_heatmap(

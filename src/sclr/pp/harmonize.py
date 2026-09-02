@@ -5,6 +5,9 @@ auto-fixed inside :class:`LongData.__init__` (too magical, too lossy):
 
 - :func:`harmonize_barcodes` — obs axis: short-read ``AAACCC-1`` vs
   long-read ``AAACCC`` and other suffix mismatches.
+- :func:`harmonize_junction_ids` — var axis of ``mod['junction']``:
+  rename ids keyed by exon boundaries (sicelore / SUPPA2) to the
+  catalog's intron-span ids.
 - :func:`harmonize_ids` — var axis: Ensembl version suffixes
   (``ENSMUST…`` vs ``ENSMUST….1``) across the catalog and modalities, so
   replicates built with different id conventions become mergeable.
@@ -413,5 +416,73 @@ def qualify_modality_ids(
         ldata = ldata.copy()
     ad = ldata.mod[modality]
     ad.var_names = prefix + ad.var_names
+    ldata.update()
+    return ldata if copy else None
+
+
+def harmonize_junction_ids(
+    ldata: LongData,
+    *,
+    start_offset: int = -1,
+    end_offset: int = 1,
+    copy: bool = False,
+) -> Optional[LongData]:
+    """Rename externally keyed junction ids to the catalog's junction ids.
+
+    lrdata keys a junction by its 1-based inclusive intron span
+    (``chrom:start-end:strand``). External junction matrices often key
+    the same junction by the flanking exon boundaries instead — sicelore
+    and SUPPA2 use ``start-1`` / ``end+1``. Every catalog junction's id
+    is rebuilt under that shifted convention from the catalog's own
+    ``chrom`` / ``start`` / ``end`` / ``strand`` columns, and each
+    ``mod['junction'].var_names`` entry equal to one of those shifted ids
+    is renamed to the catalog id. Ids that match no catalog junction are
+    left unchanged.
+
+    Parameters
+    ----------
+    ldata
+        Container with a ``junction`` modality and a catalog.
+    start_offset, end_offset
+        How the external convention shifts the intron start and end.
+        The defaults ``(-1, +1)`` are the exon-boundary convention.
+    copy
+        Standard scLR semantics.
+
+    Raises
+    ------
+    ValueError
+        No catalog attached, no ``var_names`` entry matched a shifted
+        catalog id, or the renaming would make ``var_names`` non-unique.
+    """
+    if ldata.catalog is None:
+        raise ValueError("pp.harmonize_junction_ids: ldata has no catalog.")
+    jc_ad = ldata.require("junction")
+    j = ldata.catalog.junctions
+    shifted = (
+        j["chrom"].astype(str) + ":"
+        + (j["start"].astype(int) + start_offset).astype(str) + "-"
+        + (j["end"].astype(int) + end_offset).astype(str) + ":"
+        + j["strand"].astype(str)
+    )
+    rename = dict(zip(shifted, j.index.astype(str)))
+    new_names = pd.Index([rename.get(v, v) for v in jc_ad.var_names.astype(str)])
+    n_renamed = int((new_names != jc_ad.var_names.astype(str)).sum())
+    if n_renamed == 0:
+        raise ValueError(
+            "pp.harmonize_junction_ids: no junction id matched a catalog "
+            f"junction shifted by ({start_offset}, {end_offset}); e.g. "
+            f"modality {list(jc_ad.var_names[:2])!r} vs shifted catalog "
+            f"{list(shifted[:2])!r}."
+        )
+    if new_names.has_duplicates:
+        dup = list(new_names[new_names.duplicated()].unique()[:3])
+        raise ValueError(
+            "pp.harmonize_junction_ids: renaming makes var_names non-unique "
+            f"(e.g. {dup!r}); the modality already holds those catalog ids."
+        )
+    if copy:
+        ldata = ldata.copy()
+    ldata.mod["junction"].var_names = new_names
     ldata.update()
     return ldata if copy else None

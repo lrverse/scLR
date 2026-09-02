@@ -278,16 +278,18 @@ class TestAttachGeneSr:
         i_present = cells.index("cell_0001-1")
         assert X[i_present].sum() == pytest.approx(9 * 4)
 
-    def test_harmonize_strips_lane_suffix(self, ldata_3cells):
-        # SR AnnData has BC without the -1 suffix; harmonization should
-        # add the canonical form before alignment.
+    def test_barcode_suffix_must_be_fixed_upstream(self, ldata_3cells):
+        # SR barcodes lack the LR "-1" suffix: no silent regex repair —
+        # the caller renames, then the attach lines up.
         sr = AnnData(
             X=sp.csr_matrix(np.ones((3, 2), dtype=np.float32)),
             obs=pd.DataFrame(index=["cell_0001", "cell_0002", "cell_0003"]),
             var=pd.DataFrame(index=["SR_A", "SR_B"]),
         )
+        with pytest.raises(ValueError, match="no cell overlap"):
+            attach_gene_sr(ldata_3cells, sr)
+        sr.obs_names = sr.obs_names + "-1"
         attach_gene_sr(ldata_3cells, sr)
-        # After harmonization, the gene_sr obs_names are aligned to LR canonical.
         assert "cell_0001-1" in ldata_3cells.mod["gene_sr"].obs_names
 
     def test_no_overlap_raises(self, ldata_3cells):

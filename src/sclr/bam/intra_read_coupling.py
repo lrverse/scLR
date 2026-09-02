@@ -70,7 +70,7 @@ from sclr._stats._testing import bh_fdr
 from sclr.bam._resolve import resolve_bam_context
 from sclr.bam._bc import build_bam_bc_to_cell_from_obs
 from sclr.bam._resolve import resolve_bam_slices
-from sclr.bam._io import open_bam
+from sclr.bam._io import iter_reads, open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam._payload import write_pair_payload
 from sclr.bam._blocks import aligned_blocks
@@ -380,10 +380,6 @@ def _walk_one_bam(
 ) -> None:
     """For each gene, fetch reads on its locus and emit per-molecule
     event-status vectors into ``per_gene_status[gene_id]``."""
-    af = bh.af
-    cb_tag = bh.cb_tag
-    ub_tag = bh.ub_tag
-
     for gene_id, events_sub in events_by_gene.items():
         gene_row = catalog_genes.loc[gene_id]
         chrom_user = str(gene_row["chrom"])
@@ -402,22 +398,10 @@ def _walk_one_bam(
         event_specs = _build_event_specs(events_sub, chrom_user, coord_to_jid)
 
         seen_umi: set[tuple[str, str]] = set()
-        for read in af.fetch(bam_chrom, fetch_start, fetch_end):
-            if read.is_unmapped or read.is_secondary or read.is_supplementary:
-                continue
-            if read.mapping_quality < min_mapq:
-                continue
-            try:
-                bc_raw = read.get_tag(cb_tag)
-            except KeyError:
-                continue
-            cell = bam_bc_to_cell.get(bc_raw)
-            if cell is None:
-                continue
-            try:
-                umi = read.get_tag(ub_tag)
-            except KeyError:
-                umi = ""
+        for read, cell, umi in iter_reads(
+            bh, region=(bam_chrom, fetch_start, fetch_end),
+            bam_bc_to_cell=bam_bc_to_cell, min_mapq=min_mapq,
+        ):
             if umi:
                 key = (cell, umi)
                 if key in seen_umi:
@@ -426,13 +410,7 @@ def _walk_one_bam(
                 seen_umi.add(key)
             metrics["reads_kept"] += 1
 
-            # Extract read's intron set (1-based intronic inclusive)
-            read_introns_1b: set[tuple[int, int]] = set()
-            for s_0b, e_0b_excl, _strand in _iter_introns(
-                read, min_intron_size,
-            ):
-                # 0-based half-open → 1-based intronic inclusive
-                read_introns_1b.add((s_0b + 1, e_0b_excl))
+            read_introns_1b = {(s, e) for s, e, _ in _iter_introns(read, min_intron_size)}
 
             # Read's aligned blocks (for the RI continuous-coverage test),
             # split on the same N threshold _iter_introns used above.
@@ -718,34 +696,17 @@ def collect_read_event_matrix(
                 continue
             specs = _build_event_specs(events_sub, chrom_user, coord_to_jid)
             seen_umi: set[tuple[str, str]] = set()
-            af = bh.af
-            for read in af.fetch(
-                bam_chrom, max(0, gene_start_1b - 1), gene_end_1b,
+            for read, cell, umi in iter_reads(
+                bh, region=(bam_chrom, max(0, gene_start_1b - 1), gene_end_1b),
+                bam_bc_to_cell=bam_bc_to_cell, min_mapq=min_mapq,
             ):
-                if read.is_unmapped or read.is_secondary or read.is_supplementary:
-                    continue
-                if read.mapping_quality < min_mapq:
-                    continue
-                try:
-                    bc_raw = read.get_tag(cb_tag)
-                except KeyError:
-                    continue
-                cell = bam_bc_to_cell.get(bc_raw)
-                if cell is None:
-                    continue
-                try:
-                    umi = read.get_tag(ub_tag)
-                except KeyError:
-                    umi = ""
                 if umi:
                     key = (cell, umi)
                     if key in seen_umi:
                         continue
                     seen_umi.add(key)
 
-                read_introns_1b: set[tuple[int, int]] = set()
-                for s_0b, e_0b_excl, _ in _iter_introns(read, min_intron_size):
-                    read_introns_1b.add((s_0b + 1, e_0b_excl))
+                read_introns_1b = {(s, e) for s, e, _ in _iter_introns(read, min_intron_size)}
                 blocks = aligned_blocks(read, min_intron_size=min_intron_size)
 
                 vec = np.full(len(specs), np.nan, dtype=np.float64)

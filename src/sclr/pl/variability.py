@@ -18,7 +18,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from lrdata import LongData
-from sclr._resolvers import gene_modality
+from sclr._resolvers import read_uns_payload
 from sclr.pl._utils import _finalize_ax, _finalize_fig, clean_axis
 
 
@@ -33,16 +33,14 @@ _CLASS_COLORS = {
 }
 
 
-def _fetch_variability(ldata: LongData, key: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    if key not in gene_modality(ldata).uns:
-        raise ValueError(
-            f"ldata.mod['gene'].uns has no key {key!r}; run sclr.tl.splicing_variability first."
-        )
-    payload = gene_modality(ldata).uns[key]
-    return (
-        payload["tables"]["feature_classification"].copy(),
-        payload["tables"]["per_feature_group"].copy(),
+def _fetch_variability(
+    ldata: LongData, key: str, caller: str,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    payload, cl = read_uns_payload(
+        ldata, key, caller=caller, table="feature_classification",
+        hint="Run sclr.tl.splicing_variability first.",
     )
+    return cl.copy(), payload["tables"]["per_feature_group"].copy()
 
 
 def splicing_variability_landscape(
@@ -81,7 +79,7 @@ def splicing_variability_landscape(
         ``None`` when ``show=True`` (the default); pass ``show=False``
         to keep it and go on working on the figure.
     """
-    cl, _ = _fetch_variability(ldata, key)
+    cl, _ = _fetch_variability(ldata, key, "splicing_variability_landscape")
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=figsize)
 
     finite = cl.dropna(subset=["rho_mean"])
@@ -155,7 +153,7 @@ def variability_heatmap(
         ``None`` when ``show=True`` (the default); pass ``show=False``
         to keep it and go on working on the figure.
     """
-    cl, per = _fetch_variability(ldata, key)
+    cl, per = _fetch_variability(ldata, key, "variability_heatmap")
     top = cl.sort_values("rho_max", ascending=False).head(top_n).index.tolist()
     sub = per[per["feature_id"].isin(top)].copy()
     if sub.empty:

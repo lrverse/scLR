@@ -111,7 +111,7 @@ class TestCoordinatedSplicing:
         sclr.tl.splicing_variability(obj, groupby="cell_type")
         sclr.tl.coordinated_splicing(
             obj, groupby="cell_type",
-            n_perms=400, detect_modules="auto", random_state=0,
+            n_perms=400, detect_modules=True, random_state=0,
         )
         return obj
 
@@ -174,7 +174,7 @@ class TestDifferentialCoordination:
         sclr.tl.differential_coordination(
             obj, condition="condition", group_a="A", group_b="B",
             sub_groupby="cell_type", n_perms=200, random_state=0,
-            detect_modules="auto",
+            detect_modules=True,
         )
         p = obj.mod["gene"].uns["differential_coordination"]
         ec = p["tables"]["edge_class"]
@@ -214,7 +214,7 @@ class TestRBPAssociation:
         sclr.pp.log1p(obj, modality="gene_sr")
         sclr.tl.splicing_variability(obj, groupby="cell_type")
         sclr.tl.coordinated_splicing(
-            obj, groupby="cell_type", n_perms=1500, detect_modules="auto",
+            obj, groupby="cell_type", n_perms=1500, detect_modules=True,
             random_state=0,
         )
         return obj

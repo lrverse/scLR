@@ -52,13 +52,8 @@ class TestNormalizeCLR:
         clr = np.asarray(ldata.mod["gene"].layers["counts"])
         np.testing.assert_allclose(clr.sum(axis=1), 0.0, atol=1e-3)
 
-    def test_anndata_input_directly(self, gene_adata):
-        pp.normalize_clr(gene_adata)  # no `modality=` needed for AnnData
-        clr = np.asarray(gene_adata.X)
-        np.testing.assert_allclose(clr.sum(axis=1), 0.0, atol=1e-3)
-
-    def test_modality_required_for_longdata(self, ldata):
-        with pytest.raises(ValueError, match="modality.* required"):
+    def test_modality_is_required(self, ldata):
+        with pytest.raises(TypeError, match="modality"):
             pp.normalize_clr(ldata)
 
     def test_pseudocount_zero_with_zeros_raises(self, ldata):
@@ -131,16 +126,6 @@ class TestNormalizeProportion:
         pp.normalize_proportion(ldata, to_layer="psi_est")
         assert "psi_est" in ldata.mod["transcript"].layers
         assert "proportion" not in ldata.mod["transcript"].layers
-
-    def test_anndata_input_with_gene_id(self, tx_adata):
-        # AnnData input needs var["gene_id"]; tx_adata fixture has it
-        pp.normalize_proportion(tx_adata)
-        assert "proportion" in tx_adata.layers
-
-    def test_anndata_input_without_gene_id_raises(self, tx_adata):
-        tx_adata.var = tx_adata.var.drop(columns=["gene_id"])
-        with pytest.raises(ValueError, match="gene_id"):
-            pp.normalize_proportion(tx_adata)
 
     def test_missing_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})

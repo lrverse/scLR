@@ -97,7 +97,7 @@ class TestDsplice:
             ldata_event, groupby="cluster", method="t_test",
             min_coverage=0, min_cells_per_group=3,
         )
-        res = ldata_event.mod["event"].uns["dsplice"]["results"]
+        res = ldata_event.mod["event"].uns["dsplice"]["tables"]["results"]
         assert len(res) >= 1
 
     def test_wilcoxon_method(self, ldata_event):
@@ -105,7 +105,7 @@ class TestDsplice:
             ldata_event, groupby="cluster", method="wilcoxon",
             min_coverage=0, min_cells_per_group=3,
         )
-        res = ldata_event.mod["event"].uns["dsplice"]["results"]
+        res = ldata_event.mod["event"].uns["dsplice"]["tables"]["results"]
         assert "statistic" in res.columns
 
     def test_beta_binomial_method(self, ldata_event):
@@ -113,7 +113,7 @@ class TestDsplice:
             ldata_event, groupby="cluster", method="beta_binomial",
             min_coverage=0, min_cells_per_group=3,
         )
-        res = ldata_event.mod["event"].uns["dsplice"]["results"]
+        res = ldata_event.mod["event"].uns["dsplice"]["tables"]["results"]
         assert len(res) >= 1
 
     def test_payload_has_no_tx_derived_flag(self, ldata_event):
@@ -143,7 +143,7 @@ class TestIntronRetention:
             ldata_event, groupby="cluster",
             min_coverage=0, min_cells_per_group=3,
         )
-        res = ldata_event.mod["event"].uns["intron_retention"]["results"]
+        res = ldata_event.mod["event"].uns["intron_retention"]["tables"]["results"]
         # 0 events passed the RI filter
         assert len(res) == 0
 
@@ -160,7 +160,7 @@ class TestSwitch:
             ldata_event, along="cluster",
             ref_state="A", alt_state="B", min_delta_pi=0.1,
         )
-        res = ldata_event.mod["gene"].uns["switch"]["results"]
+        res = ldata_event.mod["gene"].uns["switch"]["tables"]["results"]
         # G1 should appear (strong switch between A and B)
         assert "G1" in res.index
 

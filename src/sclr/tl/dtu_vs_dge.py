@@ -41,11 +41,11 @@ Two parallel result tables, both keyed by the same comparison:
 
   - **DTU** (required): produced by :func:`sclr.tl.dtu` (or
     :func:`sclr.tl.die`). Read from the canonical payload path
-    ``ldata.mod[dtu_modality].uns[dtu_key]["tables"]["results"]`` (the
-    top-level ``uns[dtu_key]["results"]`` mirror is accepted too) — a
-    DataFrame indexed by ``(gene_id, group_a, group_b)`` with columns
-    ``p_adj`` and ``effect_size`` (``tl.dtu``) or ``delta_pi``
-    (``tl.die``).
+    ``ldata.mod[dtu_modality].uns[dtu_key]["tables"]["results"]`` — a
+    DataFrame indexed by ``(gene_id, group_a, group_b)`` (plus the
+    ``stratum`` level of a stratified ``tl.die`` run, which is carried
+    through to the output index) with columns ``p_adj`` and
+    ``effect_size`` (``tl.dtu``) or ``delta_pi`` (``tl.die``).
 
   - **DGE**: either
        (a) scanpy ``rank_genes_groups`` result at
@@ -90,10 +90,11 @@ from typing import Optional
 
 import numpy as np
 import pandas as pd
+import scanpy as sc
 
 from lrdata import LongData
 
-from sclr._resolvers import write_uns_payload
+from sclr._resolvers import read_uns_payload, resolve_modality, write_uns_payload
 
 
 _LABELS = ("coordinated", "opposing", "switch_only", "dge_only")
@@ -209,18 +210,9 @@ def classify_dtu_vs_dge(
             "must be non-negative."
         )
 
-    if dtu_modality not in ldata.mod:
-        raise ValueError(
-            f"classify_dtu_vs_dge: modality {dtu_modality!r} not in ldata.mod."
-        )
-    dtu_ad = ldata.mod[dtu_modality]
-    if dtu_key not in dtu_ad.uns:
-        raise ValueError(
-            f"classify_dtu_vs_dge: ldata.mod[{dtu_modality!r}].uns has no "
-            f"key {dtu_key!r}. Run tl.dtu / tl.die first."
-        )
+    dtu_ad = resolve_modality(ldata, dtu_modality)
     dtu_df, dtu_sign_convention = _extract_dtu_results(
-        dtu_ad.uns[dtu_key], dtu_key=dtu_key,
+        ldata, dtu_modality=dtu_modality, dtu_key=dtu_key,
     )
 
     if dge_df is not None:
@@ -238,7 +230,7 @@ def classify_dtu_vs_dge(
                 f"classify_dtu_vs_dge: ldata.mod[{dge_modality!r}].uns has no "
                 f"key {dge_key!r}. Run tl.markers first or pass dge_df=."
             )
-        dge_df = _scanpy_struct_to_pair_long(dge_ad.uns[dge_key])
+        dge_df = _scanpy_dge_to_pair_long(dge_ad, dge_key)
         dge_source = f"mod[{dge_modality}].uns[{dge_key}]"
 
     res = _classify_frame(
@@ -284,28 +276,22 @@ def classify_dtu_vs_dge(
 # ---------------------------------------------------------------------------
 
 
-def _extract_dtu_results(payload, *, dtu_key: str) -> tuple[pd.DataFrame, str]:
+def _extract_dtu_results(
+    ldata: LongData, *, dtu_modality: str, dtu_key: str,
+) -> tuple[pd.DataFrame, str]:
     """Pull, validate and sign-normalize the DTU results DataFrame.
 
     Accepts both ``tl.dtu`` (column ``effect_size``) and ``tl.die``
     (column ``delta_pi``) outputs, normalizes to a single column named
     ``delta_pi`` oriented "positive = up in ``group_b``", and returns
-    ``(frame, sign_convention_found_upstream)``.
+    ``(frame, sign_convention_found_upstream)``. Any extra index level
+    (``tl.die``'s ``stratum``) is kept.
     """
-    if not isinstance(payload, dict):
-        raise ValueError(
-            f"classify_dtu_vs_dge: dtu.uns[{dtu_key!r}] is a "
-            f"{type(payload).__name__}, not a sclr.tl result payload."
-        )
-    tables = payload.get("tables")
-    df = tables.get("results") if isinstance(tables, dict) else payload.get("results")
-    if df is None:
-        raise ValueError(
-            f"classify_dtu_vs_dge: dtu.uns[{dtu_key!r}] has no 'results' "
-            "table (looked at ['tables']['results'] and ['results']). "
-            "Point dtu_key= at a tl.dtu / tl.die result."
-        )
-    if not isinstance(df, pd.DataFrame) or df.empty:
+    payload, df = read_uns_payload(
+        ldata, dtu_key, caller="classify_dtu_vs_dge", modality=dtu_modality,
+        hint="Run tl.dtu / tl.die first.",
+    )
+    if df.empty:
         raise ValueError(
             f"classify_dtu_vs_dge: dtu.uns[{dtu_key!r}]['results'] is empty."
         )
@@ -329,10 +315,7 @@ def _extract_dtu_results(payload, *, dtu_key: str) -> tuple[pd.DataFrame, str]:
             "'effect_size' column (signed isoform-proportion shift)."
         )
 
-    params = payload.get("params")
-    sign_convention = "alt_minus_ref"
-    if isinstance(params, dict):
-        sign_convention = str(params.get("sign_convention", sign_convention))
+    sign_convention = str(payload["params"].get("sign_convention", "alt_minus_ref"))
     if sign_convention not in ("alt_minus_ref", "ref_minus_alt"):
         raise ValueError(
             f"classify_dtu_vs_dge: dtu.uns[{dtu_key!r}]['params']"
@@ -344,16 +327,6 @@ def _extract_dtu_results(payload, *, dtu_key: str) -> tuple[pd.DataFrame, str]:
     out = df[["p_adj", eff_col]].rename(columns={eff_col: "delta_pi"})
     if sign_convention == "ref_minus_alt":
         out = out.assign(delta_pi=-out["delta_pi"])
-
-    # tl.die(stratify_by=) adds a 'stratum' level; fold it into the gene_id so
-    # the join stays one row per (gene, pair). _classify_frame falls back to
-    # the bare gene_id when looking the stratified row up in the DGE table.
-    if "stratum" in (df.index.names or []):
-        out = out.reset_index()
-        out["gene_id"] = (
-            out["gene_id"].astype(str) + "|" + out["stratum"].astype(str)
-        )
-        out = out.drop(columns=["stratum"]).set_index(_INDEX_COLS)
     return out, sign_convention
 
 
@@ -374,10 +347,10 @@ def _validate_dge_df(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def _scanpy_struct_to_pair_long(struct) -> pd.DataFrame:
-    """Convert scanpy ``rank_genes_groups`` output to a long pair-relative table.
+def _scanpy_dge_to_pair_long(adata, key: str) -> pd.DataFrame:
+    """Convert a scanpy ``rank_genes_groups`` block to a long pair-relative table.
 
-    Two upstream layouts, distinguished by ``struct["params"]["reference"]``:
+    Two upstream layouts, distinguished by ``params["reference"]``:
 
     - ``reference="rest"`` (scanpy's default, what :func:`sclr.tl.markers`
       runs): each group carries ``(logfc, p_adj)`` against *all other
@@ -394,36 +367,17 @@ def _scanpy_struct_to_pair_long(struct) -> pd.DataFrame:
     - ``reference=<group>``: every emitted group column already *is* the
       pair-relative contrast against that reference, so those values are
       used directly and only pairs ``(reference, group)`` are produced.
-      (scanpy omits the reference group from ``names``, so the
-      one-vs-rest subtraction above would silently yield no usable pair
-      at all.)
     """
-    if not isinstance(struct, dict):
-        # scanpy stores structured arrays in an OrderedDict-like obj.
-        struct = dict(struct)
-    required = ("names", "logfoldchanges", "pvals_adj")
-    for key in required:
-        if key not in struct:
-            raise ValueError(
-                f"classify_dtu_vs_dge: scanpy DGE block missing "
-                f"{key!r}. Run tl.markers first."
-            )
-    names = struct["names"]
-    logfc = struct["logfoldchanges"]
-    padj = struct["pvals_adj"]
-    groups = list(names.dtype.names) if hasattr(names, "dtype") else list(names)
+    long = sc.get.rank_genes_groups_df(adata, group=None, key=key)
+    reference = str(adata.uns[key]["params"]["reference"])
     per_group = {
-        g: {
-            str(n): (float(lc), float(pa))
-            for n, lc, pa in zip(names[g], logfc[g], padj[g])
-        }
-        for g in groups
+        str(g): dict(zip(
+            sub["names"].astype(str),
+            zip(sub["logfoldchanges"].astype(float), sub["pvals_adj"].astype(float)),
+        ))
+        for g, sub in long.groupby("group", sort=False)
     }
-
-    params = struct.get("params")
-    reference = "rest"
-    if isinstance(params, dict) or hasattr(params, "dtype"):
-        reference = str(dict(params).get("reference", "rest"))
+    groups = list(per_group)
 
     rows: list[dict] = []
     if reference != "rest":
@@ -484,10 +438,16 @@ def _classify_frame(
     min_abs_delta_pi: float,
     include_nonsignificant: bool,
 ) -> pd.DataFrame:
-    """Vectorized DTU × DGE join + 4-class labelling."""
-    dtu = dtu_df.reset_index()[_INDEX_COLS + ["p_adj", "delta_pi"]].rename(
-        columns={"p_adj": "dtu_p_adj", "delta_pi": "dtu_delta_pi"},
-    )
+    """Vectorized DTU × DGE join + 4-class labelling.
+
+    Index levels beyond ``(gene_id, group_a, group_b)`` — ``tl.die``'s
+    ``stratum`` — ride along and stay in the output index; the DGE join
+    is on gene and pair only.
+    """
+    extra_levels = [n for n in dtu_df.index.names if n not in _INDEX_COLS]
+    dtu = dtu_df.reset_index()[
+        _INDEX_COLS + extra_levels + ["p_adj", "delta_pi"]
+    ].rename(columns={"p_adj": "dtu_p_adj", "delta_pi": "dtu_delta_pi"})
     dtu["_gene"] = dtu["gene_id"].astype(str)
     dtu["_a"] = dtu["group_a"].astype(str)
     dtu["_b"] = dtu["group_b"].astype(str)
@@ -505,18 +465,6 @@ def _classify_frame(
 
     keys = ["_gene", "_a", "_b"]
     merged = dtu.merge(dge, on=keys, how="left")
-    unmatched = merged["_hit"].isna().to_numpy()
-    if unmatched.any():
-        # tl.die(stratify_by=) gene ids carry a "|stratum" suffix that the DGE
-        # table does not; retry those against the bare gene id.
-        retry = merged.loc[unmatched, keys].copy()
-        retry["_gene"] = retry["_gene"].str.rsplit("|", n=1).str[0]
-        filled = retry.merge(dge, on=keys, how="left").set_index(
-            merged.index[unmatched],
-        )
-        merged.loc[unmatched, ["dge_logfc", "dge_p_adj", "_hit"]] = filled[
-            ["dge_logfc", "dge_p_adj", "_hit"]
-        ]
 
     dtu_p = merged["dtu_p_adj"].to_numpy(dtype=np.float64)
     dtu_eff = merged["dtu_delta_pi"].to_numpy(dtype=np.float64)
@@ -559,6 +507,6 @@ def _classify_frame(
 
     if not include_nonsignificant:
         merged = merged[merged["label"] != ""]
-    res = merged.set_index(_INDEX_COLS)[list(_OUT_COLS)]
+    res = merged.set_index(_INDEX_COLS + extra_levels)[list(_OUT_COLS)]
     res["label"] = pd.Categorical(res["label"], categories=[*_LABELS, ""])
     return res

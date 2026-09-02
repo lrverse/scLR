@@ -1,7 +1,7 @@
 """Integration tests for high-value scLR analysis extensions.
 
 Covers:
-  - tl.coordinated_splicing(on='event' | 'junction') — Task 22
+  - tl.coordinated_features(on='event' | 'junction') — Task 22
   - tl.switch(contrasts='pairwise' | 'one_vs_rest' | list) — Task 23
   - pp.knn_impute_psi — Task 24
   - tl.cluster_by_splicing (SCASL) — Task 25
@@ -39,7 +39,7 @@ def _build_event_longdata(
     """Compact LongData with gene + transcript + event modalities.
 
     When ``inject_coordination=True`` the first four events follow a
-    shared latent so coordinated_splicing(on='event') has a target.
+    shared latent so coordinated_features(on='event') has a target.
     """
     rng = np.random.default_rng(seed)
     cells = [f"cell_{i:04d}" for i in range(n_cells)]
@@ -90,9 +90,9 @@ def _build_event_longdata(
 class TestCoordinatedSplicingEventMode:
     def test_event_mode_recovers_coordinated_pairs(self):
         ld = _build_event_longdata(n_cells=200, n_events=30, seed=0)
-        sclr.tl.coordinated_splicing(
-            ld, on="event", representation="psi", method="spearman",
-            groupby="cluster", candidate_source="all",
+        sclr.tl.coordinated_features(
+            ld, on="event", method="spearman",
+            groupby="cluster",
             n_perms=200, min_shared_cells=20, random_state=0,
             detect_modules=False,
         )
@@ -110,9 +110,9 @@ class TestCoordinatedSplicingEventMode:
 
     def test_event_payload_lives_on_event_modality(self):
         ld = _build_event_longdata(n_cells=120, n_events=12, seed=0)
-        sclr.tl.coordinated_splicing(
-            ld, on="event", representation="psi", method="pearson",
-            candidate_source="all", n_perms=100, random_state=0,
+        sclr.tl.coordinated_features(
+            ld, on="event", method="pearson",
+            n_perms=100, random_state=0,
             detect_modules=False,
         )
         p = ld.mod["event"].uns["coordinated_splicing"]

@@ -22,7 +22,7 @@ import ggplot2_py as gg
 import ggh4x
 
 from sclr.bam import build_bam_bc_to_cell_from_obs
-from sclr.bam import open_bam
+from sclr.bam import iter_reads, open_bam
 from sclr.bam import aligned_blocks
 from sclr.bam import require_pysam
 from sclr.bam import resolve_bam_slices
@@ -302,28 +302,10 @@ def _compute_coverage_single_bam(
         if bam_chrom is None:
             metrics["chrom_not_in_bam"] = 1
             return counts, dict(metrics)
-        af = bh.af
-        for read in af.fetch(bam_chrom, max(0, g_start - 1), g_end):
-            metrics["reads_total"] += 1
-            if read.is_unmapped or read.is_secondary or read.is_supplementary:
-                metrics["reads_skipped_flag"] += 1
-                continue
-            if read.mapping_quality < min_mapq:
-                metrics["reads_skipped_mapq"] += 1
-                continue
-            try:
-                bc_raw = read.get_tag(cb_tag)
-            except KeyError:
-                metrics["reads_no_bc"] += 1
-                continue
-            cell = bam_bc_to_cell.get(bc_raw)
-            if cell is None:
-                metrics["reads_bc_filtered"] += 1
-                continue
-            try:
-                umi = read.get_tag(ub_tag)
-            except KeyError:
-                umi = ""
+        for read, cell, umi in iter_reads(
+            bh, region=(bam_chrom, max(0, g_start - 1), g_end),
+            bam_bc_to_cell=bam_bc_to_cell, min_mapq=min_mapq, metrics=metrics,
+        ):
             # Per-UMI dedup at the visualization level — we count each
             # molecule once into the bins it spans. PCR copies of the
             # same UMI would otherwise inflate the panels.

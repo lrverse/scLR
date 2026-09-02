@@ -8,8 +8,8 @@ Contract:
 - Without a junction modality, raises ``ValueError``.
 - Without a catalog, raises ``ValueError``.
 - Unknown event types raise ``ValueError``.
-- ``junction_id_convention='auto'`` picks between intronic and
-  exonic-boundary coordinates by overlap with the events table.
+- Junction ids must be the catalog's intron-span ids; an exon-boundary
+  keyed matrix is realigned with ``pp.harmonize_junction_ids`` first.
 
 Junction modalities in this file are built directly from
 ``tx_counts @ catalog.tx2junctions`` and attached via
@@ -185,22 +185,27 @@ class TestComputePsi:
         # Guard against re-introducing the sum-based double-count (→ 0.5).
         assert not np.allclose(psi, 0.5, atol=1e-4)
 
-    def test_auto_detects_exonic_boundary_junction_ids(self, ldata_for_psi):
+    def test_exon_boundary_ids_need_harmonize_junction_ids(self, ldata_for_psi):
         def to_exonic_boundary(jid: str) -> str:
             chrom, rest = jid.split(":", 1)
             span, strand = rest.rsplit(":", 1)
             start, end = (int(v) for v in span.split("-", 1))
             return f"{chrom}:{start - 1}-{end + 1}:{strand}"
 
+        catalog_ids = list(ldata_for_psi.mod["junction"].var_names)
         ldata_for_psi.mod["junction"].var_names = [
-            to_exonic_boundary(j) for j in ldata_for_psi.mod["junction"].var_names
+            to_exonic_boundary(j) for j in catalog_ids
         ]
+        with pytest.raises(ValueError, match="harmonize_junction_ids"):
+            pp.compute_psi(ldata_for_psi, min_total=0)
+        pp.harmonize_junction_ids(ldata_for_psi)
+        assert list(ldata_for_psi.mod["junction"].var_names) == catalog_ids
         pp.compute_psi(ldata_for_psi, min_total=0)
-        assert (
-            ldata_for_psi.mod["event"].uns["psi_params"]["junction_id_convention"]
-            == "exonic_boundary"
-        )
         assert np.isfinite(ldata_for_psi.mod["event"].X).any()
+
+    def test_harmonize_junction_ids_requires_a_match(self, ldata_for_psi):
+        with pytest.raises(ValueError, match="no junction id matched"):
+            pp.harmonize_junction_ids(ldata_for_psi, start_offset=7, end_offset=7)
 
     def test_min_total_yields_nan_under_coverage(self, ldata_for_psi):
         pp.compute_psi(ldata_for_psi, min_total=10**6)

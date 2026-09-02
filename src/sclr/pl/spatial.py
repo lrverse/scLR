@@ -2,11 +2,11 @@
 
 Auto-routes ``value`` to the right modality (gene / transcript /
 junction / event) or to a ``ldata.mod['gene'].obs`` column, then draws a 2-D
-scatter at ``ldata.mod['gene'].obsm[spatial_key]``. When an external
-:class:`spatialdata.SpatialData` is supplied via ``sdata=``, the call
-is delegated to :func:`squidpy.pl.spatial_scatter` so tissue images,
-shapes, and the rich squidpy plotting surface come along. If squidpy
-is missing, scLR raises instead of silently dropping the image layer.
+scatter at ``ldata.mod['gene'].obsm[spatial_key]``. With
+``use_squidpy=True`` the call is delegated to
+:func:`squidpy.pl.spatial_scatter` on the modality that owns ``value``,
+so tissue images and the squidpy plotting surface come along; a missing
+squidpy raises.
 
 Coordinate convention: spatial obsm is ``(n_cells, 2)`` with
 ``[:, 0] = x`` and ``[:, 1] = y``. Y-axis inversion is opt-in via
@@ -18,9 +18,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Optional, Sequence, Union
+from typing import Optional, Sequence, Union
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
@@ -44,10 +43,9 @@ def spatial(
     *,
     modality: Optional[str] = None,
     spatial_key: str = "spatial",
-    sdata: Any = None,
     library_id: Optional[str] = None,
     layer: Optional[str] = None,
-    use_squidpy: Optional[bool] = None,
+    use_squidpy: bool = False,
     cmap: CmapSpec = None,
     palette: PaletteSpec = "omicverse28",
     size: float = 18.0,
@@ -95,10 +93,6 @@ def spatial(
     spatial_key
         Key under ``ldata.mod['gene'].obsm`` holding the ``(n_cells, 2)``
         coordinate matrix.
-    sdata
-        Optional :class:`spatialdata.SpatialData` instance for tissue
-        image overlay. When provided AND ``squidpy`` is importable,
-        ``use_squidpy`` auto-flips to ``True``.
     library_id
         Forwarded to squidpy when delegating; ignored by the matplotlib
         fallback (single section only).
@@ -106,10 +100,9 @@ def spatial(
         Layer to read from when ``value`` resolves to a feature. ``None``
         uses ``.X``.
     use_squidpy
-        - ``None`` (default): True iff ``sdata`` is not None AND squidpy
-          imports cleanly.
-        - ``True``: require squidpy; raise on import failure.
-        - ``False``: never delegate; always use matplotlib fallback.
+        Delegate to :func:`squidpy.pl.spatial_scatter` (raises
+        :class:`ImportError` without squidpy). ``False`` (default) draws
+        the plain matplotlib scatter.
     cmap
         Continuous colormap spec. Forwarded to
         :func:`sclr.pl._palettes.resolve_cmap`. Default is ``"viridis"``.
@@ -174,11 +167,10 @@ def spatial(
         ldata=ldata, value=value, mod_name=mod_name, source=source, layer=layer,
     )
 
-    delegate = _should_delegate(sdata, use_squidpy)
-    if delegate:
+    if use_squidpy:
         return _delegate_to_squidpy(
             ldata=ldata, value=value, mod_name=mod_name, source=source,
-            sdata=sdata, library_id=library_id, layer=layer,
+            library_id=library_id, layer=layer,
             cmap=cmap, palette=palette, ax=ax, show=show, save=save,
             squidpy_kwargs={
                 "size": size, "alpha": alpha, "vmin": vmin, "vmax": vmax,
@@ -278,38 +270,12 @@ def _extract_values(
     return col.astype(float), False
 
 
-def _should_delegate(sdata: Any, use_squidpy: Optional[bool]) -> bool:
-    if use_squidpy is False:
-        return False
-    if use_squidpy is True:
-        try:
-            import squidpy  # noqa: F401
-        except ImportError as exc:
-            raise ImportError(
-                "pl.spatial(use_squidpy=True) requires the `squidpy` package."
-            ) from exc
-        return True
-    if sdata is None:
-        return False
-    try:
-        import squidpy  # noqa: F401
-    except ImportError as exc:
-        raise ImportError(
-            "pl.spatial received sdata= but `squidpy` is not installed. "
-            "Install squidpy to render SpatialData-backed tissue images, "
-            "or pass use_squidpy=False to intentionally draw the plain "
-            "matplotlib scatter."
-        ) from exc
-    return True
-
-
 def _delegate_to_squidpy(
     *,
     ldata: LongData,
     value: str,
     mod_name: Optional[str],
     source: str,
-    sdata: Any,
     library_id: Optional[str],
     layer: Optional[str],
     cmap: CmapSpec,
@@ -325,7 +291,12 @@ def _delegate_to_squidpy(
     AnnData that owns ``value`` (gene for obs lookups, otherwise the
     matched modality).
     """
-    import squidpy as sq
+    try:
+        import squidpy as sq
+    except ImportError as exc:
+        raise ImportError(
+            "pl.spatial(use_squidpy=True) requires the `squidpy` package."
+        ) from exc
 
     if source == "obs":
         adata = gene_modality(ldata)
@@ -349,13 +320,7 @@ def _delegate_to_squidpy(
         **sq_kw,
     )
 
-    if save is not None:
-        (out.figure if hasattr(out, "figure") else plt.gcf()).savefig(
-            str(save), bbox_inches="tight", dpi=300,
-        )
-    if show:
-        plt.show()
-    return out if isinstance(out, Axes) else plt.gca()
+    return _finalize_ax(out, show=show, save=save)
 
 
 def _looks_continuous(adata, value: str, source: str) -> bool:

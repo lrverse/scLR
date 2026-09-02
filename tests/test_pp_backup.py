@@ -72,33 +72,3 @@ class TestBackupCountsLongData:
         assert isinstance(out, LongData) and out is not ld
         assert "counts" in out.mod["gene"].layers
         assert "counts" not in ld.mod["gene"].layers
-
-
-class TestBackupCountsAnnData:
-    def test_anndata_input_backs_up_X(self, gene_adata):
-        pre = gene_adata.X.toarray().copy()
-        pp.backup_counts(gene_adata)
-        assert "counts" in gene_adata.layers
-        backup = gene_adata.layers["counts"]
-        if sp.issparse(backup):
-            backup = backup.toarray()
-        np.testing.assert_array_equal(backup, pre)
-
-    def test_anndata_ignores_modality_kwarg(self, gene_adata):
-        # modality is meaningless for plain AnnData — must not raise
-        pp.backup_counts(gene_adata, modality="something-arbitrary")
-        assert "counts" in gene_adata.layers
-
-
-class TestBackupCountsRejects:
-    def test_plain_mudata_rejected(self, gene_adata, tx_adata):
-        import mudata
-
-        with mudata.set_options(pull_on_update=False):
-            m = mudata.MuData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ValueError, match="plain mudata.MuData"):
-            pp.backup_counts(m)
-
-    def test_random_type_rejected(self):
-        with pytest.raises(ValueError, match="must be AnnData or LongData"):
-            pp.backup_counts(42)

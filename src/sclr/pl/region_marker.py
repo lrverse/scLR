@@ -48,7 +48,7 @@ from matplotlib.colors import Normalize, TwoSlopeNorm
 from matplotlib.lines import Line2D
 
 from lrdata import LongData
-from sclr._resolvers import gene_modality
+from sclr._resolvers import gene_modality, read_uns_payload, resolve_modality
 from sclr.pl._palettes import resolve_cmap
 from sclr.pl._utils import (
     _finalize_ax,
@@ -67,6 +67,7 @@ def region_marker_grid(
     ldata: LongData,
     *,
     key: str = "region_isoform_marker",
+    source: Literal["die", "scanpy"] = "die",
     modality: str = "transcript",
     region_key: Optional[str] = None,
     top_k: int = 5,
@@ -104,11 +105,15 @@ def region_marker_grid(
     Parameters
     ----------
     ldata
-        Container; reads either ``ldata.mod['gene'].uns[key]`` (DIE mode) or
-        ``ldata.mod[modality].uns[key]`` (scanpy mode), in that order.
+        Container holding the :func:`sclr.tl.region_isoform_marker` result.
     key
         Key used in :func:`sclr.tl.region_isoform_marker`; default
         ``"region_isoform_marker"``.
+    source
+        Which result the tool wrote: ``"die"`` (``method="die"``, the
+        payload at ``ldata.mod['gene'].uns[key]``) or ``"scanpy"``
+        (``method="wilcoxon"`` / ``"binom"``, the ``rank_genes_groups``
+        block at ``ldata.mod[modality].uns[key]``).
     modality
         Isoform-bearing modality (default ``"transcript"``). Used for
         scanpy-mode payload lookup and for ``color_by="mean_psi"``.
@@ -235,7 +240,7 @@ def region_marker_grid(
         )
 
     cell_table, source_label = _resolve_payload(
-        ldata, key=key, modality=modality,
+        ldata, key=key, source=source, modality=modality,
         pvalue_col=pvalue_col,
         color_by=color_by,
         aggregate_pairs=aggregate_pairs,
@@ -395,42 +400,35 @@ def _resolve_payload(
     ldata: LongData,
     *,
     key: str,
+    source: Literal["die", "scanpy"],
     modality: str,
     pvalue_col: str,
     color_by: ColorBy,
     aggregate_pairs: Literal["best", "first", "mean"],
 ) -> tuple[pd.DataFrame, str]:
-    """Return ``(long-form (region, isoform_id, effect, pvalue) table, source label)``.
-
-    Looks for the DIE payload at ``ldata.mod['gene'].uns[key]`` first; falls
-    back to scanpy's ``rank_genes_groups`` payload at
-    ``ldata.mod[modality].uns[key]``.
-    """
-    if key in gene_modality(ldata).uns:
-        payload = gene_modality(ldata).uns[key]
-        if isinstance(payload, Mapping) and "results" in payload:
-            df = payload["results"]
-            if not isinstance(df, pd.DataFrame):
-                raise ValueError(
-                    f"pl.region_marker_grid: ldata.mod['gene'].uns[{key!r}]"
-                    f"['results'] must be a DataFrame, got "
-                    f"{type(df).__name__}."
-                )
-            return _die_payload_to_long(
-                df, color_by=color_by, pvalue_col=pvalue_col,
-                aggregate_pairs=aggregate_pairs,
-            ), "DIE"
-    if modality in ldata.mod and key in ldata.mod[modality].uns:
-        payload = ldata.mod[modality].uns[key]
-        if isinstance(payload, Mapping):
-            return _scanpy_payload_to_long(
-                payload, color_by=color_by, pvalue_col=pvalue_col,
-            ), "scanpy"
+    """Return ``(long-form (region, isoform_id, effect, pvalue) table, source label)``."""
+    if source == "die":
+        _, df = read_uns_payload(
+            ldata, key, caller="pl.region_marker_grid",
+            hint="Run sclr.tl.region_isoform_marker(method='die') first.",
+        )
+        return _die_payload_to_long(
+            df, color_by=color_by, pvalue_col=pvalue_col,
+            aggregate_pairs=aggregate_pairs,
+        ), "DIE"
+    if source == "scanpy":
+        ad = resolve_modality(ldata, modality)
+        if key not in ad.uns:
+            raise ValueError(
+                f"pl.region_marker_grid: mod[{modality!r}].uns[{key!r}] not "
+                "found. Run sclr.tl.region_isoform_marker(method='wilcoxon' "
+                "or 'binom') first."
+            )
+        return _scanpy_payload_to_long(
+            ad.uns[key], color_by=color_by, pvalue_col=pvalue_col,
+        ), "scanpy"
     raise ValueError(
-        f"pl.region_marker_grid: no result payload found at "
-        f"ldata.mod['gene'].uns[{key!r}] (DIE path) nor at "
-        f"ldata.mod[{modality!r}].uns[{key!r}] (scanpy path). Run "
-        "sclr.tl.region_isoform_marker(...) first."
+        f"pl.region_marker_grid: source={source!r}; expected 'die' or 'scanpy'."
     )
 
 

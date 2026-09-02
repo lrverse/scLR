@@ -52,7 +52,7 @@ import pandas as pd
 
 from sclr._resolvers import write_uns_payload
 from sclr.bam._resolve import resolve_bam_context
-from sclr.bam._io import open_bam
+from sclr.bam._io import iter_reads, open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam.junction import _iter_introns
 from lrdata import LongData
@@ -194,7 +194,6 @@ def assign_reads_to_transcripts(
                 str(cat.genes.loc[g, "chrom"]) for g in gene_tx_introns
             }
             chrom_map = bh.chrom_map(chrom_user_set)
-            af = bh.af
             for gene_id, tx_intron_sets in gene_tx_introns.items():
                 gene_row = cat.genes.loc[gene_id]
                 chrom_user = str(gene_row["chrom"])
@@ -211,34 +210,17 @@ def assign_reads_to_transcripts(
                 for s in tx_intron_sets.values():
                     gene_pool.update(s)
 
-                for read in af.fetch(bam_chrom, fetch_start, fetch_end):
-                    if read.is_unmapped or read.is_secondary or read.is_supplementary:
-                        continue
-                    if read.mapping_quality < min_mapq:
-                        continue
-                    try:
-                        bc_raw = read.get_tag(cb_tag)
-                    except KeyError:
-                        continue
-                    cell = ctx.bam_bc_to_cell.get(bc_raw)
-                    if cell is None:
-                        continue
-                    try:
-                        umi = read.get_tag(ub_tag)
-                    except KeyError:
-                        umi = ""
+                for read, cell, umi in iter_reads(
+                    bh, region=(bam_chrom, fetch_start, fetch_end),
+                    bam_bc_to_cell=ctx.bam_bc_to_cell, min_mapq=min_mapq,
+                ):
                     if dedupe_umi and umi:
                         key = (gene_id, cell, umi)
                         if key in seen_umi:
                             metrics["reads_umi_dup"] += 1
                             continue
                         seen_umi.add(key)
-                    # 1-based intronic inclusive intron set from CIGAR-N
-                    r_set: set[tuple[int, int]] = set()
-                    for s_0b, e_0b_excl, _strand in _iter_introns(
-                        read, min_intron_size,
-                    ):
-                        r_set.add((s_0b + 1, e_0b_excl))
+                    r_set = {(s, e) for s, e, _ in _iter_introns(read, min_intron_size)}
                     novel_introns = r_set - gene_pool
                     best_tx, best_jaccard, best_overlap = _best_match(
                         r_set, tx_intron_sets,

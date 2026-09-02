@@ -425,60 +425,48 @@ def resolve_group_pairs(
     labels: Iterable,
     *,
     reference: Optional[str] = None,
-    contrasts: Union[
-        Literal["pairwise", "one_vs_rest"], Sequence[tuple[str, str]]
-    ] = "pairwise",
+    contrasts: Union[Literal["pairwise"], Sequence[tuple[str, str]]] = "pairwise",
 ) -> list[tuple[str, str]]:
     """Build the (group_a, group_b) comparison list.
 
-    Contrast modes
-    --------------
-    - ``"pairwise"`` (default): every unordered pair of distinct labels
-      ``[(a, b) for a, b in combinations(sorted(set), 2)]``.
-    - ``"one_vs_rest"``: requires ``reference``; emits
-      ``[(reference, other) for other in sorted(set) if other != reference]``.
-    - explicit list ``[(a, b), ...]``: user-specified pairs are validated
-      to refer to known labels.
-
-    When ``reference`` is provided with ``contrasts="pairwise"``, the
-    call is interpreted as one-vs-rest.
+    - ``contrasts="pairwise"`` (default): every unordered pair of distinct
+      labels; with ``reference`` given, ``(reference, other)`` for every
+      other label instead.
+    - an explicit list ``[(a, b), ...]``: validated against the labels.
+      ``reference`` does not apply and must be ``None``.
     """
     labels_sorted = sorted({str(x) for x in labels if x is not None})
     if not labels_sorted:
         raise ValueError("resolve_group_pairs: no labels provided.")
-    if isinstance(contrasts, str):
-        if contrasts == "pairwise" and reference is None:
+    if contrasts == "pairwise":
+        if reference is None:
             return [(a, b) for a, b in combinations(labels_sorted, 2)]
-        if contrasts == "pairwise" and reference is not None:
-            if reference not in labels_sorted:
-                raise ValueError(
-                    f"resolve_group_pairs: reference={reference!r} not in "
-                    f"labels={labels_sorted}."
-                )
-            return [(reference, g) for g in labels_sorted if g != reference]
-        if contrasts == "one_vs_rest":
-            if reference is None:
-                raise ValueError(
-                    "resolve_group_pairs: contrasts='one_vs_rest' requires reference=..."
-                )
-            if reference not in labels_sorted:
-                raise ValueError(
-                    f"resolve_group_pairs: reference={reference!r} not in "
-                    f"labels={labels_sorted}."
-                )
-            return [(reference, g) for g in labels_sorted if g != reference]
+        if reference not in labels_sorted:
+            raise ValueError(
+                f"resolve_group_pairs: reference={reference!r} not in "
+                f"labels={labels_sorted}."
+            )
+        return [(reference, g) for g in labels_sorted if g != reference]
+    if isinstance(contrasts, str):
         raise ValueError(
-            f"resolve_group_pairs: unknown contrasts={contrasts!r}."
+            f"resolve_group_pairs: unknown contrasts={contrasts!r}; expected "
+            "'pairwise' or a list of (a, b) pairs."
         )
-    pairs = list(contrasts)
+    if reference is not None:
+        raise ValueError(
+            "resolve_group_pairs: reference= only applies to "
+            "contrasts='pairwise'; with an explicit pair list put the "
+            "reference into the pairs."
+        )
     label_set = set(labels_sorted)
+    pairs = [(str(a), str(b)) for a, b in contrasts]
     for a, b in pairs:
-        if str(a) not in label_set or str(b) not in label_set:
+        if a not in label_set or b not in label_set:
             raise ValueError(
                 f"resolve_group_pairs: pair ({a!r}, {b!r}) references "
                 f"unknown labels (known: {labels_sorted})."
             )
-    return [(str(a), str(b)) for a, b in pairs]
+    return pairs
 
 
 # ---------------------------------------------------------------------------
@@ -553,9 +541,7 @@ def write_uns_payload(
           "params":          {**params},
           "source_modality": source_modality,
           "feature_axis":    feature_axis,
-          "tables":          {**tables},   # the canonical access path
-          **tables,                        # also exposed at the top-level
-                                           # for convenient downstream access
+          "tables":          {**tables},
           "summary":         summary or {},
         }
 
@@ -597,10 +583,6 @@ def write_uns_payload(
         "tables": dict(tables),
         "summary": dict(summary or {}),
     }
-    # Top-level convenience exposure (does not duplicate memory — same refs)
-    for tname, df in tables.items():
-        if tname not in payload:
-            payload[tname] = df
     target.uns[key_added] = payload
 
 
@@ -630,10 +612,7 @@ def read_uns_payload(
     caller
         Public function name to prefix errors with.
     table
-        Which entry of ``payload["tables"]`` to return. The top-level
-        mirror the writer also sets is accepted, and a payload that is
-        itself a bare DataFrame is treated as that table (hand-built
-        results predate the contract).
+        Which entry of ``payload["tables"]`` to return.
     require
         ``False`` returns ``None`` when ``key`` is absent instead of
         raising — for plots that degrade to a partial figure. A payload
@@ -656,28 +635,18 @@ def read_uns_payload(
             f"{sorted(map(str, uns))}). {hint}"
         )
     payload = uns[key]
-    if isinstance(payload, pd.DataFrame):
-        return {}, payload
-    if not isinstance(payload, Mapping):
+    if not isinstance(payload, Mapping) or "tables" not in payload:
         raise ValueError(
-            f"{caller}: mod[{modality!r}].uns[{key!r}] is a "
-            f"{type(payload).__name__}; expected the dict written by "
-            "sclr.tl (or a bare DataFrame)."
+            f"{caller}: {where}[{key!r}] is not a sclr result payload "
+            "(no 'tables' entry); it was not written by write_uns_payload."
         )
-    tables = payload.get("tables")
-    tables = tables if isinstance(tables, Mapping) else {}
-    for source in (tables, payload):
-        found = source.get(table)
-        if isinstance(found, pd.DataFrame):
-            return payload, found
-    available = sorted(
-        {str(t) for t in tables}
-        | {str(k) for k, v in payload.items() if isinstance(v, pd.DataFrame)}
-    )
-    raise ValueError(
-        f"{caller}: mod[{modality!r}].uns[{key!r}] has no table {table!r} "
-        f"(have: {available})."
-    )
+    tables = payload["tables"]
+    if table not in tables:
+        raise ValueError(
+            f"{caller}: {where}[{key!r}] has no table {table!r} "
+            f"(have: {sorted(map(str, tables))})."
+        )
+    return payload, tables[table]
 
 
 # ---------------------------------------------------------------------------

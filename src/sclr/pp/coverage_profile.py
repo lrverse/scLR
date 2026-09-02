@@ -43,6 +43,7 @@ import numpy as np
 import pandas as pd
 
 from sclr.bam import (
+    iter_reads,
     aligned_blocks,
     build_bam_bc_to_cell_from_obs,
     open_bam,
@@ -191,9 +192,8 @@ def coverage_profile(
                     walked.unmapped_chroms.add(chrom)
                     continue
                 _accumulate_cluster(
-                    bh.af, bam_chrom, txs,
+                    bh, bam_chrom, txs,
                     bam_bc_to_cell=bam_bc_to_cell,
-                    cb_tag=cb_tag, ub_tag=ub_tag,
                     min_mapq=min_mapq, n_bins=n_bins,
                     sampled=sampled, molecules=molecules,
                     stats=walked,
@@ -381,13 +381,11 @@ def _cluster_by_locus(geo: list[_TxGeom]) -> list[tuple[str, list[_TxGeom]]]:
 
 
 def _accumulate_cluster(
-    af,
+    bh,
     bam_chrom: str,
     txs: list[_TxGeom],
     *,
     bam_bc_to_cell: dict[str, str],
-    cb_tag: str,
-    ub_tag: str,
     min_mapq: int,
     n_bins: int,
     sampled: np.ndarray,
@@ -409,24 +407,12 @@ def _accumulate_cluster(
     hits = [0] * n
     active: list[int] = []
     nxt = 0
-    seen_reads = tagged = matched = 0
+    tally: dict[str, int] = {}
 
-    for read in af.fetch(bam_chrom, txs[0].lo, max(t.hi for t in txs)):
-        seen_reads += 1
-        if read.is_unmapped or read.is_secondary or read.is_supplementary:
-            continue
-        if read.mapping_quality < min_mapq:
-            continue
-        try:
-            bc_raw = read.get_tag(cb_tag)
-        except KeyError:
-            continue
-        tagged += 1
-        cell = bam_bc_to_cell.get(bc_raw)
-        if cell is None:
-            continue
-        matched += 1
-
+    for read, cell, umi in iter_reads(
+        bh, region=(bam_chrom, txs[0].lo, max(t.hi for t in txs)),
+        bam_bc_to_cell=bam_bc_to_cell, min_mapq=min_mapq, metrics=tally,
+    ):
         r_lo = read.reference_start
         r_hi = read.reference_end
         if r_hi is None:  # no CIGAR — no aligned geometry to attribute
@@ -436,10 +422,6 @@ def _accumulate_cluster(
             nxt += 1
         if not active:
             continue
-        try:
-            umi = read.get_tag(ub_tag)
-        except KeyError:
-            umi = ""
         key = (cell, umi) if umi else None
         blocks = aligned_blocks(read)
         if not blocks:
@@ -480,9 +462,13 @@ def _accumulate_cluster(
                 hits[k] += 1
         active = still_active
 
-    stats.seen += seen_reads
+    seen = tally.get("reads_total", 0)
+    tagged = seen - sum(
+        tally.get(k, 0) for k in ("reads_skipped_flag", "reads_skipped_mapq", "reads_no_bc")
+    )
+    stats.seen += seen
     stats.tagged += tagged
-    stats.matched += matched
+    stats.matched += tagged - tally.get("reads_bc_filtered", 0)
     for k, tx in enumerate(txs):
         if not hits[k]:
             continue

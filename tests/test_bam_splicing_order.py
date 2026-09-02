@@ -198,7 +198,7 @@ class TestSplicingOrder:
         assert "splicing_order" in ld_2cells.uns
         payload = ld_2cells.uns["splicing_order"]
         assert payload["feature_axis"] == "intron_pair"
-        assert "results" in payload
+        assert "results" in payload["tables"]
 
     def test_asymmetry_matches_designed_direction(self, ld_2cells, order_bam):
         df = bam.splicing_order(

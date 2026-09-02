@@ -102,7 +102,6 @@ def pileup(
 
     distinct_chroms = sites[chrom_col].astype(str).unique().tolist()
     cmap = bam.chrom_map(distinct_chroms)
-    af = bam.af
 
     for site_idx, row in enumerate(sites.itertuples(index=False)):
         chrom_user = str(getattr(row, chrom_col))
@@ -137,14 +136,12 @@ def pileup(
 
         for read, cell, umi in iter_reads(
             bam,
-            alignment_iter=af.fetch(chrom_bam, ref0, ref0 + 1),
+            region=(chrom_bam, ref0, ref0 + 1),
             bam_bc_to_cell=bam_bc_to_cell,
             min_mapq=min_mapq,
             drop_no_umi=True,
             metrics=m,
         ):
-            if not umi:
-                continue  # already counted by iter_reads as reads_empty_umi
             umi_total[(cell, umi)] += 1
 
             base = _base_at_ref_pos(read, ref0)

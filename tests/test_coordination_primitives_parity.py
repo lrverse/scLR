@@ -237,9 +237,7 @@ class TestEndToEndRecovery:
         ld = LongData({"gene": gene_ad, "transcript": tx_ad})
 
         tl.coordinated_splicing(
-            ld, on="transcript", representation="dominant_fraction",
-            method="spearman_multinomial_perm",
-            candidate_source="list",
+            ld, representation="dominant_fraction",
             candidates=[
                 "G_COORD_1", "G_COORD_2", "G_COORD_3",
                 *[f"G_NOISE_{i}" for i in range(5)],

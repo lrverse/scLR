@@ -947,20 +947,13 @@ def _compose_title(
     """Build the per-(gene, lineage) curve title with optional ``*`` marker."""
     if title_override is not None:
         return title_override
-    inc = row.get("incumbent_isoform_id", "?")
-    chal = row.get("challenger_isoform_id", "?")
-    p_adj = row.get("p_adj", float("nan"))
     base = f"{gene} | {lineage}"
-    if isinstance(row.get("is_switched"), (bool, np.bool_)) and row["is_switched"]:
-        sig_mark = ""
-        if (
-            annotate_significance
-            and isinstance(p_adj, float)
-            and np.isfinite(p_adj)
-            and p_adj < significance_thresh
-        ):
-            sig_mark = " *"
-        if isinstance(p_adj, float) and np.isfinite(p_adj):
-            return f"{base}  ·  {inc} → {chal}  ·  p_adj = {p_adj:.2e}{sig_mark}"
-        return f"{base}  ·  {inc} → {chal}{sig_mark}"
-    return f"{base}  ·  no dominance flip (dominant: {inc})"
+    inc = row["incumbent_isoform_id"]
+    if not row["is_switched"]:
+        return f"{base}  ·  no dominance flip (dominant: {inc})"
+    p_adj = float(row["p_adj"])
+    sig_mark = " *" if annotate_significance and p_adj < significance_thresh else ""
+    flip = f"{base}  ·  {inc} → {row['challenger_isoform_id']}"
+    if np.isfinite(p_adj):
+        return f"{flip}  ·  p_adj = {p_adj:.2e}{sig_mark}"
+    return f"{flip}{sig_mark}"

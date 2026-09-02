@@ -69,7 +69,7 @@ __all__ = ["switch"]
 
 SwitchMethod = Literal["delta_pi_ttest", "jsd_chi2"]
 SwitchContrasts = Union[
-    Literal["auto", "extreme", "pairwise", "one_vs_rest"],
+    Literal["auto", "pairwise", "one_vs_rest"],
     Sequence[tuple],
 ]
 
@@ -383,7 +383,7 @@ def _resolve_contrasts(
 ) -> list[tuple]:
     """Materialize the contrasts argument into an explicit pair list.
 
-    - ``"auto"`` / ``"extreme"`` ⇒ single pair ``(ref_state, alt_state)``.
+    - ``"auto"`` ⇒ single pair ``(ref_state, alt_state)``.
     - ``"pairwise"`` ⇒ every unordered pair of observed states.
     - ``"one_vs_rest"`` ⇒ ``(ref_state, other)`` for every other state.
       Requires ``ref_state`` (use it as the "reference" anchor).
@@ -394,7 +394,7 @@ def _resolve_contrasts(
     any input is a configuration bug and raises.
     """
     if isinstance(contrasts, str):
-        if contrasts in ("auto", "extreme"):
+        if contrasts == "auto":
             return [(ref_state, alt_state)]
         if contrasts == "pairwise":
             pairs = [(a, b) for a, b in combinations(unique_states, 2)]
@@ -412,7 +412,7 @@ def _resolve_contrasts(
             return [(ref_state, other) for other in unique_states if other != ref_state]
         raise ValueError(
             f"tl.switch: unknown contrasts={contrasts!r} (expected 'auto', "
-            "'extreme', 'pairwise', 'one_vs_rest', or a list of (a, b) tuples)."
+            "'pairwise', 'one_vs_rest', or a list of (a, b) tuples)."
         )
     pairs = [tuple(p) for p in contrasts]
     if not pairs:
@@ -462,7 +462,7 @@ def switch(
     contrasts
         How many pairwise tests to run:
 
-        - ``"auto"`` / ``"extreme"`` (default) — one test of
+        - ``"auto"`` (default) — one test of
           ``(ref_state, alt_state)``.
         - ``"pairwise"`` — every unordered pair of observed states (sorted).
         - ``"one_vs_rest"`` — ``(ref_state, other)`` for every other

@@ -22,7 +22,7 @@ Storage: feature axis is gene → results land in
 
 from __future__ import annotations
 
-from typing import Literal, Optional, Union
+from typing import Optional, Union
 
 import numpy as np
 import pandas as pd
@@ -69,8 +69,6 @@ def differential_variability(
     group_a: str,
     group_b: str,
     *,
-    on: Literal["transcript"] = "transcript",
-    method: Literal["delta_rho_perm"] = "delta_rho_perm",
     counts_layer: Optional[str] = None,
     allow_fractional_counts: bool = False,
     min_total_count: int = 3,
@@ -96,10 +94,6 @@ def differential_variability(
         condition label for every cell.
     group_a, group_b
         Two specific values from the ``condition`` column to compare.
-    on
-        Currently only ``"transcript"`` is implemented.
-    method
-        Currently only ``"delta_rho_perm"``.
     counts_layer, min_total_count, min_cells_per_group
         Per-gene filtering thresholds.
     allow_fractional_counts
@@ -155,14 +149,6 @@ def differential_variability(
     """
     if copy:
         ldata = ldata.copy()
-    if on != "transcript":
-        raise NotImplementedError(
-            f"differential_variability: on={on!r} not implemented."
-        )
-    if method != "delta_rho_perm":
-        raise NotImplementedError(
-            f"differential_variability: method={method!r} not implemented."
-        )
 
     tx_ad = resolve_modality(ldata, "transcript")
     gene_ad = resolve_modality(ldata, "gene")
@@ -293,7 +279,6 @@ def differential_variability(
         params={
             "condition": condition,
             "group_a": group_a, "group_b": group_b,
-            "on": on, "method": method,
             "counts_layer": counts_layer,
             "allow_fractional_counts": allow_fractional_counts,
             "min_total_count": min_total_count,

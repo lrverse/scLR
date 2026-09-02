@@ -8,19 +8,18 @@ total expression exceeds ``min_mean_gene_count`` per cell on average.
 
 from __future__ import annotations
 
-from typing import Literal, Union
+from typing import Literal, Optional
 
 import numpy as np
 import scipy.sparse as sp
-from anndata import AnnData
 
 from lrdata import LongData
-from sclr._resolvers import gene_modality, resolve_gene_groups
+from sclr._resolvers import gene_modality, resolve_gene_groups, resolve_modality
 from sclr._stats._usage import nan_undetected_composition
 
 
 def highly_variable_isoforms(
-    data: Union[AnnData, LongData],
+    ldata: LongData,
     *,
     modality: str = "transcript",
     layer: str = "proportion",
@@ -28,12 +27,10 @@ def highly_variable_isoforms(
     min_mean_gene_count: int = 5,
     method: Literal["compositional_variance", "dispersion"] = "compositional_variance",
     copy: bool = False,
-) -> Union[AnnData, LongData, None]:
+) -> Optional[LongData]:
     """Identify highly variable transcripts (HVI).
 
-    Writes two columns onto the scored modality's ``var`` — for
-    :class:`~sclr.LongData` that is ``mod[modality].var``, for a bare
-    :class:`~anndata.AnnData` its own ``.var``:
+    Writes two columns onto ``mod[modality].var``:
 
     ``var['hvi_rank']`` (int64)
         ``0`` for the most variable transcript, ascending; ``-1`` for
@@ -53,12 +50,10 @@ def highly_variable_isoforms(
 
     Parameters
     ----------
-    data
-        :class:`~sclr.LongData` — scored on ``mod[modality]`` — or a
-        bare :class:`~anndata.AnnData`, scored directly. Anything else
-        raises :class:`TypeError`.
+    ldata
+        Target container; ``mod[modality]`` is scored.
     modality
-        Modality to score. Ignored for :class:`~anndata.AnnData` input.
+        Modality to score.
     layer
         Layer to score on. Default ``"proportion"`` — assumes
         :func:`pp.normalize_proportion` has been run. Used by
@@ -69,8 +64,8 @@ def highly_variable_isoforms(
     min_mean_gene_count
         Eligibility filter: a transcript is considered only if its gene's
         mean total count per cell (in the gene modality, if available) is
-        ``>= min_mean_gene_count``. Set to ``0`` to disable. Requires
-        LongData input with a ``gene`` modality; ignored for AnnData.
+        ``>= min_mean_gene_count``. Set to ``0`` to disable. Requires a
+        ``gene`` modality.
     method
         - ``"compositional_variance"`` (default): rank by per-transcript
           variance of the ``proportion`` layer values across cells.
@@ -108,29 +103,11 @@ def highly_variable_isoforms(
     ValueError
         ``modality`` absent; ``layer`` missing; ``method`` unknown; or
         the gene_id mapping does not cover the scored modality.
-    TypeError
-        Input is neither :class:`~anndata.AnnData` nor
-        :class:`~sclr.LongData`.
     """
     if copy:
-        data = data.copy()
-
-    if isinstance(data, AnnData):
-        adata = data
-        gene_modality_for_filter = None
-    elif isinstance(data, LongData):
-        if modality not in data.mod:
-            raise ValueError(
-                f"pp.highly_variable_isoforms: requires modality {modality!r} "
-                f"(have: {sorted(data.mod)})."
-            )
-        adata = data.mod[modality]
-        gene_modality_for_filter = gene_modality(data) if min_mean_gene_count > 0 else None
-    else:
-        raise TypeError(
-            f"pp.highly_variable_isoforms: expected AnnData or LongData, got "
-            f"{type(data).__name__}."
-        )
+        ldata = ldata.copy()
+    adata = resolve_modality(ldata, modality)
+    gene_modality_for_filter = gene_modality(ldata) if min_mean_gene_count > 0 else None
 
     if method == "compositional_variance":
         if layer not in adata.layers:
@@ -176,7 +153,7 @@ def highly_variable_isoforms(
             from sclr._resolvers import resolve_tx_gene_mapping
 
             tx_gene_map = resolve_tx_gene_mapping(
-                data, caller="pp.highly_variable_isoforms"
+                ldata, caller="pp.highly_variable_isoforms"
             )
             if not tx_gene_map.index.equals(adata.var_names):
                 raise ValueError(
@@ -208,5 +185,5 @@ def highly_variable_isoforms(
     adata.var["highly_variable"] = rank >= 0
 
     if copy:
-        return data
+        return ldata
     return None

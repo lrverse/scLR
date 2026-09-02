@@ -272,7 +272,6 @@ def rbp_association(
     condition: Optional[str] = None,
     group_a: Optional[str] = None,
     group_b: Optional[str] = None,
-    method: Literal["spearman_fisher_z"] = "spearman_fisher_z",
     counts_layer: Optional[str] = None,
     cached_dominant_layer: Optional[str] = None,
     min_cells_per_group: int = 20,
@@ -329,9 +328,6 @@ def rbp_association(
         ``target ∈ {"module", "feature", "event"}`` mode.
     condition, group_a, group_b
         Required for ``target='differential_feature'``.
-    method
-        Currently only ``"spearman_fisher_z"``; anything else raises
-        :class:`NotImplementedError`.
     counts_layer
         Transcript-modality count layer used to recompute dominant-tx
         fractions (``None`` = ``.X``). Ignored for ``target='event'``.
@@ -374,11 +370,6 @@ def rbp_association(
     """
     if copy:
         ldata = ldata.copy()
-    if method != "spearman_fisher_z":
-        raise NotImplementedError(
-            f"rbp_association: method={method!r} not implemented; only "
-            "'spearman_fisher_z' is available."
-        )
 
     rbp_genes = resolve_rbp_list(rbp_list)
     expr = _expression_matrix(
@@ -524,7 +515,6 @@ def rbp_association(
             "groupby": groupby,
             "condition": condition,
             "group_a": group_a, "group_b": group_b,
-            "method": method,
             "counts_layer": counts_layer,
             "cached_dominant_layer": cached_dominant_layer,
             "min_cells_per_group": min_cells_per_group,

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Mapping
 import numpy as np
 from anndata import AnnData
-from lrdata import TranscriptCatalog
+
 from sclr.core._reader_utils import (
     _build_anndata,
     _orient_features_by_cells,
@@ -19,8 +19,6 @@ def read_oarfish(
     *,
     prefix: str = "oarfish",
     load_infreps: bool = True,
-    catalog: "TranscriptCatalog | None" = None,
-    bam_path: "str | Path | None" = None,
     sample_name: "str | None" = None,
     sample_col: str = "sample_name",
     sample_meta: "Mapping[str, Any] | None" = None,
@@ -50,12 +48,9 @@ def read_oarfish(
         etc.). Some pipelines emit different prefixes; override here.
     load_infreps
         When True, attach inferential replicates as
-        ``adata.uns["infreps"]`` (a 3-D array). Silent when no
-        ``.infreps.npz`` is found.
-    catalog, bam_path
-        Not accepted because this reader returns a bare
-        :class:`anndata.AnnData`; catalog and BAM provenance belong on
-        :class:`~lrdata.LongData`.
+        ``adata.uns["infreps"]`` (a 3-D array) from
+        ``<prefix>.infreps.npz`` when that file exists; the archive must
+        hold the array under the key ``"infreps"``.
     sample_name, sample_col, sample_meta
         ``sample_name`` / ``sample_col`` are stamped onto ``obs`` so
         downstream concat can group by sample. ``sample_meta`` is
@@ -74,19 +69,6 @@ def read_oarfish(
         Required ``.count.mtx`` / ``.barcodes.txt`` / ``.features.txt``
         missing.
     """
-    if catalog is not None:
-        raise ValueError(
-            "read_oarfish returns AnnData and cannot attach a "
-            "TranscriptCatalog. Pass catalog= to a LongData-building reader "
-            "or to the downstream refit step."
-        )
-    if bam_path is not None:
-        raise ValueError(
-            "read_oarfish returns AnnData and cannot store BAM provenance. "
-            "Attach BAMs to LongData via the reader's bam_path= or "
-            "LongData.add_bam(...)."
-        )
-
     path = Path(path)
     if not path.is_dir():
         raise FileNotFoundError(f"oarfish output dir not found: {path}")
@@ -123,17 +105,12 @@ def read_oarfish(
         npz = path / f"{prefix}.infreps.npz"
         if npz.exists():
             data = np.load(npz)
-            arr = None
-            if "infreps" in data.files:
-                arr = data["infreps"]
-            else:
-                for key in data.files:
-                    cand = data[key]
-                    if cand.ndim == 3 and cand.shape[1:] == (len(barcodes), len(features)):
-                        arr = cand
-                        break
-            if arr is not None:
-                ad.uns["infreps"] = arr
+            if "infreps" not in data.files:
+                raise ValueError(
+                    f"read_oarfish: {npz} has no 'infreps' array "
+                    f"(keys: {data.files!r})."
+                )
+            ad.uns["infreps"] = data["infreps"]
 
     if sample_name is not None:
         ad.obs[sample_col] = sample_name

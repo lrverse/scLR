@@ -17,6 +17,7 @@ import numpy as np
 from lrdata import LongData
 from sclr._resolvers import gene_modality
 from sclr.bam import (
+    iter_reads,
     BamSlice,
     aligned_blocks,
     build_bam_bc_to_cell,
@@ -234,22 +235,9 @@ def _compute_coverage(
                 (length + bin_size) // bin_size, dtype=np.float64,
             )
         seen_umi: set[tuple[str, str]] = set()
-        for read in bh.af:
-            if read.is_unmapped or read.is_secondary or read.is_supplementary:
-                continue
-            if read.mapping_quality < min_mapq:
-                continue
-            try:
-                bc_raw = read.get_tag(cb_tag)
-            except KeyError:
-                continue
-            cell = bam_bc_to_cell.get(bc_raw)
-            if cell is None:
-                continue
-            try:
-                umi = read.get_tag(ub_tag)
-            except KeyError:
-                umi = ""
+        for read, cell, umi in iter_reads(
+            bh, bam_bc_to_cell=bam_bc_to_cell, min_mapq=min_mapq,
+        ):
             if umi:
                 key = (cell, umi)
                 if key in seen_umi:

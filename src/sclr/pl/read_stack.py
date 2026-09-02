@@ -27,7 +27,7 @@ import ggplot2_py as gg
 import ggh4x
 
 from sclr.bam import build_bam_bc_to_cell_from_obs
-from sclr.bam import open_bam
+from sclr.bam import iter_reads, open_bam
 from sclr.bam import aligned_blocks
 from sclr.bam import require_pysam
 from sclr.bam import resolve_bam_slices
@@ -294,25 +294,12 @@ def _collect_reads(*, path, chrom_user, g_start, g_end, bam_bc_to_cell,
         bam_chrom = chrom_map.get(chrom_user)
         if bam_chrom is None:
             return []
-        af = bh.af
         seen_umi: dict[tuple[str, str], int] = {}
         out: list[dict] = []
-        for read in af.fetch(bam_chrom, max(0, g_start - 1), g_end):
-            if read.is_unmapped or read.is_secondary or read.is_supplementary:
-                continue
-            if read.mapping_quality < min_mapq:
-                continue
-            try:
-                bc_raw = read.get_tag(cb_tag)
-            except KeyError:
-                continue
-            cell = bam_bc_to_cell.get(bc_raw)
-            if cell is None:
-                continue
-            try:
-                umi = read.get_tag(ub_tag)
-            except KeyError:
-                umi = ""
+        for read, cell, umi in iter_reads(
+            bh, region=(bam_chrom, max(0, g_start - 1), g_end),
+            bam_bc_to_cell=bam_bc_to_cell, min_mapq=min_mapq,
+        ):
             if umi:
                 key = (cell, umi)
                 if key in seen_umi:

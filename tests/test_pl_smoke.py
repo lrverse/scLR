@@ -46,7 +46,7 @@ def ld_coord():
     sclr.tl.splicing_variability(ld, groupby="cell_type")
     sclr.tl.coordinated_splicing(
         ld, groupby="cell_type", n_perms=1500,
-        detect_modules="auto", random_state=0,
+        detect_modules=True, random_state=0,
     )
     sclr.tl.differential_variability(
         ld, condition="condition", group_a="A", group_b="B",
@@ -55,7 +55,7 @@ def ld_coord():
     sclr.tl.differential_coordination(
         ld, condition="condition", group_a="A", group_b="B",
         sub_groupby="cell_type", n_perms=300, random_state=0,
-        detect_modules="auto",
+        detect_modules=True,
     )
     targets = list(ld.mod["gene"].var_names[:3])
     sclr.tl.rbp_association(

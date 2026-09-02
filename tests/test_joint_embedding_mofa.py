@@ -7,8 +7,8 @@ Skipped wholesale when :mod:`mofapy2` is not installed (the
    ``n_components`` down when factors are dead.
 2. ``uns[key_added]`` carries the loadings ``W`` (per modality),
    variance-explained tables, and provenance.
-3. Per-modality ``likelihoods`` resolves through all four input forms
-   (None / str / Sequence / Mapping); validates wrong inputs.
+3. Per-modality ``likelihoods`` resolves from ``None`` or a mapping
+   keyed by modality; validates wrong inputs.
 4. Low-rank recovery — on synthetic data with a known shared latent
    structure, MOFA's Z separates the ground-truth groups markedly
    better than chance.
@@ -159,13 +159,6 @@ class TestResolveLikelihoods:
     def test_none_defaults_to_gaussian(self):
         assert _resolve_likelihoods(["gene", "gene_sr"], None) == ["gaussian"] * 2
 
-    def test_str_broadcasts(self):
-        assert _resolve_likelihoods(["a", "b", "c"], "poisson") == ["poisson"] * 3
-
-    def test_sequence_aligns(self):
-        out = _resolve_likelihoods(["a", "b"], ["gaussian", "poisson"])
-        assert out == ["gaussian", "poisson"]
-
     def test_mapping_keyed_by_modality(self):
         out = _resolve_likelihoods(
             ["gene", "tx", "psi"],
@@ -175,15 +168,11 @@ class TestResolveLikelihoods:
 
     def test_rejects_unknown_value(self):
         with pytest.raises(ValueError, match="not in"):
-            _resolve_likelihoods(["a"], "garbage")
+            _resolve_likelihoods(["a"], {"a": "garbage"})
 
     def test_rejects_mapping_unknown_modality(self):
         with pytest.raises(ValueError, match="unknown modality"):
             _resolve_likelihoods(["gene"], {"no_such": "gaussian"})
-
-    def test_rejects_sequence_length_mismatch(self):
-        with pytest.raises(ValueError, match="length"):
-            _resolve_likelihoods(["a", "b"], ["gaussian"])
 
 
 # ---------------------------------------------------------------------------
@@ -224,7 +213,7 @@ class TestPerModalityDispatch:
         tl.joint_embedding(
             ld, modalities=["gene", "transcript"], method="mofa",
             n_components=4,
-            likelihoods=["gaussian", "poisson"],
+            likelihoods={"transcript": "poisson"},
         )
         assert ld.uns["X_joint"]["likelihoods"] == ["gaussian", "poisson"]
 
@@ -339,7 +328,7 @@ class TestCrossMethodGuards:
         with pytest.raises(ValueError, match="MOFA-only"):
             tl.joint_embedding(
                 ld, modalities=["gene", "gene_sr"],
-                method="concat_pca", likelihoods="gaussian",
+                method="concat_pca", likelihoods={"gene": "gaussian"},
             )
 
     def test_unknown_likelihood_raises(self):
@@ -348,7 +337,7 @@ class TestCrossMethodGuards:
         with pytest.raises(ValueError, match="not in"):
             tl.joint_embedding(
                 ld, modalities=["gene", "gene_sr"],
-                method="mofa", likelihoods="negative_binomial",
+                method="mofa", likelihoods={"gene": "negative_binomial"},
             )
 
     def test_missing_layer_raises(self):

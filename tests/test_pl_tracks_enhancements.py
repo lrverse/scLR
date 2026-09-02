@@ -135,10 +135,10 @@ class TestShowNReads:
 
 class TestSideBarMovedToBrowser:
 
-    def test_side_bar_raises_pointing_to_browser(self, ld_4cells):
-        # The abundance side bar is now composed in pl.browser as a facet
-        # column; pl.tracks rejects it loudly rather than silently ignoring.
-        with pytest.raises(NotImplementedError, match="pl.browser"):
+    def test_side_bar_kwarg_is_gone(self, ld_4cells):
+        # The abundance side bar is composed in pl.browser; pl.tracks no
+        # longer takes the argument at all.
+        with pytest.raises(TypeError, match="side_bar"):
             tracks(ld_4cells, "G", side_bar="proportion")
 
 

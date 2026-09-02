@@ -178,7 +178,7 @@ def ldata_apa():
 class TestDie:
     def test_detects_signal_gene_only(self, ldata_die):
         tl.die(ldata_die, "cluster")
-        res = ldata_die.mod["gene"].uns["die"]["results"]
+        res = ldata_die.mod["gene"].uns["die"]["tables"]["results"]
         # G0 (DIE) is significant; G1 and G2 are NOT.
         p_G0 = res.xs("G0", level="gene_id")["p_adj"].iloc[0]
         p_G1 = res.xs("G1", level="gene_id")["p_adj"].iloc[0]
@@ -190,7 +190,7 @@ class TestDie:
     def test_delta_pi_direction(self, ldata_die):
         """Positive delta_pi means top_isoform_id increased in group_b."""
         tl.die(ldata_die, "cluster")
-        res = ldata_die.mod["gene"].uns["die"]["results"]
+        res = ldata_die.mod["gene"].uns["die"]["tables"]["results"]
         g0 = res.xs("G0", level="gene_id").iloc[0]
         # In B, T0_2 is dominant — it should be top_isoform with positive delta.
         # (Or T0_0 with NEGATIVE delta — either is valid; argmax picks largest
@@ -204,13 +204,13 @@ class TestDie:
     def test_min_reads_filter(self, ldata_die):
         # Require way more reads than the fixture has → empty results.
         tl.die(ldata_die, "cluster", min_reads=10_000)
-        res = ldata_die.mod["gene"].uns["die"]["results"]
+        res = ldata_die.mod["gene"].uns["die"]["tables"]["results"]
         assert len(res) == 0
 
     def test_n_isoforms_tested_includes_other(self, ldata_die):
         # Set top_k_isoforms=2 → 2 top + 1 "other" column = 3 effective.
         tl.die(ldata_die, "cluster", top_k_isoforms=2)
-        res = ldata_die.mod["gene"].uns["die"]["results"]
+        res = ldata_die.mod["gene"].uns["die"]["tables"]["results"]
         g0 = res.xs("G0", level="gene_id").iloc[0]
         # G0 has 3 isoforms; cap=2 means top-2 + "other" (the 3rd) = 3.
         # When cap >= n_isoforms, no "other" column → n_isoforms_tested = K.
@@ -231,20 +231,20 @@ class TestDie:
 
     def test_method_chi2_explicit(self, ldata_die):
         tl.die(ldata_die, "cluster", method="chi2")
-        res = ldata_die.mod["gene"].uns["die"]["results"]
+        res = ldata_die.mod["gene"].uns["die"]["tables"]["results"]
         # Every row used chi2.
         assert (res["test_used"] == "chi2").all()
 
     def test_method_fisher_used_when_auto_and_small(self, ldata_die):
         # K_eff after collapsing is 3 (≤5) and totals are well below 50k → Fisher.
         tl.die(ldata_die, "cluster", method="auto")
-        res = ldata_die.mod["gene"].uns["die"]["results"]
+        res = ldata_die.mod["gene"].uns["die"]["tables"]["results"]
         # At least the G0 row should be Fisher (it's the canonical case).
         assert "fisher" in set(res["test_used"])
 
     def test_reference_group(self, ldata_die):
         tl.die(ldata_die, "cluster", reference="A")
-        res = ldata_die.mod["gene"].uns["die"]["results"]
+        res = ldata_die.mod["gene"].uns["die"]["tables"]["results"]
         # Every comparison has group_a == "A".
         groups_a = res.index.get_level_values("group_a").unique()
         assert list(groups_a) == ["A"]
@@ -261,7 +261,7 @@ class TestDie:
     def test_stratify_by_isolates_signal(self, ldata_die_hier):
         # Per-stratum independent BH; passing stratify_by alone triggers it.
         tl.die(ldata_die_hier, "cluster", stratify_by="region")
-        res = ldata_die_hier.mod["gene"].uns["die"]["results"]
+        res = ldata_die_hier.mod["gene"].uns["die"]["tables"]["results"]
         cortex_g0 = res.xs(("G0", "cortex"), level=("gene_id", "stratum"))["p_adj"].iloc[0]
         striatum_g0 = res.xs(("G0", "striatum"), level=("gene_id", "stratum"))["p_adj"].iloc[0]
         assert cortex_g0 < 1e-2
@@ -284,7 +284,7 @@ class TestDie:
 class TestApaTest:
     def test_detects_polya_shift(self, ldata_apa):
         tl.apa_test(ldata_apa, "cluster")
-        res = ldata_apa.mod["apa"].uns["apa_test"]["results"]
+        res = ldata_apa.mod["apa"].uns["apa_test"]["tables"]["results"]
         a_p = res.xs("GENE_A", level="gene_id")["p_adj"].iloc[0]
         b_p = res.xs("GENE_B", level="gene_id")["p_adj"].iloc[0]
         assert a_p < 1e-3
@@ -292,20 +292,20 @@ class TestApaTest:
 
     def test_dirichlet_multinomial_method(self, ldata_apa):
         tl.apa_test(ldata_apa, "cluster", method="dirichlet_multinomial")
-        res = ldata_apa.mod["apa"].uns["apa_test"]["results"]
+        res = ldata_apa.mod["apa"].uns["apa_test"]["tables"]["results"]
         a_p = res.xs("GENE_A", level="gene_id")["p_adj"].iloc[0]
         assert a_p < 1e-3
         assert (res["test_used"] == "dirichlet_multinomial").all()
 
     def test_em_alias_resolves_to_dm(self, ldata_apa):
         tl.apa_test(ldata_apa, "cluster", method="em")
-        res = ldata_apa.mod["apa"].uns["apa_test"]["results"]
+        res = ldata_apa.mod["apa"].uns["apa_test"]["tables"]["results"]
         # `em` is an alias; output records the canonical name.
         assert (res["test_used"] == "dirichlet_multinomial").all()
 
     def test_fisher_method(self, ldata_apa):
         tl.apa_test(ldata_apa, "cluster", method="fisher")
-        res = ldata_apa.mod["apa"].uns["apa_test"]["results"]
+        res = ldata_apa.mod["apa"].uns["apa_test"]["tables"]["results"]
         a_p = res.xs("GENE_A", level="gene_id")["p_adj"].iloc[0]
         assert a_p < 1e-3
         # Small K, small totals → Fisher actually used (not falling back).
@@ -313,20 +313,20 @@ class TestApaTest:
 
     def test_top_site_id_named(self, ldata_apa):
         tl.apa_test(ldata_apa, "cluster")
-        res = ldata_apa.mod["apa"].uns["apa_test"]["results"]
+        res = ldata_apa.mod["apa"].uns["apa_test"]["tables"]["results"]
         top = res.xs("GENE_A", level="gene_id")["top_site_id"].iloc[0]
         # Strongest polyA-shift is site_0 vs site_2 (we constructed it).
         assert top in {"polya_A_0", "polya_A_2"}
 
     def test_min_reads_skips_gene(self, ldata_apa):
         tl.apa_test(ldata_apa, "cluster", min_reads=100_000)
-        res = ldata_apa.mod["apa"].uns["apa_test"]["results"]
+        res = ldata_apa.mod["apa"].uns["apa_test"]["tables"]["results"]
         assert len(res) == 0
 
     def test_min_sites_per_gene_skips(self, ldata_apa):
         # Both genes have 3 sites; require 5 → no genes tested.
         tl.apa_test(ldata_apa, "cluster", min_sites_per_gene=5)
-        assert len(ldata_apa.mod["apa"].uns["apa_test"]["results"]) == 0
+        assert len(ldata_apa.mod["apa"].uns["apa_test"]["tables"]["results"]) == 0
 
     def test_missing_apa_modality_raises(self, ldata_die):
         with pytest.raises(ValueError, match="apa"):
@@ -347,7 +347,7 @@ class TestApaTest:
             (ldata_apa.mod["apa"].X.toarray() * 2).astype(np.int32)
         )
         tl.apa_test(ldata_apa, "cluster", layer="counts2")
-        res = ldata_apa.mod["apa"].uns["apa_test"]["results"]
+        res = ldata_apa.mod["apa"].uns["apa_test"]["tables"]["results"]
         a_p = res.xs("GENE_A", level="gene_id")["p_adj"].iloc[0]
         # Doubled counts → even more significant.
         assert a_p < 1e-3
@@ -358,7 +358,7 @@ class TestApaTest:
         v.loc[v["gene_id"] == "GENE_B", "gene_id"] = ""
         ldata_apa.mod["apa"].var = v
         tl.apa_test(ldata_apa, "cluster")
-        res = ldata_apa.mod["apa"].uns["apa_test"]["results"]
+        res = ldata_apa.mod["apa"].uns["apa_test"]["tables"]["results"]
         # Only GENE_A in results.
         genes = res.index.get_level_values("gene_id").unique().tolist()
         assert genes == ["GENE_A"]

@@ -13,17 +13,15 @@ from typing import Literal, Optional
 
 import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 from matplotlib.axes import Axes
 
 from lrdata import LongData
-from sclr._resolvers import gene_modality
+from sclr._resolvers import read_uns_payload
 from sclr.pl._utils import _finalize_ax
 
 
 def switch_grid(
-    ldata: Optional[LongData] = None,
-    switch_df: Optional[pd.DataFrame] = None,
+    ldata: LongData,
     *,
     key: str = "switch",
     value_col: str = "delta_pi_max",
@@ -45,12 +43,9 @@ def switch_grid(
     Parameters
     ----------
     ldata
-        :class:`LongData` whose ``ldata.mod['gene'].uns[key]["results"]`` carries
-        a long-form switch table indexed by ``(gene_id, group_a, group_b)``.
-        Required unless ``switch_df`` is supplied.
-    switch_df
-        Pre-loaded long-form DataFrame; overrides ``ldata`` if both
-        given.
+        :class:`LongData` whose ``ldata.mod['gene'].uns[key]`` holds a
+        :func:`tl.switch` payload — a long-form table indexed by
+        ``(gene_id, group_a, group_b)``.
     key
         Look up ``ldata.mod['gene'].uns[key]`` for the switch result.
     value_col
@@ -89,14 +84,17 @@ def switch_grid(
         ``None`` when ``show=True`` (the default); pass ``show=False``
         to keep it and go on working on the figure.
     """
-    df = _resolve_switch_df(ldata, switch_df, key)
+    _, df = read_uns_payload(
+        ldata, key, caller="pl.switch_grid", hint="Run tl.switch first.",
+    )
+    df = df.reset_index()
     required = [group_col_a, group_col_b, sig_col]
     if aggregator != "count_significant":
         required.append(value_col)
     missing = [c for c in required if c not in df.columns]
     if missing:
         raise ValueError(
-            f"pl.switch_grid: missing columns {missing!r} on switch_df. "
+            f"pl.switch_grid: missing columns {missing!r} on the switch result. "
             f"Have: {list(df.columns)!r}."
         )
 
@@ -182,33 +180,3 @@ def switch_grid(
                 )
 
     return _finalize_ax(ax, show=show, save=save)
-
-
-def _resolve_switch_df(
-    ldata: Optional[LongData],
-    switch_df: Optional[pd.DataFrame],
-    key: str,
-) -> pd.DataFrame:
-    if switch_df is not None:
-        return switch_df.reset_index() if isinstance(switch_df.index, pd.MultiIndex) else switch_df
-    if ldata is None:
-        raise ValueError(
-            "pl.switch_grid: pass either `ldata` (with tx.uns[key]) or "
-            "`switch_df`."
-        )
-    gene_ad = gene_modality(ldata)
-    if key not in gene_ad.uns:
-        raise ValueError(
-            f"pl.switch_grid: ldata.mod['gene'].uns[{key!r}] not found. "
-            f"Run tl.switch first."
-        )
-    payload = gene_ad.uns[key]
-    if isinstance(payload, dict) and "results" in payload:
-        df = payload["results"]
-    else:
-        df = payload
-    if not isinstance(df, pd.DataFrame) or df.empty:
-        raise ValueError(
-            f"pl.switch_grid: switch result at uns[{key!r}] is empty."
-        )
-    return df.reset_index() if isinstance(df.index, pd.MultiIndex) else df

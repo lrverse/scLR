@@ -198,6 +198,7 @@ def intra_read_coupling_heatmap(
 
     _draw_heatmap(
         ax, matrix, events, p_adj_matrix,
+        labels=_event_labels(ldata.catalog, events),
         value=value, val_col=val_col,
         annotate=annotate, sig_threshold=sig_threshold,
         cmap_diverging=cmap_diverging, cmap_sequential=cmap_sequential,
@@ -262,6 +263,7 @@ def _draw_heatmap(
     events: list[str],
     p_adj_matrix: np.ndarray,
     *,
+    labels: list[str],
     value: str,
     val_col: str,
     annotate: bool,
@@ -291,8 +293,8 @@ def _draw_heatmap(
 
     ax.set_xticks(range(n))
     ax.set_yticks(range(n))
-    ax.set_xticklabels(_short_event_labels(events), rotation=45, ha="right", fontsize=6.5)
-    ax.set_yticklabels(_short_event_labels(events), fontsize=6.5)
+    ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=6.5)
+    ax.set_yticklabels(labels, fontsize=6.5)
     ax.set_xticks(np.arange(-0.5, n, 1), minor=True)
     ax.set_yticks(np.arange(-0.5, n, 1), minor=True)
     ax.grid(which="minor", color="white", linewidth=0.5)
@@ -325,25 +327,10 @@ def _draw_heatmap(
                 )
 
 
-def _short_event_labels(events: list[str]) -> list[str]:
-    """Strip the gene_id prefix for compact axis labels.
-
-    SUPPA2 event IDs have shape ``<gene_id>;TYPE:<chrom>:<coords>:<strand>``.
-    Keep ``TYPE:<short_coords>`` for display.
-    """
-    out = []
-    for e in events:
-        s = e.split(";", 1)[-1] if ";" in e else e
-        # Type + first coord cluster is plenty for in-figure labelling.
-        parts = s.split(":")
-        if len(parts) >= 3:
-            short = ":".join([parts[0], parts[2]])  # TYPE:<first-span>
-        else:
-            short = s
-        if len(short) > 28:
-            short = short[:26] + "…"
-        out.append(short)
-    return out
+def _event_labels(catalog, event_ids: list[str]) -> list[str]:
+    """``TYPE:alt_start-alt_end`` per event, from the catalog's typed columns."""
+    ev = catalog.events.loc[list(event_ids), ["event_type", "alt_start", "alt_end"]]
+    return [f"{t}:{s}-{e}" for t, s, e in ev.itertuples(index=False)]
 
 
 # ---------------------------------------------------------------------------
@@ -398,18 +385,19 @@ def _render_with_raster(
 
     _draw_heatmap(
         ax_h, matrix, events, p_adj_matrix,
+        labels=_event_labels(ldata.catalog, events),
         value=value, val_col=val_col,
         annotate=annotate, sig_threshold=sig_threshold,
         cmap_diverging=cmap_diverging, cmap_sequential=cmap_sequential,
     )
     ax_h.set_title(f"Intra-read coupling — {gene_id}")
 
-    _draw_raster(ax_r, raster, raster_event_ids)
+    _draw_raster(ax_r, raster, _event_labels(ldata.catalog, raster_event_ids))
     fig.tight_layout()
     return _finalize_fig(fig, show=show, save=save)
 
 
-def _draw_raster(ax: Axes, raster: np.ndarray, event_ids: list[str]) -> None:
+def _draw_raster(ax: Axes, raster: np.ndarray, labels: list[str]) -> None:
     """Render the (molecules × events) raster.
 
     Color code: NaN → light grey, 0 (exclusion) → blue, 1 (inclusion) → red.
@@ -430,7 +418,7 @@ def _draw_raster(ax: Axes, raster: np.ndarray, event_ids: list[str]) -> None:
         grey_layer[..., 3] = nan_mask.astype(float)
         ax.imshow(grey_layer, interpolation="nearest", aspect="auto")
     ax.set_xticks(range(n_cols))
-    ax.set_xticklabels(_short_event_labels(event_ids), rotation=45, ha="right", fontsize=6.5)
+    ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=6.5)
     ax.set_yticks([])
     ax.set_ylabel(f"{n_rows} molecules")
     ax.set_xlabel("Event")

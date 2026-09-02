@@ -140,7 +140,7 @@ class TestApaVolcanoResultFetch:
 
     def test_empty_results_raises(self, ldata_apa_with_results):
         payload = ldata_apa_with_results.mod["apa"].uns["apa_test"]
-        replace_results(payload, payload["results"].iloc[0:0])
+        replace_results(payload, payload["tables"]["results"].iloc[0:0])
         with pytest.raises(ValueError, match="empty"):
             pl.apa_volcano(ldata_apa_with_results, show=False)
 
@@ -203,7 +203,7 @@ class TestApaVolcanoLabels:
     def test_label_with_site_without_column_raises(self, ldata_apa_with_results):
         # Remove top_site_id to force the error.
         payload = ldata_apa_with_results.mod["apa"].uns["apa_test"]
-        replace_results(payload, payload["results"].drop(columns=["top_site_id"]))
+        replace_results(payload, payload["tables"]["results"].drop(columns=["top_site_id"]))
         with pytest.raises(ValueError, match="top_site_id"):
             pl.apa_volcano(
                 ldata_apa_with_results, label_with_site=True,

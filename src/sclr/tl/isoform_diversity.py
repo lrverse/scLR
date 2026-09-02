@@ -69,7 +69,7 @@ def isoform_diversity(
     groupby: Optional[str] = None,
     reference: Optional[str] = None,
     contrasts: Union[
-        Literal["pairwise", "one_vs_rest"], Sequence[tuple[str, str]]
+        Literal["pairwise"], Sequence[tuple[str, str]]
     ] = "pairwise",
     layer_added: str = "isoform_entropy",
     obs_col_added: str = "isoform_entropy_mean",

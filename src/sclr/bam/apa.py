@@ -262,7 +262,6 @@ def _process_apa_chrom(
     minus_indices = np.array([i for _, i in minus_sites], dtype=np.int64) if minus_sites else None
 
     triples: list[tuple[str, str, int]] = []
-    af = bh.af
 
     # Only reads whose 3' end lands within a site's window can vote, so the
     # scan is bounded by the sites themselves rather than running the whole
@@ -278,15 +277,12 @@ def _process_apa_chrom(
 
     for read, cell, umi in iter_reads(
         bh,
-        alignment_iter=af.fetch(bam_chrom, fetch_start, fetch_end),
+        region=(bam_chrom, fetch_start, fetch_end),
         bam_bc_to_cell=bam_bc_to_cell,
         min_mapq=min_mapq,
         drop_no_umi=True,
         metrics=metrics,
     ):
-        if not umi:
-            continue
-
         # The read's 3' end on the forward reference:
         #   + strand mRNA: reference_end - 1 (last aligned ref pos)
         #   - strand mRNA: reference_start

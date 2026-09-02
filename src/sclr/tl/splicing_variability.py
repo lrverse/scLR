@@ -30,7 +30,7 @@ from transcript. Per-feature summary columns are mirrored onto
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -138,8 +138,6 @@ def splicing_variability(
     ldata: LongData,
     groupby: str,
     *,
-    on: Literal["transcript"] = "transcript",
-    method: Literal["dm_lrt"] = "dm_lrt",
     counts_layer: Optional[str] = None,
     allow_fractional_counts: bool = False,
     min_total_count: int = 3,
@@ -174,11 +172,6 @@ def splicing_variability(
     groupby
         Per-cell group column resolved via
         :func:`sclr._resolvers.resolve_obs_groups`.
-    on
-        Currently only ``"transcript"`` is implemented; reserved for
-        ``"event"`` extension (beta-binomial LRT per event).
-    method
-        Currently only ``"dm_lrt"``.
     counts_layer
         ``None`` (default) reads ``tx.X``; a string reads
         ``tx.layers[counts_layer]``. Validated as count-like.
@@ -240,15 +233,6 @@ def splicing_variability(
     """
     if copy:
         ldata = ldata.copy()
-    if on != "transcript":
-        raise NotImplementedError(
-            f"splicing_variability: on={on!r} not implemented yet. "
-            "Use on='transcript' for the DM-LRT path."
-        )
-    if method != "dm_lrt":
-        raise NotImplementedError(
-            f"splicing_variability: method={method!r} not implemented yet."
-        )
 
     tx_ad = resolve_modality(ldata, "transcript")
     gene_ad = resolve_modality(ldata, "gene")
@@ -366,8 +350,6 @@ def splicing_variability(
         key_added,
         params={
             "groupby": groupby,
-            "on": on,
-            "method": method,
             "counts_layer": counts_layer,
             "min_total_count": min_total_count,
             "min_cells_per_group": min_cells_per_group,

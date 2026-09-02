@@ -89,7 +89,7 @@ def ldata_with_dtu_results():
 def ldata_single_pair(ldata_with_dtu_results):
     """Trim the DTU table down to ONE pair so auto-detection works."""
     payload = ldata_with_dtu_results.mod["gene"].uns["dtu"]
-    one_pair = payload["results"].xs(
+    one_pair = payload["tables"]["results"].xs(
         ("A", "B"), level=("group_a", "group_b"), drop_level=False
     )
     replace_results(payload, one_pair)
@@ -169,7 +169,7 @@ class TestResultFetch:
 
     def test_empty_results_raises(self, ldata_with_dtu_results):
         payload = ldata_with_dtu_results.mod["gene"].uns["dtu"]
-        replace_results(payload, payload["results"].iloc[0:0])
+        replace_results(payload, payload["tables"]["results"].iloc[0:0])
         with pytest.raises(ValueError, match="empty"):
             pl.dtu_volcano(
                 ldata_with_dtu_results, group_a="A", group_b="B", show=False,
@@ -177,7 +177,7 @@ class TestResultFetch:
 
     def test_missing_columns_raise(self, ldata_with_dtu_results):
         payload = ldata_with_dtu_results.mod["gene"].uns["dtu"]
-        replace_results(payload, payload["results"].drop(columns=["p_adj"]))
+        replace_results(payload, payload["tables"]["results"].drop(columns=["p_adj"]))
         with pytest.raises(ValueError, match="columns missing"):
             pl.dtu_volcano(
                 ldata_with_dtu_results, group_a="A", group_b="B",

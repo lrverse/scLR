@@ -94,7 +94,6 @@ def traj_switch(
     pseudotime_key: str,
     *,
     lineage_key: Optional[str] = None,
-    modality: str = "transcript",
     layer: Optional[str] = None,
     early_quantile: float = 0.3,
     late_quantile: float = 0.3,
@@ -128,11 +127,6 @@ def traj_switch(
         treated as one synthetic lineage labelled ``"all"`` (the index
         still gets a 2-level shape — schema-stable downstream code).
         Numeric ``lineage_key`` is rejected.
-    modality
-        Source of the per-cell isoform counts. v0.2 only supports
-        ``"transcript"`` (raises ``ValueError`` otherwise — the
-        ``"event"`` modality has different incumbent/challenger
-        semantics and is planned for a follow-up).
     layer
         Layer on ``ldata.mod['transcript']`` to read counts from. ``None`` (default)
         reads ``.X``.
@@ -287,7 +281,6 @@ def traj_switch(
     ValueError
         ``pseudotime_key`` not on ``gene.obs`` or non-numeric;
         ``lineage_key`` not on ``gene.obs`` or numeric;
-        ``modality`` not ``"transcript"``;
         ``layer`` requested but absent;
         ``early_quantile + late_quantile > 1``;
         any quantile not in ``(0, 1]``;
@@ -318,7 +311,6 @@ def traj_switch(
         ldata=ldata,
         pseudotime_key=pseudotime_key,
         lineage_key=lineage_key,
-        modality=modality,
         layer=layer,
         early_quantile=early_quantile,
         late_quantile=late_quantile,
@@ -419,7 +411,6 @@ def traj_switch(
         params={
             "pseudotime_key": pseudotime_key,
             "lineage_key": lineage_key,
-            "modality": modality,
             "layer": layer,
             "early_quantile": float(early_quantile),
             "late_quantile": float(late_quantile),
@@ -433,7 +424,7 @@ def traj_switch(
             "random_state": int(random_state),
         },
         tables={"results": results_df},
-        source_modality=modality,
+        source_modality="transcript",
         feature_axis="gene",
         summary=summary,
     )
@@ -450,7 +441,6 @@ def _validate_inputs(
     ldata: LongData,
     pseudotime_key: str,
     lineage_key: Optional[str],
-    modality: str,
     layer: Optional[str],
     early_quantile: float,
     late_quantile: float,
@@ -463,14 +453,6 @@ def _validate_inputs(
     fdr_threshold: float,
 ) -> None:
     """Fail-fast validation. Every check raises ValueError; nothing silent."""
-    if modality != "transcript":
-        raise ValueError(
-            f"tl.traj_switch: modality={modality!r}. v0.2 only supports "
-            "modality='transcript'. The 'event' modality has different "
-            "incumbent/challenger semantics (inclusion vs exclusion are the "
-            "only two states, no top-K selection) and is planned for a "
-            "follow-up release."
-        )
     tx_ad = resolve_modality(ldata, "transcript")
     if "gene_id" not in tx_ad.var.columns:
         raise ValueError(

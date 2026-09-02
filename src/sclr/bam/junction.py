@@ -4,11 +4,10 @@ CIGAR-N intron pass over the BAM, with one vote per ``(cell, UMI)`` —
 needed because FLAMES / IsoQuant / wf-single-cell don't emit junction
 matrices directly.
 
-Junction key: ``"<chrom>:<donor_pos>-<acceptor_pos>:<strand>"`` with
-0-based **intron** start and end (first and last skipped reference
-bases). Matches STAR ``SJ.out.tab`` and sicelore juncmatrix, so a
-BAM-derived matrix folds into the sicelore reader output without
-re-keying.
+Junction key: ``"<chrom>:<start>-<end>:<strand>"`` over the 1-based
+inclusive intron span — the catalog's own junction id — so a BAM-derived
+matrix lines up with ``catalog.junctions`` (and STAR ``SJ.out.tab``
+coordinates) without re-keying.
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr.bam._resolve import resolve_bam_context
-from sclr.bam._io import BamHandle, open_bam
+from sclr.bam._io import BamHandle, iter_reads, open_bam
 from lrdata import LongData
 
 
@@ -70,10 +69,11 @@ def derive_junction_matrix(
         Target :class:`LongData` (cells from ``ldata.mod["gene"].obs_names``).
     junctions
         Optional DataFrame constraining the output features. Columns
-        ``chrom`` / ``start`` (intron 0-based start) / ``end`` (intron
-        0-based end, exclusive) / ``strand``. Row index becomes the
-        ``var_names``. When ``None``, junctions are discovered from
-        the BAM and a canonical ID is synthesized.
+        ``chrom`` / ``start`` / ``end`` / ``strand`` over the 1-based
+        inclusive intron span (``catalog.junctions`` can be passed
+        directly). Row index becomes the ``var_names``. When ``None``,
+        junctions are discovered from the BAM and keyed as
+        ``chrom:start-end:strand``.
     cb_tag, ub_tag, min_mapq, min_reads_per_umi
         See :func:`sclr.bam.editing.recover_editing_from_bam`.
     min_intron_size
@@ -192,18 +192,16 @@ def _normalize_junctions(jc: pd.DataFrame) -> pd.DataFrame:
 
 
 def _iter_introns(read, min_intron_size: int):
-    """Yield (intron_start_0based, intron_end_0based, strand_char) for each CIGAR-N."""
+    """Yield ``(start, end, strand)`` per CIGAR-N, 1-based inclusive intron span."""
     if read.cigartuples is None:
         return
     ref_pos = read.reference_start
     strand = "-" if read.is_reverse else "+"
     for op, length in read.cigartuples:
         if op == 3:  # N — intron / ref skip
-            intron_start = ref_pos
-            intron_end = ref_pos + length
             if length >= min_intron_size:
-                yield intron_start, intron_end, strand
-            ref_pos = intron_end
+                yield ref_pos + 1, ref_pos + length, strand
+            ref_pos += length
         elif op in _CIGAR_REF_CONSUMING:
             ref_pos += length
 
@@ -217,19 +215,9 @@ def _discover_junctions(
     bam_bc_to_cell: dict[str, str],
 ) -> None:
     """Pass 1 (when junctions=None): record every (chrom, start, end, strand)."""
-    af = bh.af
-    cb_tag = bh.cb_tag
-    for read in af:
-        if read.is_unmapped or read.is_secondary or read.is_supplementary:
-            continue
-        if read.mapping_quality < min_mapq:
-            continue
-        try:
-            bc_raw = read.get_tag(cb_tag)
-        except KeyError:
-            continue
-        if bam_bc_to_cell.get(bc_raw) is None:
-            continue
+    for read, _cell, _umi in iter_reads(
+        bh, bam_bc_to_cell=bam_bc_to_cell, min_mapq=min_mapq,
+    ):
         ref_name = read.reference_name
         for s, e, strand in _iter_introns(read, min_intron_size):
             key = f"{ref_name}:{s}-{e}:{strand}"
@@ -250,34 +238,12 @@ def _count_junctions(
     metrics: dict[str, int],
 ) -> None:
     """Iterate reads, collect (cell, umi, junction_col) triples, vote, accumulate."""
-    af = bh.af
-    cb_tag = bh.cb_tag
-    ub_tag = bh.ub_tag
-
     triples: list[tuple[str, str, int]] = []
 
-    for read in af:
-        metrics["reads_total"] += 1
-        if read.is_unmapped or read.is_secondary or read.is_supplementary:
-            metrics["reads_skipped_flag"] += 1
-            continue
-        if read.mapping_quality < min_mapq:
-            metrics["reads_skipped_mapq"] += 1
-            continue
-        try:
-            bc_raw = read.get_tag(cb_tag)
-        except KeyError:
-            metrics["reads_no_bc"] += 1
-            continue
-        cell = bam_bc_to_cell.get(bc_raw)
-        if cell is None:
-            metrics["reads_bc_filtered"] += 1
-            continue
-        try:
-            umi = read.get_tag(ub_tag)
-        except KeyError:
-            metrics["reads_no_umi"] += 1
-            continue
+    for read, cell, umi in iter_reads(
+        bh, bam_bc_to_cell=bam_bc_to_cell, min_mapq=min_mapq,
+        drop_no_umi=True, metrics=metrics,
+    ):
         ref_name = read.reference_name
         for s, e, strand in _iter_introns(read, min_intron_size):
             key = f"{ref_name}:{s}-{e}:{strand}"

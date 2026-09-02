@@ -205,6 +205,7 @@ def read_visium_lr(
     sr_platform: str = "Illumina-Visium",
     count_file: str = "filtered_feature_bc_matrix.h5",
     load_images: bool = True,
+    sr_strip_suffix: str | None = None,
     require_all_spots: bool = False,
     catalog: "TranscriptCatalog | None" = None,
     bam_path: "str | Path | None" = None,
@@ -242,6 +243,10 @@ def read_visium_lr(
         Forwarded to ``scanpy.read_visium``.
     sr_platform
         Stamped on ``mod["gene_sr"].var["platform"]``.
+    sr_strip_suffix
+        Literal suffix stripped from the Space Ranger barcodes before the
+        short-read matrix is attached (e.g. ``"-1"`` when the long-read
+        barcodes carry none). ``None`` (default) leaves them as read.
     require_all_spots
         When True, every LR cell must have a Visium spot; otherwise
         intersect.
@@ -255,7 +260,7 @@ def read_visium_lr(
         ``scanpy`` is not available.
     ValueError
         ``lr_reader`` returned a non-LongData, or cells have no overlap
-        with Visium spots after barcode harmonization.
+        with Visium spots.
     """
     import scanpy as sc  # call-time
 
@@ -279,10 +284,9 @@ def read_visium_lr(
         reader_name="read_visium_lr",
     )
 
-    attach_gene_sr(
-        ldata, sr, platform=sr_platform, harmonize_barcodes=True,
-        intersect_cells=True,
-    )
+    if sr_strip_suffix:
+        sr.obs_names = sr.obs_names.str.removesuffix(sr_strip_suffix)
+    attach_gene_sr(ldata, sr, platform=sr_platform, intersect_cells=True)
 
     if "spatial" not in sr.obsm:
         raise ValueError(
@@ -454,6 +458,7 @@ def read_slide_tags(
     x_col: str | None = None,
     y_col: str | None = None,
     sep: str = ",",
+    sr_strip_suffix: str | None = None,
     require_all_spots: bool = False,
     catalog: "TranscriptCatalog | None" = None,
     bam_path: "str | Path | None" = None,
@@ -497,6 +502,10 @@ def read_slide_tags(
         spellings.
     sep
         Delimiter, when ``coords`` is a path.
+    sr_strip_suffix
+        Literal suffix stripped from the snRNA barcodes before the matrix
+        is attached to the long-read container (e.g. ``"-1"`` when the
+        long-read barcodes carry none). ``None`` (default) leaves them.
     require_all_spots
         Raise when a cell in the matrix has no coordinate. The default
         keeps the run going and drops them — Slide-tags routinely
@@ -556,12 +565,9 @@ def read_slide_tags(
         lr_reader(lr_path, **merged_lr_kwargs),
         reader_name="read_slide_tags",
     )
-    attach_gene_sr(
-        ldata, snrna, platform=sr_platform,
-        harmonize_barcodes=True, intersect_cells=True,
-    )
-    # Build LR-cell coords AFTER attach_gene_sr's barcode harmonization
-    # so the LR obs_names match what's in snrna.
+    if sr_strip_suffix:
+        snrna.obs_names = snrna.obs_names.str.removesuffix(sr_strip_suffix)
+    attach_gene_sr(ldata, snrna, platform=sr_platform, intersect_cells=True)
     coords_for_lr = pd.DataFrame({
         "barcode": list(snrna.obs_names),
         "x": np.asarray(snrna.obsm["spatial"][:, 0]),

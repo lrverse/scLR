@@ -7,7 +7,7 @@ no new dependencies).
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -39,7 +39,6 @@ def differential_utr3_length(
     groupby: str,
     *,
     layer: str = "utr3_length",
-    contrasts: Literal["pairwise", "one_vs_rest"] = "pairwise",
     reference: Optional[str] = None,
     min_cells_per_group: int = 5,
     min_delta: float = 0.0,
@@ -66,11 +65,9 @@ def differential_utr3_length(
         Layer in ``mod["gene"].layers`` holding the UTR3 matrix.
         Default ``"utr3_length"`` (written by
         :func:`sclr.pp.utr3_length_matrix`).
-    contrasts
-        ``"pairwise"`` (default) — all unordered pairs.
-        ``"one_vs_rest"`` — compare ``reference`` against each other.
     reference
-        Required when ``contrasts="one_vs_rest"``.
+        When given, every other group is compared against this one
+        instead of testing all unordered pairs.
     min_cells_per_group
         Minimum number of cells with a finite UTR3 value in each group
         for the gene to be tested.
@@ -139,7 +136,7 @@ def differential_utr3_length(
     # Stringify so integer / categorical-int groupby columns compare
     # correctly against the string group labels from resolve_group_pairs.
     labels = resolve_obs_groups(ldata, groupby, modality="gene").astype(str)
-    pairs = resolve_group_pairs(labels, reference=reference, contrasts=contrasts)
+    pairs = resolve_group_pairs(labels, reference=reference)
 
     n_skipped_min_cells = 0
     n_skipped_no_variance = 0
@@ -196,7 +193,6 @@ def differential_utr3_length(
         params={
             "groupby": groupby,
             "layer": layer,
-            "contrasts": contrasts,
             "reference": reference,
             "min_cells_per_group": min_cells_per_group,
             "min_delta": min_delta,

@@ -112,7 +112,7 @@ def read_wf_single_cell(
         for cand in ("read_summary.tsv", "read_summary.tsv.gz"):
             sc = sample_dir / cand
             if sc.exists():
-                load_upstream_qc_sidecar(ld, sc, schema="wf")
+                load_upstream_qc_sidecar(ld, sc, sep="\t")
                 break
 
     return ld

@@ -18,11 +18,10 @@ from typing import Optional, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 from matplotlib.axes import Axes
 
 from lrdata import LongData
-from sclr._resolvers import gene_modality
+from sclr._resolvers import gene_modality, read_uns_payload
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import _finalize_ax, ordered_categories
 
@@ -117,13 +116,9 @@ def isoform_diversity_violin(
         per_group.append(v)
         plot_labels.append(g)
     if not per_group:
-        if ax is None:
-            _, ax = plt.subplots(figsize=(3.5, 2.5))
-        ax.text(0.5, 0.5, "(no finite entropy values)",
-                ha="center", va="center", transform=ax.transAxes,
-                fontsize=9, color="gray")
-        ax.set_axis_off()
-        return _finalize_ax(ax, show=show, save=save)
+        raise ValueError(
+            "isoform_diversity_violin: no finite entropy values in any group."
+        )
 
     n_grp = len(plot_labels)
     if ax is None:
@@ -197,31 +192,15 @@ def isoform_diversity_volcano(
         ``None`` when ``show=True`` (the default); pass ``show=False``
         to keep it and go on working on the figure.
     """
-    payload = gene_modality(ldata).uns.get(key)
-    if payload is None:
-        raise ValueError(
-            f"isoform_diversity_volcano: gene.uns[{key!r}] not found. "
-            "Run tl.isoform_diversity(groupby=...) first."
-        )
-    if isinstance(payload, dict):
-        df = payload.get("results")
-        if df is None or not isinstance(df, pd.DataFrame):
-            tables = payload.get("tables", {})
-            df = tables.get("results")
-    else:
-        df = payload
-    if not isinstance(df, pd.DataFrame):
-        raise ValueError(
-            "isoform_diversity_volcano: payload has no 'results' DataFrame."
-        )
+    _, df = read_uns_payload(
+        ldata, key, caller="isoform_diversity_volcano",
+        hint="Run tl.isoform_diversity(groupby=...) first.",
+    )
     if df.empty:
-        if ax is None:
-            _, ax = plt.subplots(figsize=(4, 3))
-        ax.text(0.5, 0.5, "(no tested pairs)",
-                ha="center", va="center", transform=ax.transAxes,
-                fontsize=9, color="gray")
-        ax.set_axis_off()
-        return _finalize_ax(ax, show=show, save=save)
+        raise ValueError(
+            "isoform_diversity_volcano: no tested pairs — run "
+            "tl.isoform_diversity with groupby= so there are pairs to plot."
+        )
 
     delta = df["delta_entropy"].to_numpy(dtype=float)
     p_adj = df["p_adj"].to_numpy(dtype=float)

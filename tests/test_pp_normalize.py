@@ -17,7 +17,6 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import scipy.sparse as sp
-from mudata import MuData
 
 import sclr.pp as pp
 from sclr import LongData
@@ -78,35 +77,17 @@ class TestNormalizeTotal:
             rtol=1e-5,
         )
 
-    def test_anndata_input_directly(self, gene_adata):
-        # passing AnnData skips LongData entirely — drop-in for sc.pp
-        before = gene_adata.X.toarray().copy()
-        pp.normalize_total(gene_adata, target_sum=1e4)
-        after = gene_adata.X.toarray()
-        assert not np.array_equal(before, after)
-        sums = np.asarray(gene_adata.X.sum(axis=1)).ravel()
-        orig_sums = before.sum(axis=1)
-        np.testing.assert_allclose(sums[orig_sums > 0], 1e4, rtol=1e-4)
-
     def test_missing_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         del ld.mod["transcript"]
         with pytest.raises(ValueError):
             pp.normalize_total(ld, modality="transcript")
 
-    def test_zero_cells_with_none_target_raises(self, gene_adata):
-        gene_adata.X = sp.csr_matrix(np.zeros_like(gene_adata.X.toarray()))
+    def test_zero_cells_with_none_target_raises(self, ldata):
+        gene = ldata.mod["gene"]
+        gene.X = sp.csr_matrix(np.zeros(gene.shape, dtype=np.float32))
         with pytest.raises(ValueError, match="zero total counts"):
-            pp.normalize_total(gene_adata, target_sum=None)
-
-    def test_inplace_false_returns_dict_for_anndata(self, gene_adata):
-        out = pp.normalize_total(gene_adata, target_sum=1e4, inplace=False)
-        assert isinstance(out, dict)
-        assert "X" in out and "norm_factor" in out
-
-    def test_inplace_false_rejected_for_longdata(self, ldata):
-        with pytest.raises(ValueError, match="inplace=False"):
-            pp.normalize_total(ldata, inplace=False)
+            pp.normalize_total(ldata, target_sum=None)
 
     def test_copy_true_returns_new(self, ldata):
         out = pp.normalize_total(ldata, copy=True)
@@ -116,14 +97,6 @@ class TestNormalizeTotal:
         # neither — original gene.X stays put under default behavior we're
         # comparing — but we can at least confirm the returned object is different
         assert not np.array_equal(out.mod["gene"].X.toarray(), ldata.mod["gene"].X.toarray())
-
-    def test_mudata_input_rejected(self, gene_adata, tx_adata):
-        import mudata
-
-        with mudata.set_options(pull_on_update=False):
-            mdata = MuData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(TypeError, match="plain MuData"):
-            pp.normalize_total(mdata)
 
 
 # ===========================================================================
@@ -168,13 +141,6 @@ class TestLog1p:
         pp.log1p(ldata)
         with pytest.warns(UserWarning, match="already log-transformed"):
             pp.log1p(ldata)
-
-    def test_anndata_input_directly(self, gene_adata):
-        before = gene_adata.X.toarray().copy()
-        pp.log1p(gene_adata)
-        np.testing.assert_allclose(
-            gene_adata.X.toarray(), np.log1p(before), rtol=1e-5
-        )
 
     def test_missing_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})

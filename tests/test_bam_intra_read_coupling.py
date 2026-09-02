@@ -319,7 +319,7 @@ class TestIntraReadCoupling:
         assert len(df) >= 1
         assert "intra_read_coupling" in ldata_for_coupling.uns
         payload = ldata_for_coupling.uns["intra_read_coupling"]
-        assert "results" in payload
+        assert "results" in payload["tables"]
         # 3 SE events → 3 pairs
         assert payload["summary"]["n_genes_tested"] == 1
 

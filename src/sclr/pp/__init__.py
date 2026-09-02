@@ -70,6 +70,8 @@ Cross-sample / cross-modality harmonization — run these *before*
   included (default transform strips Ensembl version suffixes)
 - :func:`harmonize_barcodes` — literal suffix strip / add on
   ``obs_names``
+- :func:`harmonize_junction_ids` — rename exon-boundary-keyed junction
+  ids to the catalog's intron-span ids
 - :func:`qualify_modality_ids` — prefix one modality's ``var_names`` so
   two modalities sharing a namespace (``gene`` / ``gene_sr``) stay
   globally unique
@@ -106,6 +108,7 @@ from sclr.pp.full_length import full_length_ratio
 from sclr.pp.harmonize import (
     harmonize_barcodes,
     harmonize_ids,
+    harmonize_junction_ids,
     qualify_modality_ids,
 )
 from sclr.pp.hvi import highly_variable_isoforms
@@ -139,6 +142,7 @@ __all__ = [
     "full_length_ratio",
     "harmonize_barcodes",
     "harmonize_ids",
+    "harmonize_junction_ids",
     "highly_variable_isoforms",
     "isoform_state",
     "knn_impute_psi",

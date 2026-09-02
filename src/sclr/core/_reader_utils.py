@@ -26,21 +26,19 @@ def load_upstream_qc_sidecar(
     ldata: LongData,
     path: Path,
     *,
-    schema: str,
+    sep: str,
     barcode_col: str | None = None,
     obs_prefix: str = "upstream_",
     modality: str = "gene",
 ) -> int:
     """Load a per-cell QC table into ``ldata.mod[modality].obs``.
 
-    Each pipeline emits its own conventionally-named file:
+    Each pipeline emits its own conventionally-named file, with the cell
+    barcode in the first column:
 
-    - **FLAMES** ``barcode_stats.csv`` — columns include ``barcode``,
-      ``CB``, ``num_reads``, ``num_full_length``, etc.
-    - **sicelore** ``BC_metrics.txt`` — TSV; first column is the
-      barcode.
-    - **wf-single-cell** ``read_summary.tsv`` — per-cell read counts
-      and quality.
+    - **FLAMES** ``barcode_stats.csv`` (CSV);
+    - **sicelore** ``BC_metrics.txt`` (TSV);
+    - **wf-single-cell** ``read_summary.tsv`` (TSV).
 
     Columns are prefixed with ``obs_prefix`` (default ``"upstream_"``)
     before merging into ``ldata.mod[modality].obs``. Rows are aligned by
@@ -53,12 +51,10 @@ def load_upstream_qc_sidecar(
     path
         Sidecar file path. Compressed (``.gz``) accepted natively by
         pandas.
-    schema
-        One of ``"flames"`` / ``"sicelore"`` / ``"wf"`` / ``"auto"`` —
-        controls separator and default barcode column.
+    sep
+        Column separator of the file.
     barcode_col
-        Override the barcode column name if the schema's default isn't
-        right.
+        Barcode column name; ``None`` (default) uses the first column.
     obs_prefix
         Prepended to every imported column. Default ``"upstream_"``.
     modality
@@ -75,13 +71,17 @@ def load_upstream_qc_sidecar(
     FileNotFoundError
         ``path`` doesn't exist.
     ValueError
-        ``schema`` unknown, or the barcode column can't be located.
+        ``barcode_col`` is not a column of the file.
     """
     if not Path(path).exists():
         raise FileNotFoundError(f"upstream QC sidecar not found: {path}")
-    sep, default_bc = _sidecar_dialect(schema)
     df = pd.read_csv(path, sep=sep)
-    bc_col = barcode_col or _resolve_barcode_col(df, default_bc)
+    bc_col = df.columns[0] if barcode_col is None else barcode_col
+    if bc_col not in df.columns:
+        raise ValueError(
+            f"load_upstream_qc_sidecar: barcode_col={bc_col!r} not in "
+            f"{list(df.columns)!r}."
+        )
     df[bc_col] = df[bc_col].astype(str)
 
     ad = ldata.mod[modality]
@@ -91,35 +91,6 @@ def load_upstream_qc_sidecar(
     for col in sub.columns:
         ad.obs[obs_prefix + col] = sub[col].to_numpy()
     return matched
-
-
-def _sidecar_dialect(schema: str) -> tuple[str, str]:
-    """Return ``(sep, default_barcode_col)`` for the named pipeline."""
-    schema = schema.lower()
-    if schema == "flames":
-        return ",", "barcode"
-    if schema == "sicelore":
-        return "\t", "barcode"
-    if schema in ("wf", "wf-single-cell", "wf_single_cell"):
-        return "\t", "barcode"
-    if schema == "auto":
-        return "\t", "barcode"
-    raise ValueError(
-        f"_sidecar_dialect: unknown schema={schema!r}. "
-        f"Expected 'flames', 'sicelore', 'wf', or 'auto'."
-    )
-
-
-def _resolve_barcode_col(df: pd.DataFrame, default: str) -> str:
-    if default in df.columns:
-        return default
-    for cand in ("barcode", "CB", "cell", "cell_id", "BC"):
-        if cand in df.columns:
-            return cand
-    raise ValueError(
-        f"load_upstream_qc_sidecar: cannot find a barcode column in "
-        f"{list(df.columns)!r}. Pass barcode_col= explicitly."
-    )
 
 
 VAR_GENE_SR_COLS: tuple[str, ...] = (
@@ -506,63 +477,24 @@ def _reindex_with_zero_rows(adata: AnnData, target_obs_names: list[str]) -> AnnD
 
     Used when a derived modality covers fewer cells than ``ldata.mod['gene']``;
     LongData validation requires obs_name set equality. Returns a NEW
-    AnnData; the original is untouched.
+    AnnData carrying ``X``, ``layers``, ``obs``, ``var`` and array
+    ``obsm`` entries; the original is untouched.
     """
-    present = set(adata.obs_names)
-    missing = [c for c in target_obs_names if c not in present]
-    if not missing:
-        return adata[target_obs_names].copy()
+    pos = adata.obs_names.get_indexer(target_obs_names)
+    rows = np.flatnonzero(pos >= 0)
+    selector = sp.csr_matrix(
+        (np.ones(len(rows), dtype=np.float32), (rows, pos[rows])),
+        shape=(len(target_obs_names), adata.n_obs),
+    )
 
-    n_target = len(target_obs_names)
-    n_vars = adata.n_vars
-    if sp.issparse(adata.X):
-        out_X = sp.lil_matrix((n_target, n_vars), dtype=adata.X.dtype)
-        present_idx = {c: i for i, c in enumerate(adata.obs_names)}
-        rows_to_copy = []
-        src_rows = []
-        for i, c in enumerate(target_obs_names):
-            if c in present_idx:
-                rows_to_copy.append(i)
-                src_rows.append(present_idx[c])
-        if rows_to_copy:
-            block = adata.X[src_rows]
-            for j, dst in enumerate(rows_to_copy):
-                out_X[dst] = block[j]
-        new_X = sp.csr_matrix(out_X)
-    else:
-        new_X = np.zeros((n_target, n_vars), dtype=adata.X.dtype)
-        present_idx = {c: i for i, c in enumerate(adata.obs_names)}
-        for i, c in enumerate(target_obs_names):
-            si = present_idx.get(c)
-            if si is not None:
-                new_X[i] = adata.X[si]
+    def take(matrix):
+        out = selector @ matrix
+        return out.astype(matrix.dtype) if sp.issparse(out) else np.asarray(out, dtype=matrix.dtype)
 
-    new_layers = {}
-    for lk, lv in adata.layers.items():
-        if sp.issparse(lv):
-            tmp = sp.lil_matrix((n_target, n_vars), dtype=lv.dtype)
-            present_idx = {c: i for i, c in enumerate(adata.obs_names)}
-            rows_to_copy = []
-            src_rows = []
-            for i, c in enumerate(target_obs_names):
-                if c in present_idx:
-                    rows_to_copy.append(i)
-                    src_rows.append(present_idx[c])
-            if rows_to_copy:
-                block = lv[src_rows]
-                for j, dst in enumerate(rows_to_copy):
-                    tmp[dst] = block[j]
-            new_layers[lk] = sp.csr_matrix(tmp)
-        else:
-            arr = np.zeros((n_target, n_vars), dtype=lv.dtype)
-            present_idx = {c: i for i, c in enumerate(adata.obs_names)}
-            for i, c in enumerate(target_obs_names):
-                si = present_idx.get(c)
-                if si is not None:
-                    arr[i] = lv[si]
-            new_layers[lk] = arr
-
-    obs = pd.DataFrame(index=pd.Index(target_obs_names, name=None))
-    for col in adata.obs.columns:
-        obs[col] = adata.obs.reindex(target_obs_names)[col].to_numpy()
-    return AnnData(X=new_X, obs=obs, var=adata.var.copy(), layers=new_layers)
+    return AnnData(
+        X=take(adata.X),
+        obs=adata.obs.reindex(target_obs_names),
+        var=adata.var.copy(),
+        layers={k: take(v) for k, v in adata.layers.items()},
+        obsm={k: take(v) for k, v in adata.obsm.items()},
+    )

@@ -265,7 +265,6 @@ def recover_tss_tes_from_bam(
                 str(cat.genes.loc[g, "chrom"]) for g in gene_list
             }
             chrom_map = bh.chrom_map(chrom_user_set)
-            af = bh.af
             for gene_id in gene_list:
                 gene_row = cat.genes.loc[gene_id]
                 chrom_user = str(gene_row["chrom"])
@@ -283,14 +282,12 @@ def recover_tss_tes_from_bam(
                 store = gene_umi_positions[gene_id]
                 for read, cell, umi in iter_reads(
                     bh,
-                    alignment_iter=af.fetch(bam_chrom, fetch_start, fetch_end),
+                    region=(bam_chrom, fetch_start, fetch_end),
                     bam_bc_to_cell=ctx.bam_bc_to_cell,
                     min_mapq=min_mapq,
                     drop_no_umi=True,
                     metrics=metrics,
                 ):
-                    if not umi:
-                        continue
                     pos = _compute_end_position(read, strand=strand, end=end)
                     store[(cell, umi)].append(pos)
                     metrics["reads_kept"] += 1

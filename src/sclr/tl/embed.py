@@ -26,7 +26,7 @@ dense embedding matrix, so it has its own dedicated entry point.
 from __future__ import annotations
 
 import warnings
-from typing import Literal, Mapping, Optional, Sequence, Union
+from typing import Literal, Mapping, Optional, Sequence
 
 import numpy as np
 import scipy.sparse as sp
@@ -36,9 +36,7 @@ from lrdata import LongData
 
 JointEmbeddingMethod = Literal["concat_pca", "mofa"]
 MofaLikelihood = Literal["gaussian", "poisson", "bernoulli"]
-LikelihoodSpec = Union[
-    None, MofaLikelihood, Sequence[MofaLikelihood], Mapping[str, MofaLikelihood]
-]
+LikelihoodSpec = Optional[Mapping[str, MofaLikelihood]]
 
 
 def joint_embedding(
@@ -73,13 +71,12 @@ def joint_embedding(
         already normalized + logged the gene modality, for instance).
         ``None`` reads ``.X``. Same layer name used for every modality.
     likelihoods
-        MOFA-only. Per-modality likelihood. ``None`` (default) →
-        ``"gaussian"`` for every modality (safe with log-normalised
-        data). A single string applies to all modalities; a sequence
-        aligns with ``modalities`` order; a mapping is keyed by
-        modality name. Valid values: ``"gaussian"``, ``"poisson"``
-        (raw counts), ``"bernoulli"`` (binary). Rejected with a
-        ``ValueError`` when ``method="concat_pca"``.
+        MOFA-only. Mapping from modality name to likelihood; modalities
+        not named default to ``"gaussian"`` (safe with log-normalised
+        data), and ``None`` (default) means all Gaussian. Valid values:
+        ``"gaussian"``, ``"poisson"`` (raw counts), ``"bernoulli"``
+        (binary). Rejected with a ``ValueError`` when
+        ``method="concat_pca"``.
     key_added
         Written to ``ldata.obsm[key_added]`` and mirrored onto
         ``ldata.mod['gene'].obsm[key_added]`` (same array, so scanpy
@@ -243,52 +240,30 @@ def _resolve_likelihoods(
     modalities: Sequence[str],
     likelihoods: LikelihoodSpec,
 ) -> list[str]:
-    """Resolve the per-modality ``likelihoods`` spec into a list aligned
-    with ``modalities``. ``None`` → all ``"gaussian"``.
+    """Per-modality likelihood list aligned with ``modalities``.
 
-    Validates: every entry is one of ``_VALID_LIKELIHOODS``; mapping
-    keys are a subset of ``modalities``; sequence length matches.
+    ``None`` → all ``"gaussian"``; a mapping fills unnamed modalities
+    with ``"gaussian"``. Unknown modality keys and values outside
+    ``_VALID_LIKELIHOODS`` raise.
     """
     if likelihoods is None:
         return ["gaussian"] * len(modalities)
-    if isinstance(likelihoods, str):
-        if likelihoods not in _VALID_LIKELIHOODS:
-            raise ValueError(
-                f"tl.joint_embedding(mofa): likelihoods={likelihoods!r} "
-                f"not in {_VALID_LIKELIHOODS}."
-            )
-        return [likelihoods] * len(modalities)
-    if isinstance(likelihoods, Mapping):
-        unknown = set(likelihoods) - set(modalities)
-        if unknown:
-            raise ValueError(
-                f"tl.joint_embedding(mofa): likelihoods mapping contains "
-                f"unknown modality keys: {sorted(unknown)}."
-            )
-        out = []
-        for m in modalities:
-            lk = likelihoods.get(m, "gaussian")
-            if lk not in _VALID_LIKELIHOODS:
-                raise ValueError(
-                    f"tl.joint_embedding(mofa): likelihoods[{m!r}]={lk!r} "
-                    f"not in {_VALID_LIKELIHOODS}."
-                )
-            out.append(lk)
-        return out
-    # Sequence path
-    seq = list(likelihoods)
-    if len(seq) != len(modalities):
+    unknown = set(likelihoods) - set(modalities)
+    if unknown:
         raise ValueError(
-            f"tl.joint_embedding(mofa): likelihoods sequence has length "
-            f"{len(seq)} but expected {len(modalities)} (one per modality)."
+            f"tl.joint_embedding(mofa): likelihoods mapping contains "
+            f"unknown modality keys: {sorted(unknown)}."
         )
-    for i, lk in enumerate(seq):
+    out = []
+    for m in modalities:
+        lk = likelihoods.get(m, "gaussian")
         if lk not in _VALID_LIKELIHOODS:
             raise ValueError(
-                f"tl.joint_embedding(mofa): likelihoods[{i}]={lk!r} "
+                f"tl.joint_embedding(mofa): likelihoods[{m!r}]={lk!r} "
                 f"not in {_VALID_LIKELIHOODS}."
             )
-    return seq
+        out.append(lk)
+    return out
 
 
 def _mofa(

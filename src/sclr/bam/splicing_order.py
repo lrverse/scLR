@@ -64,7 +64,7 @@ from scipy.stats import binomtest
 
 from sclr._stats._testing import bh_fdr
 from sclr.bam._resolve import resolve_bam_context
-from sclr.bam._io import open_bam
+from sclr.bam._io import iter_reads, open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam._payload import write_pair_payload
 from sclr.bam.junction import _iter_introns
@@ -211,7 +211,6 @@ def splicing_order(
                 str(cat.genes.loc[g, "chrom"]) for g in gene_introns
             }
             chrom_map = bh.chrom_map(chrom_user_set)
-            af = bh.af
             seen_umi: set[tuple[str, str, str]] = set()
             for gene_id, info in gene_introns.items():
                 chrom_user = info["chrom"]
@@ -221,35 +220,17 @@ def splicing_order(
                     continue
                 fetch_start = max(0, info["gene_start_1b"] - 1)
                 fetch_end = info["gene_end_1b"]
-                for read in af.fetch(bam_chrom, fetch_start, fetch_end):
-                    if read.is_unmapped or read.is_secondary or read.is_supplementary:
-                        continue
-                    if read.mapping_quality < min_mapq:
-                        continue
-                    try:
-                        bc_raw = read.get_tag(cb_tag)
-                    except KeyError:
-                        continue
-                    cell = ctx.bam_bc_to_cell.get(bc_raw)
-                    if cell is None:
-                        continue
-                    try:
-                        umi = read.get_tag(ub_tag)
-                    except KeyError:
-                        continue
-                    if not umi:
-                        continue
+                for read, cell, umi in iter_reads(
+                    bh, region=(bam_chrom, fetch_start, fetch_end),
+                    bam_bc_to_cell=ctx.bam_bc_to_cell, min_mapq=min_mapq,
+                    drop_no_umi=True,
+                ):
                     key = (gene_id, cell, umi)
                     if key in seen_umi:
                         metrics["reads_umi_dup"] += 1
                         continue
                     seen_umi.add(key)
-                    # 1-based intronic inclusive intron set from CIGAR-N
-                    iset: set[tuple[int, int]] = set()
-                    for s_0b, e_0b_excl, _strand in _iter_introns(
-                        read, min_intron_size,
-                    ):
-                        iset.add((s_0b + 1, e_0b_excl))
+                    iset = {(s, e) for s, e, _ in _iter_introns(read, min_intron_size)}
                     # 0-based half-open read span
                     span = (int(read.reference_start), int(read.reference_end))
                     per_gene_obs[gene_id].append((frozenset(iset), span))

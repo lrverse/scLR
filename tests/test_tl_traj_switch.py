@@ -182,26 +182,26 @@ class TestDetection:
         assert "traj_switch" in ldata_simple_switch.mod["gene"].uns
         payload = ldata_simple_switch.mod["gene"].uns["traj_switch"]
         assert "params" in payload
-        assert "results" in payload
+        assert "results" in payload["tables"]
         assert "summary" in payload
 
     def test_index_is_two_level(self, ldata_simple_switch):
         tl.traj_switch(ldata_simple_switch, pseudotime_key="pt")
-        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["tables"]["results"]
         assert res.index.names == ["gene_id", "lineage"]
         # Single-lineage mode uses 'all'
         assert set(res.index.get_level_values("lineage")) == {"all"}
 
     def test_switching_gene_is_flagged_and_significant(self, ldata_simple_switch):
         tl.traj_switch(ldata_simple_switch, pseudotime_key="pt")
-        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["tables"]["results"]
         row = res.loc[("G_sw", "all")]
         assert bool(row["is_switched"]) is True
         assert row["p_adj"] < 1e-5
 
     def test_flat_gene_is_not_switched(self, ldata_simple_switch):
         tl.traj_switch(ldata_simple_switch, pseudotime_key="pt")
-        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["tables"]["results"]
         row = res.loc[("G_flat", "all")]
         assert bool(row["is_switched"]) is False
         assert np.isnan(row["p_value"])
@@ -209,7 +209,7 @@ class TestDetection:
 
     def test_incumbent_challenger_direction(self, ldata_simple_switch):
         tl.traj_switch(ldata_simple_switch, pseudotime_key="pt")
-        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["tables"]["results"]
         row = res.loc[("G_sw", "all")]
         assert row["incumbent_isoform_id"] == "G_sw_a"
         assert row["challenger_isoform_id"] == "G_sw_b"
@@ -225,7 +225,7 @@ class TestDetection:
 class TestSwitchPoint:
     def test_localisation_within_one_bin_width(self, ldata_simple_switch):
         tl.traj_switch(ldata_simple_switch, pseudotime_key="pt", n_pseudotime_bins=20)
-        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["tables"]["results"]
         row = res.loc[("G_sw", "all")]
         truth = 0.5
         bin_width = 1.0 / 20
@@ -236,7 +236,7 @@ class TestSwitchPoint:
             ldata_simple_switch, pseudotime_key="pt",
             n_pseudotime_bins=20, smoothing="none",
         )
-        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["tables"]["results"]
         row = res.loc[("G_sw", "all")]
         # Still locates within a few bin widths
         assert abs(row["switch_point_pseudotime"] - 0.5) < 4 * (1.0 / 20)
@@ -250,7 +250,7 @@ class TestSwitchPoint:
 class TestMultiLineage:
     def test_separate_rows_per_lineage(self, ldata_two_lineage):
         tl.traj_switch(ldata_two_lineage, pseudotime_key="pt", lineage_key="lineage")
-        res = ldata_two_lineage.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_two_lineage.mod["gene"].uns["traj_switch"]["tables"]["results"]
         lineages = set(res.index.get_level_values("lineage"))
         assert lineages == {"neuron", "astro"}
         for gene in ("G_neuron_only", "G_shared", "G_flat_both"):
@@ -259,20 +259,20 @@ class TestMultiLineage:
 
     def test_branch_specific_switch(self, ldata_two_lineage):
         tl.traj_switch(ldata_two_lineage, pseudotime_key="pt", lineage_key="lineage")
-        res = ldata_two_lineage.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_two_lineage.mod["gene"].uns["traj_switch"]["tables"]["results"]
         # G_neuron_only: switched in neuron, NOT in astro
         assert bool(res.loc[("G_neuron_only", "neuron"), "is_switched"]) is True
         assert bool(res.loc[("G_neuron_only", "astro"), "is_switched"]) is False
 
     def test_shared_switch_detected_in_both(self, ldata_two_lineage):
         tl.traj_switch(ldata_two_lineage, pseudotime_key="pt", lineage_key="lineage")
-        res = ldata_two_lineage.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_two_lineage.mod["gene"].uns["traj_switch"]["tables"]["results"]
         assert bool(res.loc[("G_shared", "neuron"), "is_switched"]) is True
         assert bool(res.loc[("G_shared", "astro"), "is_switched"]) is True
 
     def test_flat_in_neither(self, ldata_two_lineage):
         tl.traj_switch(ldata_two_lineage, pseudotime_key="pt", lineage_key="lineage")
-        res = ldata_two_lineage.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_two_lineage.mod["gene"].uns["traj_switch"]["tables"]["results"]
         assert bool(res.loc[("G_flat_both", "neuron"), "is_switched"]) is False
         assert bool(res.loc[("G_flat_both", "astro"), "is_switched"]) is False
 
@@ -287,7 +287,7 @@ class TestBHStratification:
         # Each lineage has 3 genes — BH within lineage tests against n=3 within,
         # not n=6 pooled.
         tl.traj_switch(ldata_two_lineage, pseudotime_key="pt", lineage_key="lineage")
-        res = ldata_two_lineage.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_two_lineage.mod["gene"].uns["traj_switch"]["tables"]["results"]
         # The G_shared row in each lineage should be significant
         for lin in ("neuron", "astro"):
             assert res.loc[("G_shared", lin), "p_adj"] < 1e-3
@@ -340,8 +340,8 @@ class TestValidation:
                 lineage_key="lin_num",
             )
 
-    def test_modality_event_rejected(self, ldata_simple_switch):
-        with pytest.raises(ValueError, match="modality"):
+    def test_modality_kwarg_is_gone(self, ldata_simple_switch):
+        with pytest.raises(TypeError, match="modality"):
             tl.traj_switch(
                 ldata_simple_switch, pseudotime_key="pt", modality="event",
             )
@@ -413,7 +413,7 @@ class TestEmptyLineage:
                 ldata_two_lineage, pseudotime_key="pt", lineage_key="lineage",
                 min_cells_per_gene_per_lineage=100,
             )
-        res = ldata_two_lineage.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_two_lineage.mod["gene"].uns["traj_switch"]["tables"]["results"]
         assert res.empty
         summary = ldata_two_lineage.mod["gene"].uns["traj_switch"]["summary"]
         # Both lineages surface in the skipped dict
@@ -426,7 +426,7 @@ class TestEmptyLineage:
                 ldata_simple_switch, pseudotime_key="pt",
                 min_cells_per_gene_per_lineage=500,
             )
-        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["tables"]["results"]
         assert res.empty
 
 
@@ -455,7 +455,7 @@ class TestEdgeCases:
         )
         ld = LongData({"gene": gene_ad, "transcript": tx_ad})
         tl.traj_switch(ld, pseudotime_key="pt")
-        res = ld.mod["gene"].uns["traj_switch"]["results"]
+        res = ld.mod["gene"].uns["traj_switch"]["tables"]["results"]
         assert res.empty
 
     def test_nan_pseudotime_cells_excluded(self, ldata_simple_switch):
@@ -484,7 +484,7 @@ class TestEdgeCases:
 class TestSchema:
     def test_all_canonical_columns_present(self, ldata_simple_switch):
         tl.traj_switch(ldata_simple_switch, pseudotime_key="pt")
-        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["results"]
+        res = ldata_simple_switch.mod["gene"].uns["traj_switch"]["tables"]["results"]
         for col in (
             "is_switched", "switch_point_pseudotime",
             "incumbent_isoform_id", "challenger_isoform_id",

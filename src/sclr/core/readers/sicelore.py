@@ -114,7 +114,7 @@ def read_sicelore(
         for cand in ("BC_metrics.txt", "BC_metrics.txt.gz", f"{prefix}_BC_metrics.txt"):
             sc = path / cand
             if sc.exists():
-                load_upstream_qc_sidecar(ld, sc, schema="sicelore")
+                load_upstream_qc_sidecar(ld, sc, sep="\t")
                 break
 
     return ld

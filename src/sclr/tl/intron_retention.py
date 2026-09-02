@@ -101,6 +101,5 @@ def intron_retention(
             .map(ev.var["ri_approximate"].astype(bool))
         )
         payload["tables"]["results"] = results
-        payload["results"] = results
 
     return ldata if copy else None

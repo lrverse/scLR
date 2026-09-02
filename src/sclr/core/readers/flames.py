@@ -142,7 +142,7 @@ def read_flames(
         for cand in ("barcode_stats.csv", "barcode_stats.csv.gz"):
             sidecar = path / cand
             if sidecar.exists():
-                load_upstream_qc_sidecar(ld, sidecar, schema="flames")
+                load_upstream_qc_sidecar(ld, sidecar, sep=",")
                 break
 
     return ld

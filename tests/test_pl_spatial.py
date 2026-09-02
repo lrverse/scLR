@@ -316,10 +316,8 @@ class TestLayer:
 
 class TestSquidpyDelegation:
     def test_use_squidpy_false_uses_matplotlib(self, ldata_spatial_with_obs):
-        # Even if squidpy were importable, use_squidpy=False forces fallback
         ax = pl.spatial(
-            ldata_spatial_with_obs, value="score",
-            sdata="something_truthy", use_squidpy=False, show=False,
+            ldata_spatial_with_obs, value="score", use_squidpy=False, show=False,
         )
         plt.close(ax.figure)
 

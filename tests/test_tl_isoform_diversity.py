@@ -178,7 +178,7 @@ class TestDifferential:
         )
         assert "isoform_diversity" in ld_known_props.mod["gene"].uns
         payload = ld_known_props.mod["gene"].uns["isoform_diversity"]
-        df = payload["results"]
+        df = payload["tables"]["results"]
         # 2 genes × 1 pair (A vs B) = 2 rows
         assert len(df) == 2
 
@@ -186,14 +186,14 @@ class TestDifferential:
         # G1 entropy: A=0; B=log2(3)≈1.585. Should be highly significant
         # under MWU.
         tl.isoform_diversity(ld_known_props, groupby="cluster", base=2.0)
-        df = ld_known_props.mod["gene"].uns["isoform_diversity"]["results"]
+        df = ld_known_props.mod["gene"].uns["isoform_diversity"]["tables"]["results"]
         g1 = df.xs("G1", level="gene_id").iloc[0]
         assert g1["delta_entropy"] > 1.0
         assert g1["p_adj"] < 0.1     # 4-vs-4 MWU on perfect separation
 
     def test_g2_significantly_lower_in_B(self, ld_known_props):
         tl.isoform_diversity(ld_known_props, groupby="cluster", base=2.0)
-        df = ld_known_props.mod["gene"].uns["isoform_diversity"]["results"]
+        df = ld_known_props.mod["gene"].uns["isoform_diversity"]["tables"]["results"]
         g2 = df.xs("G2", level="gene_id").iloc[0]
         assert g2["delta_entropy"] < -0.9
         assert g2["p_adj"] < 0.1

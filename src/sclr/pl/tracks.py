@@ -102,7 +102,6 @@ def tracks(
     show_n_reads: bool = False,
     n_reads_layer: Optional[str] = None,
     n_reads_fmt: str = "{:,d}",
-    side_bar: Optional[str] = None,
     base_size: float = PUB_BASE_SIZE,
     save: Union[str, Path, None] = None,
 ):
@@ -157,8 +156,6 @@ def tracks(
         Format string applied to each count.
     base_size
         ggtracks base font size.
-    side_bar
-        Deprecated here — raises, pointing to :func:`sclr.pl.browser`.
     save
         Write the figure to this path; sizing matches what the
         notebook renders. There is no ``show=``: the ``ggplot`` is
@@ -169,13 +166,6 @@ def tracks(
     ggplot2_py.ggplot
         The composable gene-model figure.
     """
-    if side_bar is not None:
-        raise NotImplementedError(
-            "pl.tracks: the abundance side bar moved to pl.browser, which "
-            "aligns it as a facet column next to the gene model. Call "
-            "pl.browser(..., side_bar=...) instead."
-        )
-
     require_catalog(ldata, "tracks")
     cat = ldata.catalog
     tx_ids = list(resolve_transcripts_for_gene(ldata, gene, transcripts))

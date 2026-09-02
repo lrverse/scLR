@@ -25,16 +25,8 @@ def _cell_names(n: int = N_CELLS) -> list[str]:
 
 
 def replace_results(payload: dict, df: pd.DataFrame, table: str = "results") -> None:
-    """Swap a table in a ``uns`` payload through both handles at once.
-
-    ``write_uns_payload`` stores one object under ``payload["tables"][name]``
-    and mirrors the same reference at ``payload[name]``. Rebinding only the
-    mirror leaves the canonical entry stale, and readers go through
-    ``read_uns_payload``, which prefers ``tables``. Tests that swap a
-    result table must therefore set both, exactly as the writer does.
-    """
+    """Swap a table in a ``uns`` payload (``payload["tables"][name]``)."""
     payload["tables"][table] = df
-    payload[table] = df
 
 
 @pytest.fixture

@@ -11,7 +11,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal, Optional, Union
 
-import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -21,6 +20,7 @@ from matplotlib.colors import Colormap, LinearSegmentedColormap
 import scipy.sparse as sp
 
 from lrdata import LongData
+from sclr.pl._palettes import resolve_cmap
 from sclr.pl._utils import _finalize_ax, get_groupby_values, ordered_categories
 
 
@@ -72,63 +72,25 @@ def _nanmean_axis0(x: np.ndarray) -> np.ndarray:
 
 
 def _resolve_heatmap_cmap(cmap: Union[str, Colormap], na_color: str) -> Colormap:
-    if isinstance(cmap, Colormap):
-        resolved = cmap.copy()
-    elif cmap == "sclr_psi":
-        resolved = _PSI_CMAP.copy()
-    elif isinstance(cmap, str) and cmap in mpl.colormaps:
-        resolved = mpl.colormaps[cmap].copy()
-    elif isinstance(cmap, str):
-        try:
-            resolved = sns.color_palette(cmap, as_cmap=True)
-        except ValueError as exc:
-            raise ValueError(
-                f"pl.psi_matrix: unknown colormap {cmap!r}. Use a matplotlib "
-                "colormap name, a seaborn continuous palette name, 'sclr_psi', "
-                "or pass a matplotlib Colormap."
-            ) from exc
-        if not isinstance(resolved, Colormap):
-            raise ValueError(
-                f"pl.psi_matrix: seaborn palette {cmap!r} is not continuous; "
-                "use a continuous colormap for PSI."
-            )
-        resolved = resolved.copy()
-    else:
-        raise ValueError(
-            f"pl.psi_matrix: cmap must be a str or matplotlib Colormap, got "
-            f"{type(cmap).__name__!r}."
-        )
+    resolved = _PSI_CMAP.copy() if cmap == "sclr_psi" else resolve_cmap(cmap).copy()
     resolved.set_bad(na_color)
     return resolved
-
-
-def _shorten_label(label: str, max_len: int) -> str:
-    text = str(label)
-    if max_len < 8 or len(text) <= max_len:
-        return text
-    parts = text.split(";")
-    if len(parts) >= 2:
-        candidate = f"{parts[0]};...;{parts[-1]}"
-        if len(candidate) <= max_len:
-            return candidate
-    left = max(2, (max_len - 3) // 2)
-    right = max(2, max_len - 3 - left)
-    return f"{text[:left]}...{text[-right:]}"
 
 
 def _event_labels(
     var: pd.DataFrame,
     *,
     mode: Literal["short", "full", "none"],
-    max_len: int,
 ) -> list[str] | bool:
     if mode == "none":
         return False
-    labels = [str(v) for v in var.index]
     if mode == "full":
-        return labels
+        return [str(v) for v in var.index]
     if mode == "short":
-        return [_shorten_label(v, max_len) for v in labels]
+        return [
+            f"{t}:{c}:{s}-{e}"
+            for t, c, s, e in var[["event_type", "chrom", "alt_start", "alt_end"]].itertuples(index=False)
+        ]
     raise ValueError(
         f"pl.psi_matrix: event_labels={mode!r}; expected 'short', 'full', or 'none'."
     )
@@ -155,14 +117,8 @@ def psi_matrix(
     group_by: Optional[str] = None,
     n_top: int = 50,
     cmap: Union[str, Colormap] = "sclr_psi",
-    orientation: Literal[
-        "auto",
-        "cells_by_events",
-        "groups_by_events",
-        "events_by_groups",
-    ] = "auto",
+    orientation: Literal["events_by_groups", "groups_by_events"] = "events_by_groups",
     event_labels: Literal["short", "full", "none"] = "short",
-    max_event_label_len: int = 26,
     na_color: str = "#eeeeee",
     figsize: Optional[tuple[float, float]] = None,
     ax: Optional[Axes] = None,
@@ -181,9 +137,7 @@ def psi_matrix(
         keeps all event types. Default ``"SE"``.
     group_by
         ``None`` (default) — rows = cells, columns = top-N events.
-        Otherwise — plot per-group mean ψ. By default, the grouped view
-        chooses the orientation with fewer columns, so long event IDs land
-        on the y-axis when there are many more events than groups.
+        Otherwise — plot per-group mean ψ, laid out per ``orientation``.
     n_top
         How many events to keep (ranked by per-event variance across
         cells, ignoring NaN). Default 50.
@@ -191,14 +145,13 @@ def psi_matrix(
         Continuous colormap. Default ``"sclr_psi"`` is a blue-white-rust
         PSI palette centered visually around 0.5.
     orientation
-        ``"auto"`` chooses a readable default; ``"cells_by_events"`` is
-        valid only when ``group_by=None``; grouped plots accept
-        ``"groups_by_events"`` or ``"events_by_groups"``.
+        Layout of the grouped view (ignored when ``group_by=None``):
+        ``"events_by_groups"`` (default) puts events on the y-axis,
+        ``"groups_by_events"`` on the x-axis.
     event_labels
-        ``"short"`` truncates long SUPPA-style event IDs in the middle,
-        ``"full"`` keeps them, and ``"none"`` hides event tick labels.
-    max_event_label_len
-        Width the ``"short"`` truncation targets; ignored otherwise.
+        ``"short"`` labels events as ``TYPE:chrom:alt_start-alt_end``
+        from the typed event columns, ``"full"`` uses the SUPPA event id,
+        and ``"none"`` hides event tick labels.
     na_color
         Background color for under-covered / NaN PSI cells.
     figsize
@@ -275,22 +228,13 @@ def psi_matrix(
             if mask.any():
                 matrix[i] = _nanmean_axis0(psi[mask])
 
-        if orientation == "auto":
-            plot_orientation = (
-                "events_by_groups"
-                if psi.shape[1] > len(group_labels)
-                else "groups_by_events"
-            )
-        elif orientation in {"groups_by_events", "events_by_groups"}:
-            plot_orientation = orientation
-        else:
+        if orientation not in ("events_by_groups", "groups_by_events"):
             raise ValueError(
-                "pl.psi_matrix: grouped plots require orientation='auto', "
-                "'groups_by_events', or 'events_by_groups'."
+                "pl.psi_matrix: orientation must be 'events_by_groups' or "
+                f"'groups_by_events'; got {orientation!r}."
             )
-
-        labels = _event_labels(var, mode=event_labels, max_len=max_event_label_len)
-        if plot_orientation == "events_by_groups":
+        labels = _event_labels(var, mode=event_labels)
+        if orientation == "events_by_groups":
             event_index = labels if labels is not False else [str(v) for v in var.index]
             df = pd.DataFrame(matrix.T, index=event_index, columns=group_labels)
             row_kind, col_kind = "event", "group"
@@ -305,12 +249,7 @@ def psi_matrix(
             xticklabels = labels is not False and psi.shape[1] <= 35
             yticklabels = True
     else:
-        if orientation not in {"auto", "cells_by_events"}:
-            raise ValueError(
-                "pl.psi_matrix: per-cell plots require orientation='auto' "
-                "or 'cells_by_events'."
-            )
-        labels = _event_labels(var, mode=event_labels, max_len=max_event_label_len)
+        labels = _event_labels(var, mode=event_labels)
         event_columns = labels if labels is not False else [str(v) for v in var.index]
         df = pd.DataFrame(psi, index=ev.obs_names, columns=event_columns)
         xlabel, ylabel = "event", "cell"

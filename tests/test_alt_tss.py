@@ -146,14 +146,14 @@ class TestAltTssTest:
         assert "alt_tss" in ld_with_tss.mod["tss"].uns
         payload = ld_with_tss.mod["tss"].uns["alt_tss"]
         assert payload["source_modality"] == "tss"
-        assert isinstance(payload["results"], pd.DataFrame)
+        assert isinstance(payload["tables"]["results"], pd.DataFrame)
 
     def test_significant_gene_detected(self, ld_with_tss):
         tl.alt_tss_test(
             ld_with_tss, "cluster", method="chi2",
             min_sites_per_gene=2, min_reads=5,
         )
-        df = ld_with_tss.mod["tss"].uns["alt_tss"]["results"]
+        df = ld_with_tss.mod["tss"].uns["alt_tss"]["tables"]["results"]
         # GENE_PLUS should be in the results — strong alt-"tss" by design.
         assert "GENE_PLUS" in df.index.get_level_values("gene_id")
         gp = df.xs("GENE_PLUS", level="gene_id").iloc[0]
@@ -162,12 +162,12 @@ class TestAltTssTest:
 
     def test_dirichlet_multinomial_runs(self, ld_with_tss):
         tl.alt_tss_test(ld_with_tss, "cluster", method="dirichlet_multinomial")
-        df = ld_with_tss.mod["tss"].uns["alt_tss"]["results"]
+        df = ld_with_tss.mod["tss"].uns["alt_tss"]["tables"]["results"]
         assert len(df) >= 1
 
     def test_fisher_runs(self, ld_with_tss):
         tl.alt_tss_test(ld_with_tss, "cluster", method="fisher")
-        df = ld_with_tss.mod["tss"].uns["alt_tss"]["results"]
+        df = ld_with_tss.mod["tss"].uns["alt_tss"]["tables"]["results"]
         assert len(df) >= 1
 
     def test_missing_groupby_raises(self, ld_with_tss):

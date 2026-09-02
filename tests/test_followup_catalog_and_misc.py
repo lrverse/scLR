@@ -188,16 +188,6 @@ class TestAttachTcc:
         pp.attach_tcc(ld, tcc)
         assert "tcc" in ld.mod["transcript"].layers
 
-    def test_ndarray_input(self):
-        ld = _make_ld()
-        pp.attach_tcc(ld, np.ones((3, 4), dtype=np.float32))
-        assert "tcc" in ld.mod["transcript"].layers
-
-    def test_shape_mismatch_raises(self):
-        ld = _make_ld()
-        with pytest.raises(ValueError, match="shape mismatch"):
-            pp.attach_tcc(ld, np.ones((5, 4), dtype=np.float32))
-
     def test_var_mismatch_raises(self):
         ld = _make_ld()
         bad = AnnData(
@@ -246,26 +236,10 @@ class TestAttachJunctionConfidence:
         assert conf.loc["J3"] == 0.7
         assert pd.isna(conf.loc["J2"])
 
-    def test_dict_input(self):
+    def test_no_matching_id_raises(self):
         ld = self._ld_with_jc()
-        n = pp.attach_junction_confidence(ld, {"J1": 0.95})
-        assert n == 1
-
-    def test_dataframe_input(self):
-        ld = self._ld_with_jc()
-        df = pd.DataFrame({
-            "junction_id": ["J1", "J2"],
-            "confidence": [0.5, 0.8],
-        })
-        pp.attach_junction_confidence(ld, df)
-        assert ld.mod["junction"].var["confidence"].loc["J2"] == 0.8
-
-    def test_missing_columns_raises(self):
-        ld = self._ld_with_jc()
-        with pytest.raises(ValueError, match="missing"):
-            pp.attach_junction_confidence(
-                ld, pd.DataFrame({"foo": ["J1"]}),
-            )
+        with pytest.raises(ValueError, match="none of the"):
+            pp.attach_junction_confidence(ld, pd.Series({"nope": 0.5}))
 
 
 # ---------------------------------------------------------------------------
@@ -358,8 +332,20 @@ class TestFilterGenes:
 
 
 class TestSwitchGrid:
+    @staticmethod
+    def _ld_with_switch(rows):
+        from sclr._resolvers import write_uns_payload
+
+        ld = _make_ld()
+        results = pd.DataFrame(rows).set_index(["gene_id", "group_a", "group_b"])
+        write_uns_payload(
+            ld.mod["gene"], "switch", params={}, tables={"results": results},
+            source_modality="transcript", feature_axis="gene",
+        )
+        return ld
+
     def test_renders_with_long_form(self):
-        switch_df = pd.DataFrame([
+        ld = self._ld_with_switch([
             {"gene_id": "G1", "group_a": "A", "group_b": "B",
              "p_adj": 1e-3, "delta_pi": 0.5},
             {"gene_id": "G2", "group_a": "A", "group_b": "C",
@@ -367,13 +353,16 @@ class TestSwitchGrid:
             {"gene_id": "G3", "group_a": "B", "group_b": "C",
              "p_adj": 0.5, "delta_pi": 0.1},
         ])
-        ax = pl.switch_grid(switch_df=switch_df, show=False)
+        ax = pl.switch_grid(ld, show=False)
         assert ax is not None
         plt.close(ax.figure)
 
     def test_missing_columns_raises(self):
+        ld = self._ld_with_switch([
+            {"gene_id": "G1", "group_a": "A", "group_b": "B", "foo": 1},
+        ])
         with pytest.raises(ValueError, match="missing"):
-            pl.switch_grid(switch_df=pd.DataFrame({"foo": [1]}), show=False)
+            pl.switch_grid(ld, show=False)
 
 
 # ---------------------------------------------------------------------------

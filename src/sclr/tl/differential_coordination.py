@@ -16,7 +16,7 @@ in the canonical payload schema.
 from __future__ import annotations
 
 import warnings
-from typing import Literal, Optional, Sequence, Union
+from typing import Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
@@ -39,9 +39,9 @@ from sclr._stats._network import (
     detect_leiden_modules,
     jaccard_overlap_modules,
     score_pair_set,
-    select_candidate_features,
 )
 from sclr._stats._usage import dominant_fraction_matrix, dominant_tx_per_gene
+from sclr.tl.coordinated_splicing import _candidate_genes
 from lrdata import LongData
 
 
@@ -67,13 +67,9 @@ def differential_coordination(
     group_a: str,
     group_b: str,
     *,
-    on: Literal["transcript"] = "transcript",
-    representation: Literal["dominant_fraction"] = "dominant_fraction",
     sub_groupby: Optional[str] = None,
-    method: Literal["spearman_multinomial_perm"] = "spearman_multinomial_perm",
-    candidate_source: Literal["splicing_variability", "all", "list"] = "splicing_variability",
-    candidate_key: str = "splicing_variability",
     candidates: Optional[Sequence[str]] = None,
+    candidate_key: str = "splicing_variability",
     max_candidate_features: int = 200,
     min_shared_cells: int = 30,
     min_total_count: int = 3,
@@ -83,7 +79,7 @@ def differential_coordination(
     random_state: Union[int, np.random.Generator] = 0,
     counts_layer: Optional[str] = None,
     cached_dominant_layer: Optional[str] = None,
-    detect_modules: Union[bool, Literal["auto"]] = "auto",
+    detect_modules: bool = True,
     leiden_resolution: float = 1.0,
     key_added: str = "differential_coordination",
     copy: bool = False,
@@ -98,20 +94,14 @@ def differential_coordination(
         Condition column (resolved via
         :func:`sclr._resolvers.resolve_obs_groups`) and the two values
         to compare.
-    on
-        Currently only ``"transcript"`` is supported.
-    representation
-        Currently only ``"dominant_fraction"`` is supported.
     sub_groupby
         Optional per-condition sub-cluster column for the cluster-aware
         Multinomial null INSIDE each condition. If ``None``, each
         condition gets a single global p_hat.
-    method
-        Only ``"spearman_multinomial_perm"`` is supported.
-    candidate_source
-        See :func:`tl.coordinated_splicing` for the three modes.
-    candidate_key, candidates, max_candidate_features
-        See :func:`tl.coordinated_splicing`.
+    candidates, candidate_key, max_candidate_features
+        See :func:`tl.coordinated_splicing`: ``None`` ranks the
+        :func:`tl.splicing_variability` classification at
+        ``gene.uns[candidate_key]``, a sequence is used as given.
     min_shared_cells
         Pairs need this many non-NaN cells in BOTH conditions to enter
         the symmetric pair set; otherwise they go to ``untestable``.
@@ -136,9 +126,8 @@ def differential_coordination(
         modality; skips recomputing it. Must match
         ``pp.isoform_state(layer_added=...)``.
     detect_modules
-        ``True`` / ``"auto"`` (equivalent) run Leiden detection per
-        condition whenever that condition's network has an edge;
-        ``False`` skips it. A missing ``[coordination]`` extra raises
+        Run Leiden detection per condition whenever that condition's
+        network has an edge; ``False`` skips it. A missing ``[coordination]`` extra raises
         :class:`ImportError` rather than reporting zero modules.
     leiden_resolution
         Forwarded to :func:`leidenalg.find_partition`.
@@ -187,24 +176,6 @@ def differential_coordination(
     """
     if copy:
         ldata = ldata.copy()
-    if detect_modules not in (True, False, "auto"):
-        raise ValueError(
-            f"differential_coordination: detect_modules={detect_modules!r} "
-            "not understood; expected True, False or 'auto'."
-        )
-    if on != "transcript":
-        raise NotImplementedError(
-            f"differential_coordination: on={on!r} not implemented."
-        )
-    if representation != "dominant_fraction":
-        raise NotImplementedError(
-            f"differential_coordination: representation={representation!r} not implemented."
-        )
-    if method != "spearman_multinomial_perm":
-        raise NotImplementedError(
-            f"differential_coordination: method={method!r} not implemented."
-        )
-
     tx_ad = resolve_modality(ldata, "transcript")
     gene_ad = resolve_modality(ldata, "gene")
     if "gene_id" not in tx_ad.var.columns:
@@ -238,32 +209,11 @@ def differential_coordination(
     # ------------------------------------------------------------------
     # Candidate selection (shared across conditions)
     # ------------------------------------------------------------------
-    feature_axis_index = pd.Index(gene_ad.var_names.astype(str))
-    if candidate_source == "splicing_variability":
-        if candidate_key not in gene_ad.uns:
-            raise ValueError(
-                f"differential_coordination: candidate_source='splicing_variability' "
-                f"but {candidate_key!r} not in gene.uns. Run sclr.tl.splicing_variability "
-                "first or pass candidate_source='all'/'list'."
-            )
-        cl = gene_ad.uns[candidate_key]["tables"]["feature_classification"]
-        cand = select_candidate_features(
-            cl, feature_axis=feature_axis_index,
-            max_features=max_candidate_features,
-        )
-    elif candidate_source == "all":
-        cand = list(feature_axis_index)[:max_candidate_features]
-    elif candidate_source == "list":
-        if candidates is None:
-            raise ValueError(
-                "differential_coordination: candidate_source='list' requires candidates=..."
-            )
-        valid = set(feature_axis_index)
-        cand = [str(g) for g in candidates if str(g) in valid][:max_candidate_features]
-    else:
-        raise ValueError(
-            f"differential_coordination: unknown candidate_source={candidate_source!r}."
-        )
+    cand = _candidate_genes(
+        gene_ad, candidates, candidate_key=candidate_key,
+        max_candidate_features=max_candidate_features,
+        caller="differential_coordination",
+    )
 
     if len(cand) < 3:
         raise ValueError(
@@ -310,9 +260,8 @@ def differential_coordination(
     params = {
         "condition": condition,
         "group_a": group_a, "group_b": group_b,
-        "on": on, "representation": representation,
-        "sub_groupby": sub_groupby, "method": method,
-        "candidate_source": candidate_source,
+        "sub_groupby": sub_groupby,
+        "candidates": "splicing_variability" if candidates is None else "<custom_list>",
         "candidate_key": candidate_key,
         "max_candidate_features": max_candidate_features,
         "min_shared_cells": min_shared_cells,

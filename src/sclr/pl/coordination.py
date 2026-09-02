@@ -18,7 +18,7 @@ import seaborn as sns
 from matplotlib.axes import Axes
 
 from lrdata import LongData
-from sclr._resolvers import gene_modality
+from sclr._resolvers import read_uns_payload
 from sclr.pl._utils import _finalize_ax, spring_layout
 
 
@@ -78,12 +78,10 @@ def coordinated_splicing_network(
         ``None`` when ``show=True`` (the default); pass ``show=False``
         to keep it and go on working on the figure.
     """
-    if key not in gene_modality(ldata).uns:
-        raise ValueError(
-            f"coordinated_splicing_network: gene.uns has no key {key!r}."
-        )
-    payload = gene_modality(ldata).uns[key]
-    edges = payload["tables"]["edges"]
+    payload, edges = read_uns_payload(
+        ldata, key, caller="coordinated_splicing_network", table="edges",
+        hint="Run sclr.tl.coordinated_splicing first.",
+    )
     modules = payload["tables"]["modules"]
     if edges.empty:
         raise ValueError(
@@ -179,11 +177,10 @@ def module_activity(
         ``None`` when ``show=True`` (the default); pass ``show=False``
         to keep it and go on working on the figure.
     """
-    if key not in gene_modality(ldata).uns:
-        raise ValueError(
-            f"module_activity: gene.uns has no key {key!r}."
-        )
-    mat = gene_modality(ldata).uns[key]["tables"]["module_activity"]
+    _, mat = read_uns_payload(
+        ldata, key, caller="module_activity", table="module_activity",
+        hint="Run sclr.tl.coordinated_splicing first.",
+    )
     if mat.empty:
         raise ValueError(
             "module_activity: no module activity rows — either no modules "

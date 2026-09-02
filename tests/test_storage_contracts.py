@@ -55,7 +55,7 @@ def ld_ran():
     sclr.tl.switch(obj, along="cell_type", method="jsd_chi2")
     sclr.tl.splicing_variability(obj, groupby="cell_type")
     sclr.tl.coordinated_splicing(
-        obj, groupby="cell_type", n_perms=1500, detect_modules="auto",
+        obj, groupby="cell_type", n_perms=1500, detect_modules=True,
         random_state=0,
     )
     sclr.tl.differential_variability(
@@ -64,7 +64,7 @@ def ld_ran():
     )
     sclr.tl.differential_coordination(
         obj, condition="condition", group_a="A", group_b="B",
-        n_perms=200, random_state=0, detect_modules="auto",
+        n_perms=200, random_state=0, detect_modules=True,
     )
     # Run rbp_association in 'feature' mode (does not require modules)
     # alongside 'module' mode — both feed the naming-firewall test.

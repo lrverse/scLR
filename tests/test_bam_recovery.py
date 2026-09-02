@@ -456,16 +456,18 @@ def test_derive_junction_matrix_discovers(ldata3, junction_bam):
     for col in ("chrom", "start", "end", "strand"):
         assert col in ad.var.columns
     assert ad.var["chrom"].iloc[0] == "chr1"
-    assert int(ad.var["start"].iloc[0]) == 250
+    # 50M100N50M from 0-based 200: intron bases 250..349 → 1-based inclusive 251..350
+    assert int(ad.var["start"].iloc[0]) == 251
     assert int(ad.var["end"].iloc[0]) == 350
+    assert ad.var_names[0] == "chr1:251-350:+"
 
 
 def test_derive_junction_matrix_with_supplied_set(ldata3, junction_bam):
     ldata3.add_bam(str(junction_bam), sample_name="sample1")
     # Only count one of two junctions when caller supplies the set.
     jc = pd.DataFrame(
-        {"chrom": ["chr1", "chr1"], "start": [250, 9000], "end": [350, 9100], "strand": ["+", "+"]},
-        index=["chr1:250-350:+", "chr1:9000-9100:+"],
+        {"chrom": ["chr1", "chr1"], "start": [251, 9000], "end": [350, 9100], "strand": ["+", "+"]},
+        index=["chr1:251-350:+", "chr1:9000-9100:+"],
     )
     ad = bam.derive_junction_matrix(ldata3, junctions=jc, write=False)
     assert ad.n_vars == 2

@@ -57,6 +57,8 @@ Coordination & networks:
 
 - :func:`coordinated_splicing` — Spearman + matched permutation null +
   BH-FDR across pairs, optional Leiden modules
+- :func:`coordinated_features` — the same network on event ψ or a
+  junction ratio layer, cell-shuffle null
 - :func:`differential_coordination` — per-condition networks + Jaccard
 - :func:`isoform_coexpression` — WGCNA-style isoform co-expression modules
 - :func:`rbp_association` — per-(target, RBP) Spearman; correlational,
@@ -84,7 +86,7 @@ spliced layers come from :func:`sclr.bam.classify_nascent_mature`):
 from sclr.tl.alt_tss import alt_tes_test, alt_tss_test
 from sclr.tl.apa import apa_test
 from sclr.tl.cluster_by_splicing import cluster_by_splicing
-from sclr.tl.coordinated_splicing import coordinated_splicing
+from sclr.tl.coordinated_splicing import coordinated_features, coordinated_splicing
 from sclr.tl.die import die
 from sclr.tl.differential_coordination import differential_coordination
 from sclr.tl.differential_variability import differential_variability
@@ -117,6 +119,7 @@ __all__ = [
     "classify_dtu_vs_dge",
     "classify_sqanti",
     "cluster_by_splicing",
+    "coordinated_features",
     "coordinated_splicing",
     "die",
     "differential_coordination",

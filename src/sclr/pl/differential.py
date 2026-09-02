@@ -17,7 +17,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from lrdata import LongData
-from sclr._resolvers import gene_modality
+from sclr._resolvers import read_uns_payload
 from sclr.pl._utils import (
     _finalize_ax,
     _finalize_fig,
@@ -75,12 +75,10 @@ def differential_variability_volcano(
         ``None`` when ``show=True`` (the default); pass ``show=False``
         to keep it and go on working on the figure.
     """
-    if key not in gene_modality(ldata).uns:
-        raise ValueError(
-            f"differential_variability_volcano: gene.uns has no key {key!r}."
-        )
-    payload = gene_modality(ldata).uns[key]
-    df = payload["tables"]["per_feature"]
+    payload, df = read_uns_payload(
+        ldata, key, caller="differential_variability_volcano",
+        table="per_feature", hint="Run sclr.tl.differential_variability first.",
+    )
     if df.empty:
         raise ValueError(
             "differential_variability_volcano: empty per_feature table."
@@ -170,12 +168,10 @@ def differential_coordination_networks(
         ``None`` when ``show=True`` (the default); pass ``show=False``
         to keep it and go on working on the figure.
     """
-    if key not in gene_modality(ldata).uns:
-        raise ValueError(
-            f"differential_coordination_networks: gene.uns has no key {key!r}."
-        )
-    payload = gene_modality(ldata).uns[key]
-    edge_class = payload["tables"]["edge_class"]
+    payload, edge_class = read_uns_payload(
+        ldata, key, caller="differential_coordination_networks",
+        table="edge_class", hint="Run sclr.tl.differential_coordination first.",
+    )
     if edge_class.empty:
         raise ValueError(
             "differential_coordination_networks: no classified edges."

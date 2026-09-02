@@ -101,7 +101,7 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr.bam._resolve import resolve_bam_context
-from sclr.bam._io import open_bam
+from sclr.bam._io import iter_reads, open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam.junction import _iter_introns
 from sclr.bam.read_assignment import _build_per_gene_tx_intron_sets
@@ -311,7 +311,6 @@ def classify_nascent_mature(
                 str(cat.genes.loc[g, "chrom"]) for g in gene_tx_introns
             }
             chrom_map = bh.chrom_map(chrom_user_set)
-            af = bh.af
             for gene_id, tx_intron_sets in gene_tx_introns.items():
                 gene_row = cat.genes.loc[gene_id]
                 chrom_user = str(gene_row["chrom"])
@@ -325,11 +324,10 @@ def classify_nascent_mature(
                 fetch_end = gene_end_1b
 
                 _walk_gene(
-                    af=af,
+                    bh=bh,
                     bam_chrom=bam_chrom,
                     fetch_start=fetch_start, fetch_end=fetch_end,
                     tx_intron_sets=tx_intron_sets,
-                    cb_tag=cb_tag, ub_tag=ub_tag,
                     bam_bc_to_cell=ctx.bam_bc_to_cell,
                     cell_to_idx=ctx.cell_to_idx,
                     tx_to_idx=tx_to_idx,
@@ -419,10 +417,9 @@ def classify_nascent_mature(
 
 def _walk_gene(
     *,
-    af, bam_chrom: str,
+    bh, bam_chrom: str,
     fetch_start: int, fetch_end: int,
     tx_intron_sets: dict[str, frozenset[tuple[int, int]]],
-    cb_tag: str, ub_tag: str,
     bam_bc_to_cell: dict[str, str],
     cell_to_idx: dict[str, int],
     tx_to_idx: dict[str, int],
@@ -445,9 +442,8 @@ def _walk_gene(
 
     - ``unspliced[c_idx, tx_idx]`` / ``spliced[c_idx, tx_idx]`` —
       incremented by one per emitted molecule.
-    - ``metrics`` — counters incremented under the keys
-      ``reads_seen``, ``reads_low_mapq``, ``reads_no_cb``,
-      ``reads_unknown_cell``, ``reads_novel_introns``,
+    - ``metrics`` — the :func:`iter_reads` filter tallies plus
+      ``reads_novel_introns``,
       ``reads_no_spanned_intron``, ``reads_classified``,
       ``reads_rescued_by_detained_filter``,
       ``detained_intron_hits``, ``molecules_emitted``,
@@ -463,32 +459,12 @@ def _walk_gene(
     for s in tx_intron_sets.values():
         gene_intron_pool.update(s)
 
-    for read in af.fetch(bam_chrom, fetch_start, fetch_end):
-        metrics["reads_seen"] += 1
-        if read.is_unmapped or read.is_secondary or read.is_supplementary:
-            continue
-        if read.mapping_quality < min_mapq:
-            metrics["reads_low_mapq"] += 1
-            continue
-        try:
-            bc_raw = read.get_tag(cb_tag)
-        except KeyError:
-            metrics["reads_no_cb"] += 1
-            continue
-        cell = bam_bc_to_cell.get(bc_raw)
-        if cell is None:
-            metrics["reads_unknown_cell"] += 1
-            continue
+    for read, cell, umi in iter_reads(
+        bh, region=(bam_chrom, fetch_start, fetch_end),
+        bam_bc_to_cell=bam_bc_to_cell, min_mapq=min_mapq, metrics=metrics,
+    ):
         c_idx = cell_to_idx[cell]
-        try:
-            umi = read.get_tag(ub_tag)
-        except KeyError:
-            umi = ""
-
-        # 1-based intronic inclusive intron set from CIGAR-N
-        r_set: set[tuple[int, int]] = set()
-        for s_0b, e_0b_excl, _strand in _iter_introns(read, min_intron_size):
-            r_set.add((s_0b + 1, e_0b_excl))
+        r_set = {(s, e) for s, e, _ in _iter_introns(read, min_intron_size)}
 
         r_start_1b = read.reference_start + 1   # pysam: 0-based inclusive
         r_end_1b = read.reference_end           # pysam: 0-based exclusive
