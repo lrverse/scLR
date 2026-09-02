@@ -13,7 +13,7 @@ page instead.
 
 Private modules are skipped wholesale — ``_resolvers``, ``_stats``,
 ``_fasta``, ``_version`` and the per-subpackage helpers (``pp/_utils``,
-``pl/_browser_helpers``, ``core/_reader_utils``, …). They are
+``pl/_utils``, ``core/_reader_utils``, …). They are
 implementation, and several are documented at length in ``CLAUDE.md``
 for maintainers rather than for users.
 """
@@ -25,11 +25,6 @@ from pathlib import Path
 import mkdocs_gen_files
 
 SRC = Path(__file__).resolve().parent.parent / "src"
-
-#: Reachable on disk but not part of the API. ``sclr.datasets`` is a
-#: placeholder that ``sclr.__init__._SUBPACKAGES`` does not expose, so it
-#: would otherwise render as an empty reference page.
-SKIP_TOP_LEVEL = {"datasets"}
 
 nav = mkdocs_gen_files.Nav()
 
@@ -44,9 +39,6 @@ for path in sorted(SRC.rglob("*.py")):
         continue
     # Private modules and private subpackages.
     if any(p.startswith("_") for p in parts):
-        continue
-    # parts[0] is always "sclr"; the subpackage is parts[1].
-    if len(parts) > 1 and parts[1] in SKIP_TOP_LEVEL:
         continue
 
     identifier = ".".join(parts)

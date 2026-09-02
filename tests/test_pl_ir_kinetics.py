@@ -1,9 +1,10 @@
-"""Tests for ``sclr.pl.ir_kinetics``.
+"""Tests for the ``sclr.pl.ir_*`` view family.
 
 Builds a synthetic ``mod['event']`` populated with retained-intron
 events spanning the full kinetic range (co-tx low-ψ, intermediate,
-post-tx high-ψ, plus a clear differential one) so the three view modes
-(``kinetics`` / ``paired`` / ``distribution``) have meaningful inputs.
+post-tx high-ψ, plus a clear differential one) so the three views
+(``ir_kinetics`` / ``ir_paired`` / ``ir_distribution``) have meaningful
+inputs.
 """
 
 from __future__ import annotations
@@ -127,22 +128,17 @@ def ldata_with_ri():
 
 
 class TestSmoke:
-    def test_kinetics_mode_returns_axes(self, ldata_with_ri):
+    def test_kinetics_returns_axes(self, ldata_with_ri):
         ax = pl.ir_kinetics(ldata_with_ri, show=False)
         assert ax is not None
         plt.close(ax.figure)
 
-    def test_paired_mode_runs(self, ldata_with_ri):
-        ax = pl.ir_kinetics(
-            ldata_with_ri, mode="paired", groupby="cluster", show=False,
-        )
+    def test_paired_runs(self, ldata_with_ri):
+        ax = pl.ir_paired(ldata_with_ri, groupby="cluster", show=False)
         plt.close(ax.figure)
 
-    def test_distribution_mode_runs(self, ldata_with_ri):
-        ax = pl.ir_kinetics(
-            ldata_with_ri, mode="distribution", groupby="cluster",
-            show=False,
-        )
+    def test_distribution_runs(self, ldata_with_ri):
+        ax = pl.ir_distribution(ldata_with_ri, groupby="cluster", show=False)
         plt.close(ax.figure)
 
     def test_passes_ax(self, ldata_with_ri):
@@ -158,9 +154,10 @@ class TestSmoke:
 
 
 class TestValidation:
-    def test_invalid_mode_raises(self, ldata_with_ri):
-        with pytest.raises(ValueError, match="mode"):
-            pl.ir_kinetics(ldata_with_ri, mode="bogus", show=False)
+    def test_mode_kwarg_is_gone(self, ldata_with_ri):
+        # The mode= multiplexer was split into three functions.
+        with pytest.raises(TypeError, match="mode"):
+            pl.ir_kinetics(ldata_with_ri, mode="paired", show=False)
 
     def test_threshold_order_raises(self, ldata_with_ri):
         with pytest.raises(ValueError, match="thresholds"):
@@ -174,16 +171,12 @@ class TestValidation:
             pl.ir_kinetics(ldata_with_ri, key="not_a_key", show=False)
 
     def test_distribution_requires_groupby(self, ldata_with_ri):
-        with pytest.raises(ValueError, match="groupby"):
-            pl.ir_kinetics(
-                ldata_with_ri, mode="distribution", show=False,
-            )
+        with pytest.raises(TypeError, match="groupby"):
+            pl.ir_distribution(ldata_with_ri, show=False)
 
     def test_paired_requires_groupby(self, ldata_with_ri):
-        with pytest.raises(ValueError, match="groupby"):
-            pl.ir_kinetics(
-                ldata_with_ri, mode="paired", show=False,
-            )
+        with pytest.raises(TypeError, match="groupby"):
+            pl.ir_paired(ldata_with_ri, show=False)
 
     def test_min_coverage_too_high_raises(self, ldata_with_ri):
         with pytest.raises(ValueError, match="min_coverage"):
@@ -217,8 +210,8 @@ class TestKineticsCategorisation:
 
 class TestPairedReferenceLine:
     def test_diagonal_drawn(self, ldata_with_ri):
-        ax = pl.ir_kinetics(
-            ldata_with_ri, mode="paired", groupby="cluster",
+        ax = pl.ir_paired(
+            ldata_with_ri, groupby="cluster",
             threshold_lines=True, show=False,
         )
         # The diagonal y=x in axes coords adds one Line2D; plus
@@ -229,9 +222,8 @@ class TestPairedReferenceLine:
 
 class TestDistributionGroups:
     def test_one_step_per_group(self, ldata_with_ri):
-        ax = pl.ir_kinetics(
-            ldata_with_ri, mode="distribution", groupby="cluster",
-            show=False,
+        ax = pl.ir_distribution(
+            ldata_with_ri, groupby="cluster", show=False,
         )
         # The ECDF uses step lines — one per group.
         legend = ax.get_legend()

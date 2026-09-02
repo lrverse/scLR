@@ -20,26 +20,26 @@ The classical interpretation:
   (**post-transcriptional** regime, or a stable retention isoform).
 
 scLR cannot label individual molecules as "nascent" vs "mature" — we
-don't have ChrRNA fractionation in the contract — so this plot is the
-honest mid-ground: it shows the retention-ratio landscape across well-
+don't have ChrRNA fractionation in the contract — so these plots are the
+honest mid-ground: they show the retention-ratio landscape across well-
 covered events, with the co- and post-tx regimes shaded to give the
 reader the standard kinetic mental model, plus the per-event
 significance of any group difference. For an actual nascent-vs-mature
 deconvolution the user should reach for a multi-fraction protocol; for
 this view the data scLR has is sufficient.
 
-Three view modes
-----------------
-- ``mode="kinetics"`` (default) — coverage (x) vs mean ``ψ_RI`` (y);
-  the shaded background marks the co-tx (``ψ < co_threshold``) and
-  post-tx (``ψ > post_threshold``) regimes. Point colour is the 5-bucket
+Three views, three functions
+----------------------------
+- :func:`ir_kinetics` — coverage (x) vs mean ``ψ_RI`` (y); the shaded
+  background marks the co-tx (``ψ < co_threshold``) and post-tx
+  (``ψ > post_threshold``) regimes. Point colour is the 5-bucket
   significance scheme.
-- ``mode="paired"`` — mean ``ψ_RI`` of group A (x) vs group B (y), with
+- :func:`ir_paired` — mean ``ψ_RI`` of group A (x) vs group B (y), with
   the diagonal reference. Off-diagonal events shifted retention between
   groups. Point colour is the 5-bucket significance scheme.
-- ``mode="distribution"`` — per-group ECDF of mean ``ψ_RI`` across
+- :func:`ir_distribution` — per-group ECDF of mean ``ψ_RI`` across
   events. The co- and post-tx threshold guides mark the same regimes as
-  ``mode="kinetics"``. Useful when you care about the *shape* of the
+  :func:`ir_kinetics`. Useful when you care about the *shape* of the
   retention distribution shift, not individual events.
 """
 
@@ -78,18 +78,13 @@ from sclr.pl._volcano import (
     validate_category_order,
 )
 
-__all__ = ["ir_kinetics"]
-
-
-KineticsMode = Literal["kinetics", "paired", "distribution"]
+__all__ = ["ir_kinetics", "ir_paired", "ir_distribution"]
 
 
 def ir_kinetics(
     ldata: LongData,
     *,
     key: str = "intron_retention",
-    mode: KineticsMode = "kinetics",
-    groupby: Optional[str] = None,
     group_a: Optional[str] = None,
     group_b: Optional[str] = None,
     co_threshold: float = 0.3,
@@ -110,7 +105,6 @@ def ir_kinetics(
     arrow_kwargs: Optional[Mapping] = None,
     use_adjusttext: Optional[bool] = None,
     palette: PaletteSpec = "volcano5",
-    distribution_palette: PaletteSpec = "omicverse28",
     category_order: Sequence[str] = DEFAULT_CATEGORY_ORDER,
     point_size: float = 22.0,
     point_alpha: float = 0.8,
@@ -131,7 +125,10 @@ def ir_kinetics(
     show: bool = True,
     save: Union[str, Path, None] = None,
 ) -> Optional[Axes]:
-    """Intron-retention kinetics view of :func:`sclr.tl.intron_retention`.
+    """Coverage × mean ψ_RI scatter of :func:`sclr.tl.intron_retention`.
+
+    Companions: :func:`ir_paired` (per-group ψ_A vs ψ_B) and
+    :func:`ir_distribution` (per-group ECDF).
 
     Parameters
     ----------
@@ -141,20 +138,9 @@ def ir_kinetics(
         ``ldata.mod['event'].uns[key]['results']``.
     key
         Key under ``ldata.mod['event'].uns`` (default ``"intron_retention"``).
-    mode
-        ``"kinetics"`` (default) / ``"paired"`` / ``"distribution"`` —
-        see the module docstring.
-    groupby
-        ``ldata.mod['gene'].obs`` column. Required for ``mode="distribution"``.
-        For ``mode="kinetics"`` it is optional; when ``None`` the panel
-        uses the across-all-cells mean ``ψ_RI`` and colour-codes by the
-        5-bucket significance of the *first* available pair in the
-        result table.
     group_a, group_b
         Which pair to read effect / p columns from. When the result
-        table contains exactly one pair, both are auto-detected. When
-        ``mode="distribution"``, the panel shows every group from
-        ``obs[groupby]`` instead and these arguments are ignored.
+        table contains exactly one pair, both are auto-detected.
     co_threshold, post_threshold
         Define the co-tx / post-tx regimes. Default ``(0.3, 0.7)``: the
         intermediate band is ``ψ ∈ [0.3, 0.7]``. Both must lie in (0, 1)
@@ -167,17 +153,14 @@ def ir_kinetics(
         Per-event filter: total reads (sum over cells of inclusion +
         exclusion) below this are excluded from the plot. Default
         ``10`` — matches the typical :func:`sclr.tl.dsplice`
-        ``min_coverage`` and gates ``mode="kinetics"`` /
-        ``mode="paired"``. ``mode="distribution"`` applies the same
-        filter event-wise.
+        ``min_coverage``.
     pvalue_col, effect_col
         Result-table columns used to assemble the volcano-style
         categorisation. Defaults: ``"p_adj"`` / ``"effect_size"``.
     pvalue_thresh, effect_thresh
         Cutoffs forwarded to the 5-bucket categoriser.
     show_regimes
-        Shade the co-tx and post-tx regime bands (modes ``"kinetics"``
-        and ``"distribution"``).
+        Shade the co-tx and post-tx regime bands.
     regime_alpha, regime_colors
         Visual tuning for the regime bands. ``regime_colors[0]`` is the
         co-tx band, ``[1]`` is the post-tx band.
@@ -193,10 +176,7 @@ def ir_kinetics(
     label_kwargs, arrow_kwargs, use_adjusttext
         Forwarded to :func:`sclr.pl._utils.place_labels`.
     palette
-        Scatter-mode palette spec (defaults to the 5-bucket
-        ``"volcano5"``).
-    distribution_palette
-        Per-group palette used by ``mode="distribution"``.
+        Palette spec for the 5-bucket categories (default ``"volcano5"``).
     category_order
         Permutation of the canonical 5 categories.
     point_size, point_alpha, point_edge_color, point_edge_width,
@@ -205,10 +185,7 @@ def ir_kinetics(
     legend, legend_kwargs
         Show/customise the legend.
     threshold_lines, threshold_line_kwargs
-        For ``mode="paired"`` only: draw a y=x reference plus the
-        ``co_threshold`` / ``post_threshold`` lines on both axes.
-        For ``mode="kinetics"``: regime band edges + horizontal at 0.5
-        are drawn through this path.
+        Draw horizontal guides at ``co_threshold`` / ``post_threshold``.
     title, xlabel, ylabel
         Override the auto-derived axis labels.
     xlim, ylim, figsize, ax, show, save
@@ -223,256 +200,27 @@ def ir_kinetics(
     Raises
     ------
     ValueError
-        Required modality / layers / result-table missing; ``mode``
-        unknown; threshold ordering wrong; ``groupby`` required but
-        absent; pair ambiguous / unknown.
+        Required modality / layers / result-table missing; threshold
+        ordering wrong; pair ambiguous / unknown.
     """
-    if not (0.0 < co_threshold < post_threshold < 1.0):
-        raise ValueError(
-            f"pl.ir_kinetics: thresholds must satisfy "
-            "0 < co_threshold < post_threshold < 1; "
-            f"got co={co_threshold!r}, post={post_threshold!r}."
-        )
-    if mode not in ("kinetics", "paired", "distribution"):
-        raise ValueError(
-            f"pl.ir_kinetics: mode={mode!r}; expected 'kinetics', "
-            "'paired', or 'distribution'."
-        )
-    validate_category_order(category_order, caller="pl.ir_kinetics")
-
-    if "event" not in ldata.mod:
-
-
-        raise ValueError("pl.ir_kinetics" + f" requires modality {'event'!r}.")
-    ev = ldata.mod['event']
-    _, results = read_uns_payload(
-        ldata, key, caller="pl.ir_kinetics", modality="event",
-        hint="Run sclr.tl.intron_retention(...) first.",
-    )
-    if results.empty:
-        raise ValueError(
-            f"pl.ir_kinetics: mod['event'].uns[{key!r}]['results'] is empty."
-        )
-    if "event_id" not in results.index.names:
-        raise ValueError(
-            "pl.ir_kinetics: result index must carry an 'event_id' level."
-        )
-    incl_total, excl_total, mean_psi_all, per_group = _compute_event_summaries(
-        ldata=ldata, ev=ev,
-        groupby=groupby,
-        coverage_layer_pair=coverage_layer_pair,
-        results_index=results.index,
-    )
-    keep = (incl_total + excl_total) >= min_coverage
-    if not keep.any():
-        raise ValueError(
-            f"pl.ir_kinetics: no RI events pass min_coverage={min_coverage} "
-            "(the inclusion + exclusion total across cells). Re-run "
-            "tl.intron_retention or relax the threshold."
-        )
-    event_ids = np.asarray(results.index.get_level_values("event_id").unique())
-
-    if mode == "distribution":
-        return _draw_distribution(
-            ax=ax,
-            ldata=ldata, ev=ev, groupby=groupby,
-            event_ids=event_ids, keep=keep,
-            per_group=per_group,
-            co_threshold=co_threshold,
-            post_threshold=post_threshold,
-            show_regimes=show_regimes,
-            regime_alpha=regime_alpha, regime_colors=regime_colors,
-            palette=distribution_palette,
-            legend=legend, legend_kwargs=legend_kwargs,
-            title=title, xlabel=xlabel, ylabel=ylabel,
-            xlim=xlim, ylim=ylim,
-            figsize=figsize, show=show, save=save,
-        )
-
-    # --- scatter modes (kinetics / paired) ---------------------------------
-    sub, ga, gb = select_pair(
-        results, group_a, group_b, caller="pl.ir_kinetics"
-    )
-    pair_ids = sub.index.get_level_values("event_id").to_numpy()
-    # Sub-table reindex by event_ids — they are unique within one pair.
-    # Subset our coverage / psi vectors to those event ids in the same order.
-    common_ids = pair_ids[np.isin(pair_ids, event_ids[keep])]
-    if common_ids.size == 0:
-        raise ValueError(
-            "pl.ir_kinetics: no events overlap between tl.intron_retention "
-            f"results pair {(ga, gb)!r} and the coverage-filtered event set."
-        )
-    pos = pd.Index(event_ids).get_indexer(common_ids)
-    sub_aligned = sub.loc[common_ids]
-    eff = sub_aligned[effect_col].to_numpy(dtype=float)
-    p = sub_aligned[pvalue_col].to_numpy(dtype=float)
-    categories = categorize(
-        eff, p, pvalue_thresh=pvalue_thresh, effect_thresh=effect_thresh,
-    )
-
-    if mode == "kinetics":
-        return _draw_kinetics(
-            ax=ax,
-            event_ids=common_ids, pos=pos,
-            incl_total=incl_total, excl_total=excl_total,
-            mean_psi_all=mean_psi_all,
-            categories=categories, eff=eff, p=p,
+    caller = "pl.ir_kinetics"
+    validate_category_order(category_order, caller=caller)
+    ev, results, incl_total, excl_total, mean_psi_all, _, keep, event_ids = (
+        _load_ri_summaries(
+            ldata, key=key, coverage_layer_pair=coverage_layer_pair,
+            groupby=None, min_coverage=min_coverage,
             co_threshold=co_threshold, post_threshold=post_threshold,
-            show_regimes=show_regimes,
-            regime_alpha=regime_alpha, regime_colors=regime_colors,
-            palette=palette, category_order=category_order,
-            point_size=point_size, point_alpha=point_alpha,
-            point_edge_color=point_edge_color, point_edge_width=point_edge_width,
-            scatter_kwargs=scatter_kwargs,
-            label_top=label_top, label_by=label_by, label_col=label_col,
-            label_kwargs=label_kwargs, arrow_kwargs=arrow_kwargs,
-            use_adjusttext=use_adjusttext,
-            ev=ev,
-            legend=legend, legend_kwargs=legend_kwargs,
-            threshold_lines=threshold_lines,
-            threshold_line_kwargs=threshold_line_kwargs,
-            title=title, xlabel=xlabel, ylabel=ylabel,
-            xlim=xlim, ylim=ylim,
-            pair=(ga, gb), pvalue_col=pvalue_col,
-            figsize=figsize, show=show, save=save,
+            caller=caller,
         )
-    # mode == "paired"
-    if per_group is None:
-        raise ValueError(
-            "pl.ir_kinetics: mode='paired' requires groupby= so per-group "
-            "mean ψ_RI vectors can be computed."
-        )
-    if ga not in per_group or gb not in per_group:
-        raise ValueError(
-            f"pl.ir_kinetics: pair ({ga!r}, {gb!r}) is in the result table "
-            f"but at least one group is missing from obs[{groupby!r}] = "
-            f"{sorted(per_group)!r}. Use the same groupby you passed to "
-            "tl.intron_retention."
-        )
-    psi_a = per_group[ga][pos]
-    psi_b = per_group[gb][pos]
-    return _draw_paired(
-        ax=ax,
-        event_ids=common_ids, psi_a=psi_a, psi_b=psi_b,
-        categories=categories, eff=eff, p=p,
-        ga=ga, gb=gb,
-        palette=palette, category_order=category_order,
-        point_size=point_size, point_alpha=point_alpha,
-        point_edge_color=point_edge_color, point_edge_width=point_edge_width,
-        scatter_kwargs=scatter_kwargs,
-        co_threshold=co_threshold, post_threshold=post_threshold,
-        show_regimes=show_regimes,
-        regime_alpha=regime_alpha, regime_colors=regime_colors,
-        label_top=label_top, label_by=label_by, label_col=label_col,
-        label_kwargs=label_kwargs, arrow_kwargs=arrow_kwargs,
-        use_adjusttext=use_adjusttext,
-        ev=ev,
-        legend=legend, legend_kwargs=legend_kwargs,
-        threshold_lines=threshold_lines,
-        threshold_line_kwargs=threshold_line_kwargs,
-        title=title, xlabel=xlabel, ylabel=ylabel,
-        xlim=xlim, ylim=ylim,
-        figsize=figsize, show=show, save=save,
+    )
+    common_ids, pos, eff, p, categories, ga, gb = _align_pair(
+        results, group_a=group_a, group_b=group_b,
+        event_ids=event_ids, keep=keep,
+        effect_col=effect_col, pvalue_col=pvalue_col,
+        pvalue_thresh=pvalue_thresh, effect_thresh=effect_thresh,
+        caller=caller,
     )
 
-
-# ---------------------------------------------------------------------------
-# Data prep
-# ---------------------------------------------------------------------------
-
-
-def _compute_event_summaries(
-    *,
-    ldata: LongData,
-    ev,
-    groupby: Optional[str],
-    coverage_layer_pair: tuple[str, str],
-    results_index: pd.MultiIndex,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, Optional[dict[str, np.ndarray]]]:
-    """For every RI event in ``results``: total coverage, mean ψ, per-group ψ.
-
-    Returns ``(incl_total, excl_total, mean_psi_all, per_group)``. Each
-    vector is aligned with the ordered ``event_id`` level of
-    ``results_index`` (i.e. ``unique()`` order).
-    """
-    inc_name, exc_name = coverage_layer_pair
-    if inc_name not in ev.layers or exc_name not in ev.layers:
-        raise ValueError(
-            f"pl.ir_kinetics: mod['event'] is missing layer(s) "
-            f"{coverage_layer_pair!r}; available: {sorted(ev.layers)}."
-        )
-    event_ids = list(results_index.get_level_values("event_id").unique())
-    missing = [e for e in event_ids if e not in ev.var_names]
-    if missing:
-        raise ValueError(
-            f"pl.ir_kinetics: {len(missing)} event(s) from the result table "
-            "are not in mod['event'].var_names — the modality has been "
-            f"reindexed. First few: {missing[:3]!r}."
-        )
-    col_idx = [ev.var_names.get_loc(e) for e in event_ids]
-    incl_block = _dense_cols(ev.layers[inc_name], col_idx)
-    excl_block = _dense_cols(ev.layers[exc_name], col_idx)
-    incl_total = incl_block.sum(axis=0)
-    excl_total = excl_block.sum(axis=0)
-
-    # Per-cell ψ — use the modality's .X directly so we get the same
-    # NaN-masking pp.compute_psi applied.
-    psi = np.asarray(ev.X)[:, col_idx].astype(np.float64)
-    with np.errstate(invalid="ignore"):
-        mean_psi_all = np.nanmean(psi, axis=0)
-
-    per_group: Optional[dict[str, np.ndarray]] = None
-    if groupby is not None:
-        groups = get_obs_column(ldata, groupby, kwarg_name="groupby").to_numpy()
-        per_group = {}
-        for g in pd.unique(groups):
-            mask = (groups == g)
-            if not mask.any():
-                continue
-            with np.errstate(invalid="ignore"):
-                per_group[str(g)] = np.nanmean(psi[mask], axis=0)
-    return incl_total, excl_total, mean_psi_all, per_group
-
-
-def _dense_cols(layer, col_idx: list[int]) -> np.ndarray:
-    """Slice ``layer[:, col_idx]`` and densify it to a float64 ndarray."""
-    sub = layer[:, col_idx]
-    return (sub.toarray() if sp.issparse(sub) else np.asarray(sub)).astype(np.float64)
-
-
-# ---------------------------------------------------------------------------
-# kinetics mode
-# ---------------------------------------------------------------------------
-
-
-def _draw_kinetics(
-    *,
-    ax: Optional[Axes],
-    event_ids: np.ndarray, pos: np.ndarray,
-    incl_total: np.ndarray, excl_total: np.ndarray,
-    mean_psi_all: np.ndarray,
-    categories: np.ndarray, eff: np.ndarray, p: np.ndarray,
-    co_threshold: float, post_threshold: float,
-    show_regimes: bool, regime_alpha: float,
-    regime_colors: tuple[str, str],
-    palette: PaletteSpec, category_order: Sequence[str],
-    point_size: float, point_alpha: float,
-    point_edge_color: str, point_edge_width: float,
-    scatter_kwargs: Optional[Mapping],
-    label_top: int, label_by: LabelBy, label_col: Optional[str],
-    label_kwargs: Optional[Mapping], arrow_kwargs: Optional[Mapping],
-    use_adjusttext: Optional[bool],
-    ev,
-    legend: bool, legend_kwargs: Optional[Mapping],
-    threshold_lines: bool, threshold_line_kwargs: Optional[Mapping],
-    title: Optional[str], xlabel: Optional[str], ylabel: Optional[str],
-    xlim: Optional[tuple[float, float]], ylim: Optional[tuple[float, float]],
-    pair: tuple[str, str],
-    pvalue_col: str,
-    figsize: tuple[float, float],
-    show: bool, save: Union[str, Path, None],
-) -> Axes:
-    """Render the ``mode='kinetics'`` panel: coverage × mean ψ scatter."""
     total = incl_total[pos] + excl_total[pos]
     psi_mean = mean_psi_all[pos]
     log_cov = np.log10(np.maximum(total, 1.0))
@@ -481,7 +229,7 @@ def _draw_kinetics(
         ax,
         figsize=figsize,
         frameon=True,
-        title=title or f"IR kinetics: {pair[0]} vs {pair[1]}",
+        title=title or f"IR kinetics: {ga} vs {gb}",
         xlabel=xlabel or "log10(total inclusion + exclusion reads)",
         ylabel=ylabel or "mean ψ_RI across all cells",
     )
@@ -515,10 +263,12 @@ def _draw_kinetics(
         order = select_top_for_labels(
             eff=eff, p=p, neglog_p=neg_log10_safe(p),
             categories=categories, label_top=label_top, label_by=label_by,
-            caller="pl.ir_kinetics",
+            caller=caller,
         )
         if order.size:
-            text_labels = _resolve_event_labels(ev, event_ids[order], label_col)
+            text_labels = _resolve_event_labels(
+                ev, common_ids[order], label_col, caller=caller,
+            )
             place_labels(
                 ax,
                 log_cov[order], psi_mean[order], text_labels,
@@ -547,37 +297,153 @@ def _draw_kinetics(
     return _finalize_ax(ax, show=show, save=save)
 
 
-# ---------------------------------------------------------------------------
-# paired mode
-# ---------------------------------------------------------------------------
-
-
-def _draw_paired(
+def ir_paired(
+    ldata: LongData,
     *,
-    ax: Optional[Axes],
-    event_ids: np.ndarray,
-    psi_a: np.ndarray, psi_b: np.ndarray,
-    categories: np.ndarray, eff: np.ndarray, p: np.ndarray,
-    ga: str, gb: str,
-    palette: PaletteSpec, category_order: Sequence[str],
-    point_size: float, point_alpha: float,
-    point_edge_color: str, point_edge_width: float,
-    scatter_kwargs: Optional[Mapping],
-    co_threshold: float, post_threshold: float,
-    show_regimes: bool, regime_alpha: float,
-    regime_colors: tuple[str, str],
-    label_top: int, label_by: LabelBy, label_col: Optional[str],
-    label_kwargs: Optional[Mapping], arrow_kwargs: Optional[Mapping],
-    use_adjusttext: Optional[bool],
-    ev,
-    legend: bool, legend_kwargs: Optional[Mapping],
-    threshold_lines: bool, threshold_line_kwargs: Optional[Mapping],
-    title: Optional[str], xlabel: Optional[str], ylabel: Optional[str],
-    xlim: Optional[tuple[float, float]], ylim: Optional[tuple[float, float]],
-    figsize: tuple[float, float],
-    show: bool, save: Union[str, Path, None],
-) -> Axes:
-    """Render the ``mode='paired'`` panel: per-group ψ_A vs ψ_B scatter."""
+    groupby: str,
+    key: str = "intron_retention",
+    group_a: Optional[str] = None,
+    group_b: Optional[str] = None,
+    co_threshold: float = 0.3,
+    post_threshold: float = 0.7,
+    coverage_layer_pair: tuple[str, str] = ("inclusion", "exclusion"),
+    min_coverage: int = 10,
+    pvalue_col: str = "p_adj",
+    effect_col: str = "effect_size",
+    pvalue_thresh: float = 0.05,
+    effect_thresh: float = 0.1,
+    show_regimes: bool = True,
+    regime_alpha: float = 0.12,
+    regime_colors: tuple[str, str] = ("#a6cee3", "#fb9a99"),
+    label_top: int = 8,
+    label_by: LabelBy = "combined",
+    label_col: Optional[str] = None,
+    label_kwargs: Optional[Mapping] = None,
+    arrow_kwargs: Optional[Mapping] = None,
+    use_adjusttext: Optional[bool] = None,
+    palette: PaletteSpec = "volcano5",
+    category_order: Sequence[str] = DEFAULT_CATEGORY_ORDER,
+    point_size: float = 22.0,
+    point_alpha: float = 0.8,
+    point_edge_color: str = "black",
+    point_edge_width: float = 0.25,
+    scatter_kwargs: Optional[Mapping] = None,
+    legend: bool = True,
+    legend_kwargs: Optional[Mapping] = None,
+    threshold_lines: bool = True,
+    threshold_line_kwargs: Optional[Mapping] = None,
+    title: Optional[str] = None,
+    xlabel: Optional[str] = None,
+    ylabel: Optional[str] = None,
+    xlim: Optional[tuple[float, float]] = None,
+    ylim: Optional[tuple[float, float]] = None,
+    figsize: tuple[float, float] = (4.0, 3.6),
+    ax: Optional[Axes] = None,
+    show: bool = True,
+    save: Union[str, Path, None] = None,
+) -> Optional[Axes]:
+    """Per-group ψ_A vs ψ_B scatter of :func:`sclr.tl.intron_retention`.
+
+    Off-diagonal events shifted retention between the two groups; the
+    diagonal is the no-change reference. Companions: :func:`ir_kinetics`
+    and :func:`ir_distribution`.
+
+    Parameters
+    ----------
+    ldata
+        Container; requires ``mod['event']`` and a prior
+        :func:`sclr.tl.intron_retention` call whose results land at
+        ``ldata.mod['event'].uns[key]['results']``.
+    groupby
+        ``ldata.mod['gene'].obs`` column holding the groups the per-group
+        mean ψ_RI vectors are computed over. Use the same column you
+        passed to :func:`sclr.tl.intron_retention`.
+    key
+        Key under ``ldata.mod['event'].uns`` (default ``"intron_retention"``).
+    group_a, group_b
+        Which pair to plot (x = ``group_a``, y = ``group_b``). When the
+        result table contains exactly one pair, both are auto-detected.
+    co_threshold, post_threshold
+        Define the co-tx / post-tx regimes (shaded on both axes).
+    coverage_layer_pair
+        Names of the two ``mod['event'].layers`` used to assemble total
+        coverage. Default ``("inclusion", "exclusion")``.
+    min_coverage
+        Per-event filter: total reads (sum over cells of inclusion +
+        exclusion) below this are excluded from the plot.
+    pvalue_col, effect_col
+        Result-table columns used to assemble the volcano-style
+        categorisation. Defaults: ``"p_adj"`` / ``"effect_size"``.
+    pvalue_thresh, effect_thresh
+        Cutoffs forwarded to the 5-bucket categoriser.
+    show_regimes
+        Shade the co-tx and post-tx regime bands on both axes.
+    regime_alpha, regime_colors
+        Visual tuning for the regime bands.
+    label_top
+        Number of high-impact events to annotate. Set ``0`` to disable.
+    label_by
+        Ranking metric for label selection.
+    label_col
+        Column on the event modality's ``var`` used as the label text.
+        ``None`` labels with the raw ``event_id``.
+    label_kwargs, arrow_kwargs, use_adjusttext
+        Forwarded to :func:`sclr.pl._utils.place_labels`.
+    palette
+        Palette spec for the 5-bucket categories (default ``"volcano5"``).
+    category_order
+        Permutation of the canonical 5 categories.
+    point_size, point_alpha, point_edge_color, point_edge_width,
+    scatter_kwargs
+        Forwarded to :meth:`matplotlib.axes.Axes.scatter`.
+    legend, legend_kwargs
+        Show/customise the legend.
+    threshold_lines, threshold_line_kwargs
+        Draw the y=x reference plus ``co_threshold`` / ``post_threshold``
+        guides on both axes.
+    title, xlabel, ylabel
+        Override the auto-derived axis labels.
+    xlim, ylim, figsize, ax, show, save
+        Standard finalize hooks.
+
+    Returns
+    -------
+    matplotlib.axes.Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
+
+    Raises
+    ------
+    ValueError
+        Required modality / layers / result-table missing; threshold
+        ordering wrong; pair ambiguous / unknown; a result-table group
+        missing from ``obs[groupby]``.
+    """
+    caller = "pl.ir_paired"
+    validate_category_order(category_order, caller=caller)
+    ev, results, _, _, _, per_group, keep, event_ids = _load_ri_summaries(
+        ldata, key=key, coverage_layer_pair=coverage_layer_pair,
+        groupby=groupby, min_coverage=min_coverage,
+        co_threshold=co_threshold, post_threshold=post_threshold,
+        caller=caller,
+    )
+    common_ids, pos, eff, p, categories, ga, gb = _align_pair(
+        results, group_a=group_a, group_b=group_b,
+        event_ids=event_ids, keep=keep,
+        effect_col=effect_col, pvalue_col=pvalue_col,
+        pvalue_thresh=pvalue_thresh, effect_thresh=effect_thresh,
+        caller=caller,
+    )
+    if ga not in per_group or gb not in per_group:
+        raise ValueError(
+            f"{caller}: pair ({ga!r}, {gb!r}) is in the result table "
+            f"but at least one group is missing from obs[{groupby!r}] = "
+            f"{sorted(per_group)!r}. Use the same groupby you passed to "
+            "tl.intron_retention."
+        )
+    psi_a = per_group[ga][pos]
+    psi_b = per_group[gb][pos]
+
     ax = prepare_ax(
         ax, figsize=figsize, frameon=True,
         title=title or f"IR kinetics — paired ψ ({ga} vs {gb})",
@@ -619,10 +485,12 @@ def _draw_paired(
         order = select_top_for_labels(
             eff=eff, p=p, neglog_p=neg_log10_safe(p),
             categories=categories, label_top=label_top, label_by=label_by,
-            caller="pl.ir_kinetics",
+            caller=caller,
         )
         if order.size:
-            text_labels = _resolve_event_labels(ev, event_ids[order], label_col)
+            text_labels = _resolve_event_labels(
+                ev, common_ids[order], label_col, caller=caller,
+            )
             place_labels(
                 ax,
                 psi_a[order], psi_b[order], text_labels,
@@ -640,39 +508,94 @@ def _draw_paired(
     return _finalize_ax(ax, show=show, save=save)
 
 
-# ---------------------------------------------------------------------------
-# distribution mode
-# ---------------------------------------------------------------------------
-
-
-def _draw_distribution(
+def ir_distribution(
+    ldata: LongData,
     *,
-    ax: Optional[Axes],
-    ldata: LongData, ev, groupby: Optional[str],
-    event_ids: np.ndarray, keep: np.ndarray,
-    per_group: Optional[dict[str, np.ndarray]],
-    co_threshold: float, post_threshold: float,
-    show_regimes: bool, regime_alpha: float,
-    regime_colors: tuple[str, str],
-    palette: PaletteSpec,
-    legend: bool, legend_kwargs: Optional[Mapping],
-    title: Optional[str], xlabel: Optional[str], ylabel: Optional[str],
-    xlim: Optional[tuple[float, float]], ylim: Optional[tuple[float, float]],
-    figsize: tuple[float, float],
-    show: bool, save: Union[str, Path, None],
-) -> Axes:
-    """Render the ``mode='distribution'`` panel: per-group ECDF of mean ψ_RI."""
-    if groupby is None or per_group is None:
-        raise ValueError(
-            "pl.ir_kinetics(mode='distribution'): requires groupby= so "
-            "per-group ψ_RI distributions can be computed."
-        )
+    groupby: str,
+    key: str = "intron_retention",
+    co_threshold: float = 0.3,
+    post_threshold: float = 0.7,
+    coverage_layer_pair: tuple[str, str] = ("inclusion", "exclusion"),
+    min_coverage: int = 10,
+    show_regimes: bool = True,
+    regime_alpha: float = 0.12,
+    regime_colors: tuple[str, str] = ("#a6cee3", "#fb9a99"),
+    palette: PaletteSpec = "omicverse28",
+    legend: bool = True,
+    legend_kwargs: Optional[Mapping] = None,
+    title: Optional[str] = None,
+    xlabel: Optional[str] = None,
+    ylabel: Optional[str] = None,
+    xlim: Optional[tuple[float, float]] = None,
+    ylim: Optional[tuple[float, float]] = None,
+    figsize: tuple[float, float] = (4.0, 3.6),
+    ax: Optional[Axes] = None,
+    show: bool = True,
+    save: Union[str, Path, None] = None,
+) -> Optional[Axes]:
+    """Per-group ECDF of mean ψ_RI across retained-intron events.
+
+    Shows the *shape* of the retention distribution shift rather than
+    individual events. Companions: :func:`ir_kinetics` and
+    :func:`ir_paired`.
+
+    Parameters
+    ----------
+    ldata
+        Container; requires ``mod['event']`` and a prior
+        :func:`sclr.tl.intron_retention` call whose results land at
+        ``ldata.mod['event'].uns[key]['results']``.
+    groupby
+        ``ldata.mod['gene'].obs`` column; one ECDF curve is drawn per
+        group.
+    key
+        Key under ``ldata.mod['event'].uns`` (default ``"intron_retention"``).
+    co_threshold, post_threshold
+        Define the co-tx / post-tx regimes (shaded along x).
+    coverage_layer_pair
+        Names of the two ``mod['event'].layers`` used to assemble total
+        coverage. Default ``("inclusion", "exclusion")``.
+    min_coverage
+        Per-event filter: total reads (sum over cells of inclusion +
+        exclusion) below this are excluded event-wise.
+    show_regimes
+        Shade the co-tx and post-tx regime bands.
+    regime_alpha, regime_colors
+        Visual tuning for the regime bands.
+    palette
+        Per-group palette spec (default ``"omicverse28"``).
+    legend, legend_kwargs
+        Show/customise the per-group legend.
+    title, xlabel, ylabel
+        Override the auto-derived axis labels.
+    xlim, ylim, figsize, ax, show, save
+        Standard finalize hooks.
+
+    Returns
+    -------
+    matplotlib.axes.Axes or None
+        ``None`` when ``show=True`` (the default); pass ``show=False``
+        to keep it and go on working on the figure.
+
+    Raises
+    ------
+    ValueError
+        Required modality / layers / result-table missing; threshold
+        ordering wrong; ``groupby`` column absent.
+    """
+    caller = "pl.ir_distribution"
+    _, _, _, _, _, per_group, keep, _ = _load_ri_summaries(
+        ldata, key=key, coverage_layer_pair=coverage_layer_pair,
+        groupby=groupby, min_coverage=min_coverage,
+        co_threshold=co_threshold, post_threshold=post_threshold,
+        caller=caller,
+    )
     groups = get_obs_column(ldata, groupby, kwarg_name="groupby")
     group_labels = [str(g) for g in ordered_categories(groups) if str(g) in per_group]
     if not group_labels:
         raise ValueError(
-            "pl.ir_kinetics(mode='distribution'): no groups overlap between "
-            f"obs[{groupby!r}] and the computed per-group ψ_RI dict."
+            f"{caller}: no groups overlap between obs[{groupby!r}] and "
+            "the computed per-group ψ_RI dict."
         )
     ax = prepare_ax(
         ax, figsize=figsize, frameon=True,
@@ -706,6 +629,166 @@ def _draw_distribution(
 
 
 # ---------------------------------------------------------------------------
+# Data prep
+# ---------------------------------------------------------------------------
+
+
+def _load_ri_summaries(
+    ldata: LongData,
+    *,
+    key: str,
+    coverage_layer_pair: tuple[str, str],
+    groupby: Optional[str],
+    min_coverage: int,
+    co_threshold: float,
+    post_threshold: float,
+    caller: str,
+):
+    """Validate inputs, fetch the :func:`sclr.tl.intron_retention` payload
+    and compute the per-event summaries every IR view starts from.
+
+    Returns ``(ev, results, incl_total, excl_total, mean_psi_all,
+    per_group, keep, event_ids)``; the vectors are aligned to the unique
+    ``event_id`` order of the result index and ``keep`` masks events at
+    or above ``min_coverage``.
+    """
+    if not (0.0 < co_threshold < post_threshold < 1.0):
+        raise ValueError(
+            f"{caller}: thresholds must satisfy "
+            "0 < co_threshold < post_threshold < 1; "
+            f"got co={co_threshold!r}, post={post_threshold!r}."
+        )
+    if "event" not in ldata.mod:
+        raise ValueError(f"{caller} requires modality 'event'.")
+    ev = ldata.mod["event"]
+    _, results = read_uns_payload(
+        ldata, key, caller=caller, modality="event",
+        hint="Run sclr.tl.intron_retention(...) first.",
+    )
+    if results.empty:
+        raise ValueError(
+            f"{caller}: mod['event'].uns[{key!r}]['results'] is empty."
+        )
+    if "event_id" not in results.index.names:
+        raise ValueError(
+            f"{caller}: result index must carry an 'event_id' level."
+        )
+    incl_total, excl_total, mean_psi_all, per_group = _compute_event_summaries(
+        ldata=ldata, ev=ev,
+        groupby=groupby,
+        coverage_layer_pair=coverage_layer_pair,
+        results_index=results.index,
+        caller=caller,
+    )
+    keep = (incl_total + excl_total) >= min_coverage
+    if not keep.any():
+        raise ValueError(
+            f"{caller}: no RI events pass min_coverage={min_coverage} "
+            "(the inclusion + exclusion total across cells). Re-run "
+            "tl.intron_retention or relax the threshold."
+        )
+    event_ids = np.asarray(results.index.get_level_values("event_id").unique())
+    return ev, results, incl_total, excl_total, mean_psi_all, per_group, keep, event_ids
+
+
+def _align_pair(
+    results: pd.DataFrame,
+    *,
+    group_a: Optional[str],
+    group_b: Optional[str],
+    event_ids: np.ndarray,
+    keep: np.ndarray,
+    effect_col: str,
+    pvalue_col: str,
+    pvalue_thresh: float,
+    effect_thresh: float,
+    caller: str,
+):
+    """Select the (group_a, group_b) result slice and align it to the
+    coverage-filtered event set.
+
+    Returns ``(common_ids, pos, eff, p, categories, ga, gb)`` where
+    ``pos`` indexes the summary vectors from :func:`_load_ri_summaries`.
+    """
+    sub, ga, gb = select_pair(results, group_a, group_b, caller=caller)
+    pair_ids = sub.index.get_level_values("event_id").to_numpy()
+    common_ids = pair_ids[np.isin(pair_ids, event_ids[keep])]
+    if common_ids.size == 0:
+        raise ValueError(
+            f"{caller}: no events overlap between tl.intron_retention "
+            f"results pair {(ga, gb)!r} and the coverage-filtered event set."
+        )
+    pos = pd.Index(event_ids).get_indexer(common_ids)
+    sub_aligned = sub.loc[common_ids]
+    eff = sub_aligned[effect_col].to_numpy(dtype=float)
+    p = sub_aligned[pvalue_col].to_numpy(dtype=float)
+    categories = categorize(
+        eff, p, pvalue_thresh=pvalue_thresh, effect_thresh=effect_thresh,
+    )
+    return common_ids, pos, eff, p, categories, ga, gb
+
+
+def _compute_event_summaries(
+    *,
+    ldata: LongData,
+    ev,
+    groupby: Optional[str],
+    coverage_layer_pair: tuple[str, str],
+    results_index: pd.MultiIndex,
+    caller: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, Optional[dict[str, np.ndarray]]]:
+    """For every RI event in ``results``: total coverage, mean ψ, per-group ψ.
+
+    Returns ``(incl_total, excl_total, mean_psi_all, per_group)``. Each
+    vector is aligned with the ordered ``event_id`` level of
+    ``results_index`` (i.e. ``unique()`` order).
+    """
+    inc_name, exc_name = coverage_layer_pair
+    if inc_name not in ev.layers or exc_name not in ev.layers:
+        raise ValueError(
+            f"{caller}: mod['event'] is missing layer(s) "
+            f"{coverage_layer_pair!r}; available: {sorted(ev.layers)}."
+        )
+    event_ids = list(results_index.get_level_values("event_id").unique())
+    missing = [e for e in event_ids if e not in ev.var_names]
+    if missing:
+        raise ValueError(
+            f"{caller}: {len(missing)} event(s) from the result table "
+            "are not in mod['event'].var_names — the modality has been "
+            f"reindexed. First few: {missing[:3]!r}."
+        )
+    col_idx = [ev.var_names.get_loc(e) for e in event_ids]
+    incl_block = _dense_cols(ev.layers[inc_name], col_idx)
+    excl_block = _dense_cols(ev.layers[exc_name], col_idx)
+    incl_total = incl_block.sum(axis=0)
+    excl_total = excl_block.sum(axis=0)
+
+    # Per-cell ψ — use the modality's .X directly so we get the same
+    # NaN-masking pp.compute_psi applied.
+    psi = np.asarray(ev.X)[:, col_idx].astype(np.float64)
+    with np.errstate(invalid="ignore"):
+        mean_psi_all = np.nanmean(psi, axis=0)
+
+    per_group: Optional[dict[str, np.ndarray]] = None
+    if groupby is not None:
+        groups = get_obs_column(ldata, groupby, kwarg_name="groupby").to_numpy()
+        per_group = {}
+        for g in pd.unique(groups):
+            mask = (groups == g)
+            if not mask.any():
+                continue
+            with np.errstate(invalid="ignore"):
+                per_group[str(g)] = np.nanmean(psi[mask], axis=0)
+    return incl_total, excl_total, mean_psi_all, per_group
+
+
+def _dense_cols(layer, col_idx: list[int]) -> np.ndarray:
+    """Slice ``layer[:, col_idx]`` and densify it to a float64 ndarray."""
+    sub = layer[:, col_idx]
+    return (sub.toarray() if sp.issparse(sub) else np.asarray(sub)).astype(np.float64)
+
+
+# ---------------------------------------------------------------------------
 # Shared utilities
 # ---------------------------------------------------------------------------
 
@@ -728,14 +811,14 @@ def _shade_regimes(
 
 
 def _resolve_event_labels(
-    ev, event_ids: np.ndarray, label_col: Optional[str],
+    ev, event_ids: np.ndarray, label_col: Optional[str], *, caller: str,
 ) -> list[str]:
     """Map event IDs to label strings, falling back to the raw ID on miss."""
     if label_col is None:
         return [str(e) for e in event_ids]
     if label_col not in ev.var.columns:
         raise ValueError(
-            f"pl.ir_kinetics: label_col={label_col!r} not in mod['event'].var; "
+            f"{caller}: label_col={label_col!r} not in mod['event'].var; "
             f"available: {list(ev.var.columns)[:8]}..."
         )
     series = ev.var[label_col]

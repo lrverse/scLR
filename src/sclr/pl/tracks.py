@@ -24,14 +24,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal, Optional, Sequence, Union
 
+import numpy as np
 import pandas as pd
+import scipy.sparse as sp
 
 import ggplot2_py as gg
 
 from ggtracks import GenomicMapper
 from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
-from sclr.pl._browser_helpers import compute_n_reads_per_tx
 from sclr.pl._utils import require_catalog, resolve_transcripts_for_gene
 from ggtracks import (
     geom_range,
@@ -48,6 +49,32 @@ def _exon_length(cat, tx_id: str) -> int:
     if ex.empty:
         return 0
     return int((ex["end"].astype(int) - ex["start"].astype(int) + 1).sum())
+
+
+def _n_reads_per_tx(
+    ldata: LongData,
+    *,
+    tx_ids: Sequence[str],
+    layer: Optional[str],
+) -> pd.Series:
+    """Sum per-transcript reads across all cells (``layer=None`` uses ``X``)."""
+    if "transcript" not in ldata.mod:
+        raise ValueError("pl.tracks: ldata has no transcript modality.")
+    tx_ad = ldata.mod["transcript"]
+    if layer is None:
+        X = tx_ad.X
+    else:
+        if layer not in tx_ad.layers:
+            raise ValueError(
+                f"pl.tracks: layer {layer!r} not found in "
+                f"mod['transcript'].layers (have: {list(tx_ad.layers)!r})."
+            )
+        X = tx_ad.layers[layer]
+    if sp.issparse(X):
+        totals = np.asarray(X.sum(axis=0)).ravel()
+    else:
+        totals = np.asarray(X).sum(axis=0)
+    return pd.Series(totals, index=tx_ad.var_names, dtype=float).reindex(list(tx_ids))
 
 
 def tracks(
@@ -270,7 +297,7 @@ def tracks(
     )
 
     if show_n_reads:
-        n_reads = compute_n_reads_per_tx(ldata, tx_ids=tx_ids, layer=n_reads_layer)
+        n_reads = _n_reads_per_tx(ldata, tx_ids=tx_ids, layer=n_reads_layer)
         right = float(mapper.genomic_extent[1])
         lab_rows = [
             {"x": right, "y": _ylabel(t), "label": n_reads_fmt.format(int(n_reads.get(t, 0)))}

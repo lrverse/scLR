@@ -187,11 +187,12 @@ def differential_coordination_networks(
     pos = spring_layout(nodes, edge_class, seed=layout_seed)
 
     fig, axes = plt.subplots(1, 2, figsize=figsize, sharex=True, sharey=True)
-    for side, (ax, label, sig_col) in enumerate(zip(
+    for ax, label, sig_col, z_col in zip(
         axes,
         (group_a, group_b),
         ("sig_a", "sig_b"),
-    )):
+        ("z_a", "z_b"),
+    ):
         sub = edge_class[edge_class[sig_col]]
         # Always draw all classified edges (greyed when not significant on this side).
         for _, e in edge_class.iterrows():
@@ -201,7 +202,7 @@ def differential_coordination_networks(
                 width = 0.3
             else:
                 color = _CLASS_EDGE_COLORS.get(cls, "#999999")
-                width = 0.4 + 0.4 * abs(float(e.get(f"z_{label}".lower().split('_')[-1] if False else 'a' if side == 0 else 'b')))
+                width = 0.4 + 0.4 * abs(float(e[z_col]))
             ax.plot(
                 (pos[e["feature1"]][0], pos[e["feature2"]][0]),
                 (pos[e["feature1"]][1], pos[e["feature2"]][1]),

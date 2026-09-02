@@ -684,8 +684,6 @@ def collect_read_event_matrix(
         molecule supported both sides). ``event_ids`` gives the column
         order, matching the requested ``events``.
     """
-    from sclr.bam.junction import _iter_introns
-
     cat = ldata.catalog
     if cat.events is None:
         raise ValueError(

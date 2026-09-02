@@ -39,7 +39,7 @@ from sclr.pl.editing import editing_pie, editing_track
 from sclr.pl.embed import umap
 from sclr.pl.gene_body_coverage import gene_body_coverage
 from sclr.pl.intra_read_coupling import intra_read_coupling_heatmap
-from sclr.pl.ir_kinetics import ir_kinetics
+from sclr.pl.ir_kinetics import ir_distribution, ir_kinetics, ir_paired
 from sclr.pl.isoform_coexpression import (
     isoform_coexpression_heatmap,
     isoform_coexpression_network,
@@ -93,7 +93,9 @@ __all__ = [
     "editing_track",
     "gene_body_coverage",
     "intra_read_coupling_heatmap",
+    "ir_distribution",
     "ir_kinetics",
+    "ir_paired",
     "isoform_coexpression_heatmap",
     "isoform_coexpression_network",
     "isoform_diversity_violin",
