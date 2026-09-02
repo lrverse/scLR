@@ -520,7 +520,7 @@ def ir_distribution(
     show_regimes: bool = True,
     regime_alpha: float = 0.12,
     regime_colors: tuple[str, str] = ("#a6cee3", "#fb9a99"),
-    palette: PaletteSpec = "omicverse28",
+    palette: PaletteSpec = "scLR28",
     legend: bool = True,
     legend_kwargs: Optional[Mapping] = None,
     title: Optional[str] = None,
@@ -563,7 +563,7 @@ def ir_distribution(
     regime_alpha, regime_colors
         Visual tuning for the regime bands.
     palette
-        Per-group palette spec (default ``"omicverse28"``).
+        Per-group palette spec (default ``"scLR28"``).
     legend, legend_kwargs
         Show/customise the per-group legend.
     title, xlabel, ylabel

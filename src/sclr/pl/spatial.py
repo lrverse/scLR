@@ -47,7 +47,7 @@ def spatial(
     layer: Optional[str] = None,
     use_squidpy: bool = False,
     cmap: CmapSpec = None,
-    palette: PaletteSpec = "omicverse28",
+    palette: PaletteSpec = "scLR28",
     size: float = 18.0,
     alpha: float = 1.0,
     vmin: Optional[float] = None,
@@ -108,9 +108,9 @@ def spatial(
         :func:`sclr.pl._palettes.resolve_cmap`. Default is ``"viridis"``.
     palette
         Categorical palette spec. Forwarded to
-        :func:`sclr.pl._palettes.resolve_palette`. The default is an
-        omicverse-inspired 28-color palette rather than matplotlib's
-        small tab10 cycle.
+        :func:`sclr.pl._palettes.resolve_palette`. The default is the
+        28-colour house palette rather than matplotlib's small tab10
+        cycle.
     size, alpha, vmin, vmax
         :meth:`Axes.scatter` parity. ``vmin`` / ``vmax`` clip the
         continuous-value range.
@@ -136,7 +136,7 @@ def spatial(
     sort_order
         Continuous-only. Draw lower values first so high-expression /
         high-score spots are not hidden by the background cloud. This
-        mirrors scanpy / omicverse embedding defaults.
+        mirrors scanpy's embedding default.
     frameon
         Hide spines + ticks when ``False`` (default — matches
         ``sc.pl.spatial(frameon=False)``).

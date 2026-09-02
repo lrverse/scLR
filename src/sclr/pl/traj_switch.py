@@ -72,7 +72,7 @@ def traj_switch_curves(
     line_width_dominant: float = 2.6,
     show_switch_point: bool = True,
     switch_point_kwargs: Optional[Mapping] = None,
-    palette: PaletteSpec = "omicverse28",
+    palette: PaletteSpec = "scLR28",
     dim_other_alpha: float = 0.45,
     annotate_significance: bool = True,
     significance_thresh: float = 0.05,
@@ -146,7 +146,7 @@ def traj_switch_curves(
         the line style.
     palette
         Anything :func:`sclr.pl._palettes.resolve_palette` accepts.
-        Default ``"omicverse28"`` gives plenty of contrast for the
+        Default ``"scLR28"`` gives plenty of contrast for the
         few-isoforms-per-gene case.
     dim_other_alpha
         Alpha applied to non-dominant transcript curves so the

@@ -249,3 +249,12 @@ class TestFilterJunctions:
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         with pytest.raises(ValueError):
             pp.filter_junctions(ld)
+
+    def test_container_var_follows_the_filter(self, ldata_full):
+        ldata_full.mod["junction"].var.iloc[:5, ldata_full.mod["junction"].var.columns.get_loc("novel")] = True
+        pp.filter_junctions(ldata_full, min_cells=0, min_counts=0, drop_novel=True)
+        assert ldata_full.n_vars == sum(ad.n_vars for ad in ldata_full.mod.values())
+        extra = ldata_full.mod["gene"].copy()
+        extra.var_names = "sr:" + extra.var_names
+        ldata_full.mod["gene_sr"] = extra   # a stale global var made this raise
+        assert "gene_sr" in ldata_full.mod

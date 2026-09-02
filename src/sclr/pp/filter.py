@@ -222,7 +222,7 @@ def filter_genes(
     )
     if whitelist_ir:
         keep_var |= _ir_whitelist(ldata, ad, ir_biotype_keywords)
-    _apply_var_mask(ad, keep_var, caller="filter_genes")
+    _apply_var_mask(ldata, ad, keep_var, caller="filter_genes")
     invalidate_qc(ldata, "gene", caller="pp.filter_genes")
     return ldata if copy else None
 
@@ -316,7 +316,7 @@ def filter_transcripts(
                 f"ldata.mirror_catalog_columns('transcript', [{sqanti_col!r}])"
             )
         keep_var &= ~ad.var[sqanti_col].astype(str).isin(drop_sqanti).to_numpy()
-    _apply_var_mask(ad, keep_var, caller="filter_transcripts")
+    _apply_var_mask(ldata, ad, keep_var, caller="filter_transcripts")
     invalidate_qc(ldata, "transcript", caller="pp.filter_transcripts")
     return ldata if copy else None
 
@@ -393,7 +393,7 @@ def filter_junctions(
             jc, "novel", modality="junction",
             caller="filter_junctions", kwarg="drop_novel=True",
         )
-    _apply_var_mask(jc, keep_var, caller="filter_junctions")
+    _apply_var_mask(ldata, jc, keep_var, caller="filter_junctions")
     invalidate_qc(ldata, "junction", caller="pp.filter_junctions")
     return ldata if copy else None
 
@@ -493,13 +493,17 @@ def _apply_obs_mask(
     ldata.update()
 
 
-def _apply_var_mask(ad: AnnData, mask: np.ndarray, *, caller: str) -> None:
+def _apply_var_mask(
+    ldata: LongData, ad: AnnData, mask: np.ndarray, *, caller: str,
+) -> None:
     """Drop the features corresponding to ``mask == False`` from one AnnData.
 
     A mask that keeps everything short-circuits — ``_inplace_subset_var``
     would otherwise rebuild ``X`` and every layer to produce the same object.
     A mask that keeps nothing raises instead of leaving a zero-feature
-    modality for a downstream tool to trip over.
+    modality for a downstream tool to trip over. ``ldata.update()`` then
+    refreshes the container's global ``var``: left stale, the next modality
+    assignment makes MuData see a filter and a rename at once and refuse.
     """
     n_keep = int(mask.sum())
     if n_keep == mask.size:
@@ -509,6 +513,7 @@ def _apply_var_mask(ad: AnnData, mask: np.ndarray, *, caller: str) -> None:
             f"{caller} removed all {mask.size} features; loosen its thresholds."
         )
     ad._inplace_subset_var(mask)
+    ldata.update()
 
 
 def _require_obs_col(ad: AnnData, col: str, threshold_kw: str) -> None:

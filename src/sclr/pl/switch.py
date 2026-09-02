@@ -57,7 +57,7 @@ def switch_plot(
     bin_strategy: Literal["deciles", "equal_width", "equal_count"] = "deciles",
     layer: str = "proportion",
     style: StyleT = "auto",
-    palette: PaletteSpec = "omicverse28",
+    palette: PaletteSpec = "scLR28",
     show_dominant_trace: bool = True,
     dominant_trace_kwargs: Optional[Mapping] = None,
     annotate_dominant_in_legend: bool = True,

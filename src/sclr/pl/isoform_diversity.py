@@ -36,7 +36,7 @@ def isoform_diversity_violin(
     gene: Optional[str] = None,
     layer: str = "isoform_entropy",
     obs_col: str = "isoform_entropy_mean",
-    palette: PaletteSpec = "omicverse28",
+    palette: PaletteSpec = "scLR28",
     showmedians: bool = True,
     ax: Optional[Axes] = None,
     show: bool = True,

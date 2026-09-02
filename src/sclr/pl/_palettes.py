@@ -42,12 +42,11 @@ DEFAULT_20: tuple[str, ...] = (
     "#c49c94", "#f7b6d2", "#c7c7c7", "#dbdb8d", "#9edae5",
 )
 
-# Omicverse-style qualitative palettes. These are intentionally more
-# spacious than tab10/tab20 for biological categories such as regions,
-# clusters, isoforms, and cell states. The first 28 colors mirror
-# omicverse.pl._palette.sc_color; the 56-color extension follows its
-# high-separation palette for larger atlases.
-OMICVERSE_28: tuple[str, ...] = (
+# The house qualitative palettes: 28 colours for biological categories
+# such as regions, clusters, isoforms and cell states, and a 56-colour
+# high-separation extension for larger atlases.
+# Palettes are adaptive from https://github.com/omicverse/omicverse.
+SCLR_28: tuple[str, ...] = (
     "#1F577B", "#A56BA7", "#E0A7C8", "#7CBB5F", "#368650",
     "#01A0A7", "#75C8CC", "#E069A6", "#941456", "#FCBC10",
     "#EF7B77", "#279AD7", "#F0EEF0", "#EAEFC5", "#A499CC",
@@ -56,7 +55,7 @@ OMICVERSE_28: tuple[str, ...] = (
     "#A89C92", "#FEE00C", "#FEF2A1",
 )
 
-OMICVERSE_56: tuple[str, ...] = (
+SCLR_56: tuple[str, ...] = (
     "#d60000", "#8c3bff", "#018700", "#00acc6", "#97ff00", "#ff7ed1",
     "#6b004f", "#ffa52f", "#00009c", "#857067", "#004942", "#4f2a00",
     "#00fdcf", "#bcb6ff", "#95b379", "#bf03b8", "#2466a1", "#280041",
@@ -82,10 +81,8 @@ VOLCANO_5: tuple[str, ...] = (
 NAMED_PALETTES: dict[str, tuple[str, ...]] = {
     "default20": DEFAULT_20,
     "scLR20": DEFAULT_20,
-    "omicverse28": OMICVERSE_28,
-    "omicverse56": OMICVERSE_56,
-    "scLR28": OMICVERSE_28,
-    "scLR56": OMICVERSE_56,
+    "scLR28": SCLR_28,
+    "scLR56": SCLR_56,
     "volcano5": VOLCANO_5,
 }
 

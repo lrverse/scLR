@@ -31,7 +31,7 @@ from sclr.pl._coords import mapper_from_gene
 from lrdata import LongData
 from sclr._resolvers import gene_modality
 from sclr.pl._utils import require_catalog
-from ggtracks import scale_x_genomic, theme_tracks, PUB_BASE_SIZE
+from ggtracks import scale_x_genomic, theme_tracks, track_palettes, PUB_BASE_SIZE
 from ggtracks import finalize_gg, natural_height
 
 
@@ -104,8 +104,8 @@ def coverage(
     cb_tag, ub_tag, min_mapq
         See :func:`sclr.bam.recover_editing_from_bam`.
     color
-        ``{cluster_label -> matplotlib color}``. When None, matplotlib
-        cycles through ``tab10``.
+        ``{cluster_label -> colour}`` for the panel fills. ``None`` takes
+        one colour per panel from ggtracks' ``"ggtracks"`` palette.
     same_y
         When True, all panels share the same y-axis range. When False
         (default) each panel is auto-scaled (``free_y`` facets).
@@ -198,7 +198,10 @@ def coverage(
     cov_df["panel"] = pd.Categorical(cov_df["panel"], categories=labels, ordered=True)
     badge_df["panel"] = pd.Categorical(badge_df["panel"], categories=labels, ordered=True)
 
-    fill_values = color if color is not None else None
+    fill_values = (
+        color if color is not None
+        else dict(zip(labels, track_palettes("ggtracks", n=len(labels))))
+    )
     yscale = "fixed" if same_y else "free_y"
     ylab = "coverage" if normalize is None else str(normalize)
     p = (
@@ -213,8 +216,7 @@ def coverage(
         + gg.labs(title=gene, x="Genomic position", y=ylab)
         + theme_tracks(base_size)
     )
-    if fill_values:
-        p = p + gg.scale_fill_manual(values=fill_values)
+    p = p + gg.scale_fill_manual(values=fill_values)
     return finalize_gg(p, save=save, height=natural_height(p) + 0.5 * n_panels)
 
 

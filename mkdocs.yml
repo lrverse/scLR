@@ -5,13 +5,9 @@ repo_url: https://github.com/jefferyUstc/scLR
 repo_name: jefferyUstc/scLR
 edit_uri: edit/main/docs/
 docs_dir: docs
-# Build-time helpers, not content. mkdocs-jupyter renders ``.py`` as
-# notebook-style pages, so without this they ship as two stray pages.
 exclude_docs: |
   gen_ref_pages.py
   griffe_rest_roles.py
-# Flat ``page.html`` files (not ``page/index.html``) so the built site also
-# opens straight off the filesystem, matching lrdata.
 use_directory_urls: false
 
 theme:
@@ -51,9 +47,6 @@ plugins:
   - literate-nav:
       nav_file: SUMMARY.md
   - section-index
-  # Notebooks are rendered from their stored outputs and never executed:
-  # they read demo data over an OAK symlink that a docs build must not
-  # depend on, and several need the [bam] extra plus real BAMs.
   - mkdocs-jupyter:
       execute: false
       include_source: false
@@ -78,14 +71,6 @@ plugins:
             signature_crossrefs: true
             extensions:
               - docs/griffe_rest_roles.py:ReSTRoles
-          # Once lrdata's site is actually published, add its inventory
-          # here so LongData / TranscriptCatalog references become links
-          # instead of plain code spans:
-          #   inventories:
-          #     - url: https://jefferyUstc.github.io/lrdata/objects.inv
-          # It is commented out rather than left in because an
-          # unreachable inventory is a hard error under --strict, and
-          # nothing publishes that site yet.
 
 markdown_extensions:
   - admonition
@@ -103,6 +88,7 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Tutorials:
+      - Building an .h5lr from raw matrices: tutorials/build_h5lr_tutorial.ipynb
       - Isoform analysis walkthrough: tutorials/CBS2_tutorial.ipynb
       - BAM-derived modalities: tutorials/BAM_tutorial.ipynb
       - Genome-browser tracks: tutorials/tracks_grammar_tutorial.ipynb

@@ -300,7 +300,7 @@ def apa_pie(
     aggregate: PieAggregate = "sum",
     donut: bool = False,
     donut_width: float = 0.35,
-    palette: PaletteSpec = "omicverse28",
+    palette: PaletteSpec = "scLR28",
     ncols: int = 3,
     annotate: bool = True,
     annotate_threshold: float = 0.05,

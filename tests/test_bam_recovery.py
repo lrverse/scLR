@@ -78,21 +78,21 @@ def ldata3(cell_names_3):
 # ---------------------------------------------------------------------------
 
 
-def _make_header():
+def _make_header(ref_name=REF_NAME):
     return {
         "HD": {"VN": "1.6", "SO": "coordinate"},
-        "SQ": [{"SN": REF_NAME, "LN": REF_LEN}],
+        "SQ": [{"SN": ref_name, "LN": REF_LEN}],
     }
 
 
-def _write_bam(path, reads_data):
+def _write_bam(path, reads_data, *, ref_name=REF_NAME):
     """Write reads to a coordinate-sorted, indexed BAM.
 
     Each item in ``reads_data`` is a kwargs dict for
     ``_make_read``. Reads are sorted by ``reference_start`` before
     writing.
     """
-    header = _make_header()
+    header = _make_header(ref_name)
     reads = [_make_read(**rd) for rd in reads_data]
     reads.sort(key=lambda r: r.reference_start)
     with pysam.AlignmentFile(str(path), "wb", header=header) as bf:
@@ -460,6 +460,111 @@ def test_derive_junction_matrix_discovers(ldata3, junction_bam):
     assert int(ad.var["start"].iloc[0]) == 251
     assert int(ad.var["end"].iloc[0]) == 350
     assert ad.var_names[0] == "chr1:251-350:+"
+
+
+@pytest.fixture
+def junction_bam_bare_contig(tmp_path):
+    """One spliced read on a BAM whose contig is ``1`` rather than ``chr1``."""
+    reads = [dict(name="j0", seq="A" * 100, ref_start_0based=200,
+                  cigar="50M100N50M", cb="cell_0001", ub="U1")]
+    return _write_bam(tmp_path / "junc_bare.bam", reads, ref_name="1")
+
+
+def test_derive_junction_matrix_supplied_set_follows_its_chrom_names(
+    ldata3, junction_bam_bare_contig,
+):
+    ldata3.add_bam(str(junction_bam_bare_contig), sample_name="sample1")
+    jc = pd.DataFrame(
+        {"chrom": ["chr1"], "start": [251], "end": [350], "strand": ["+"]},
+        index=["chr1:251-350:+"],
+    )
+    ad = bam.derive_junction_matrix(ldata3, junctions=jc, write=False)
+    assert list(ad.var_names) == ["chr1:251-350:+"]
+    assert int(ad.X.sum()) == 1
+
+
+def test_derive_junction_matrix_catalog_table_round_trips_to_h5lr(
+    ldata3, junction_bam, tmp_path,
+):
+    from lrdata import read_h5lr, write_h5lr
+
+    ldata3.add_bam(str(junction_bam), sample_name="sample1")
+    jc = pd.DataFrame(
+        {"chrom": ["chr1"], "start": [251], "end": [350], "strand": ["+"],
+         "gene_id": ["GENE_A"], "gene_ids_all": [["GENE_A", "GENE_B"]]},
+        index=["chr1:251-350:+"],
+    )
+    ad = bam.derive_junction_matrix(ldata3, junctions=jc, write=True)
+    assert "gene_ids_all" not in ad.var.columns   # list-valued: catalog-only
+    assert ad.var.loc["chr1:251-350:+", "gene_id"] == "GENE_A"
+    write_h5lr(tmp_path / "jc.h5lr", ldata3)
+    back = read_h5lr(tmp_path / "jc.h5lr")
+    assert list(back.mod["junction"].var_names) == ["chr1:251-350:+"]
+
+
+@pytest.fixture
+def straddling_molecule_bam(tmp_path):
+    """One molecule (cell_0001 / U1) whose two reads share the intron
+    1101-1200 but start on either side of position 1000."""
+    reads = [
+        dict(name="a", seq="A" * 950, ref_start_0based=200,
+             cigar="900M100N50M", cb="cell_0001", ub="U1"),
+        dict(name="b", seq="A" * 100, ref_start_0based=1050,
+             cigar="50M100N50M", cb="cell_0001", ub="U1"),
+        dict(name="c", seq="A" * 100, ref_start_0based=1050,
+             cigar="50M100N50M", cb="cell_0002", ub="U2"),
+    ]
+    return _write_bam(tmp_path / "straddle.bam", reads)
+
+
+def test_derive_junction_matrix_parallel_windows_vote_once_per_molecule(
+    ldata3, straddling_molecule_bam, monkeypatch,
+):
+    from sclr.bam import junction as jmod
+
+    monkeypatch.setattr(jmod, "_WINDOW_BP", 1000)  # reads a and b fall in different windows
+    ldata3.add_bam(str(straddling_molecule_bam), sample_name="sample1")
+    ad = bam.derive_junction_matrix(ldata3, n_jobs=2, write=False)
+    assert list(ad.var_names) == ["chr1:1101-1200:+"]
+    counts = np.asarray(ad.X.todense()).ravel()
+    cells = list(ad.obs_names)
+    assert counts[cells.index("cell_0001-1")] == 1
+    assert counts[cells.index("cell_0002-1")] == 1
+    assert ad.uns["recover_metrics"]["reads_used"] == 3
+
+
+def test_derive_junction_matrix_min_reads_per_umi_counts_reads_per_molecule(
+    ldata3, straddling_molecule_bam,
+):
+    ldata3.add_bam(str(straddling_molecule_bam), sample_name="sample1")
+    ad = bam.derive_junction_matrix(ldata3, min_reads_per_umi=2, write=False)
+    counts = np.asarray(ad.X.todense()).ravel()
+    cells = list(ad.obs_names)
+    assert counts[cells.index("cell_0001-1")] == 1  # two reads
+    assert counts[cells.index("cell_0002-1")] == 0  # one read
+    assert ad.uns["recover_metrics"]["umi_below_min_reads"] == 1
+
+
+def test_derive_junction_matrix_supplied_set_unmatched_chroms_raise(
+    ldata3, junction_bam_bare_contig,
+):
+    ldata3.add_bam(str(junction_bam_bare_contig), sample_name="sample1")
+    jc = pd.DataFrame(
+        {"chrom": ["chrZ"], "start": [251], "end": [350], "strand": ["+"]},
+        index=["chrZ:251-350:+"],
+    )
+    with pytest.raises(ValueError, match="none of the junction chromosomes"):
+        bam.derive_junction_matrix(ldata3, junctions=jc, write=False)
+
+
+def test_derive_junction_matrix_discovery_follows_catalog_chrom_names(
+    ldata3, junction_bam_bare_contig, minimal_catalog,
+):
+    ldata3.catalog = minimal_catalog  # its genes sit on "chr1"
+    ldata3.add_bam(str(junction_bam_bare_contig), sample_name="sample1")
+    ad = bam.derive_junction_matrix(ldata3, write=False)
+    assert list(ad.var_names) == ["chr1:251-350:+"]
+    assert str(ad.var["chrom"].iloc[0]) == "chr1"
 
 
 def test_derive_junction_matrix_with_supplied_set(ldata3, junction_bam):

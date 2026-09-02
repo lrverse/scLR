@@ -34,11 +34,13 @@ from lrdata import LongData
 from sclr.pl._utils import require_catalog
 from ggtracks import (
     Track, plot_tracks, geom_range, geom_intron, geom_junction, to_intron,
-    PUB_BASE_SIZE,
+    track_palettes, PUB_BASE_SIZE,
 )
 from sclr.pl.tracks import _exon_length
 from sclr.pl.junction import _junctions_for_gene, _group_counts, _junction_df
 
+_FEATURE_FILL = {"CDS": FEATURE_COLOURS["cds"], "UTR": FEATURE_COLOURS["exon"],
+                 "exon": FEATURE_COLOURS["signal"]}
 _VALID_PANELS = ("tracks", "sashimi", "coverage")
 _DEFAULT_PANELS = ("sashimi", "tracks")
 
@@ -86,6 +88,10 @@ def _gene_model_track(cat, gene, *, height_per_tx=0.35):
     if not intr_df.empty:
         layers.append(geom_intron(gg.aes(xstart="xstart", xend="xend", y="y", strand="strand"),
                                   data=intr_df, inherit_aes=False, colour=FEATURE_COLOURS["intron"]))
+    present = {f for d in (full_df, utr_df) if not d.empty for f in d["feature"].unique()}
+    layers.append(gg.scale_fill_manual(
+        values={k: v for k, v in _FEATURE_FILL.items() if k in present}, name="feature",
+    ))
     n_tx = max(len(tx_ids), 1)
     return layers, max(0.16 * n_tx + 0.2, 0.4)
 
@@ -137,11 +143,12 @@ def _coverage_track(ldata, gene, groupby, mapper, *, n_bins, normalize, cb_tag, 
                                   "track": str(label)}))
     cov = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
     tracks = []
-    for label in labels:
+    for label, colour in zip(labels, track_palettes("ggtracks", n=len(labels))):
         sub = cov[cov["track"] == str(label)]
         tracks.append(Track(
             str(label),
-            [gg.geom_area(gg.aes(x="x", y="depth", fill="grp"), data=sub, alpha=0.85)],
+            [gg.geom_area(gg.aes(x="x", y="depth", fill="grp"), data=sub, alpha=0.85),
+             gg.scale_fill_manual(values={str(label): colour}, guide="none")],
             height=0.5, new_scale="fill",
         ))
     return tracks

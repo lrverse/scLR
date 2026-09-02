@@ -1,6 +1,6 @@
 """Parity / behaviour tests for :func:`sclr.tl.wnn` against the
-pyWNN reference (``omicverse/external/graphvelo/mo.py``,
-re-implementing Dylan Kotliar's pyWNN of Hao et al. 2021 Seurat v4).
+pyWNN reference (Dylan Kotliar's ``github.com/dylkot/pyWNN``, the
+Python implementation of Hao et al. 2021 Seurat v4 WNN).
 
 Two layers, following the DIE / SCASL pattern:
 
@@ -50,7 +50,7 @@ class _OraclePyWNN:
     using only numpy + sklearn — no calls into ``sclr._stats._wnn``.
 
     The names match the upstream pyWNN attributes so a reader can
-    cross-reference ``omicverse/external/graphvelo/mo.py``.
+    cross-reference ``pyWNN.py`` line by line.
     """
 
     def __init__(self, emb1, emb2, n_neighbors, n_neighbors_inner, n_neighbors_bw):

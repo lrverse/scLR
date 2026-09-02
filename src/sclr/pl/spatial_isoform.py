@@ -232,7 +232,7 @@ def spatial_isoform_pie(
     pie_scale: float = 0.45,
     overlay_image: bool = False,
     image_alpha: float = 0.5,
-    palette: PaletteSpec = "omicverse28",
+    palette: PaletteSpec = "scLR28",
     invert_y: bool = False,
     background_color: str = "#d9d9d9",
     background_size: float = 2.0,
@@ -269,8 +269,8 @@ def spatial_isoform_pie(
     overlay_image, image_alpha
         Tissue image overlay (Visium uns['spatial']).
     palette
-        Palette for slice colors. The default follows omicverse's
-        larger qualitative palette so top-K isoforms remain distinct.
+        Palette for slice colors. The default is the 28-colour house
+        palette, so top-K isoforms remain distinct.
     invert_y
         Invert the y-axis for image-coordinate conventions.
     background_color, background_size

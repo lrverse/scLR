@@ -3,8 +3,7 @@
 Faithful Python port of Dylan Kotliar's pyWNN
 (``github.com/dylkot/pyWNN``, MIT-licensed; the canonical Python
 implementation of Hao et al. 2021, *Cell*, "Integrated analysis of
-multimodal single-cell data" — Seurat v4 WNN), adapted from
-``omicverse/external/graphvelo/mo.py``. Two changes over the
+multimodal single-cell data" — Seurat v4 WNN). Two changes over the
 upstream reference:
 
 1. **k-modality generalisation.** The upstream implementation hard

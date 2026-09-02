@@ -42,7 +42,7 @@ def isoform_heatmap_percell(
     cluster_within_groups: bool = True,
     max_cells_per_group: int = 200,
     cmap: str = "viridis",
-    palette: PaletteSpec = "omicverse28",
+    palette: PaletteSpec = "scLR28",
     group_color_band: bool = True,
     random_state: int = 0,
     show: bool = True,
