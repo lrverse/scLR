@@ -47,15 +47,39 @@ class BamContext:
     """Pre-resolved bookkeeping shared by every BAM walker.
 
     Construct via :func:`resolve_bam_context` — never instantiate directly.
+
+    The barcode → cell lookup is **scoped per BAM** (``bc_by_path`` /
+    :meth:`bc_map_for`), not global: two samples routinely reuse the same
+    10x / Visium barcode whitelist, so after :func:`sclr.concat` the same
+    ``raw_barcode`` names a different cell in each sample. Which BAM a read
+    comes from is what disambiguates it, and ``obs[sample_col]`` +
+    ``ldata.bams`` record exactly that. A collision *within* one BAM's own
+    cell set is still ambiguous and still raises.
     """
 
-    paths: list[str]
+    paths: list[str]  # unique BAM paths, in first-seen slice order
     cells: list[str]
     cell_to_idx: dict[str, int]
     n_cells: int
-    bam_bc_to_cell: dict[str, str]
+    bc_by_path: dict[str, dict[str, str]]
     sample_col: str
     slices: list[BamSlice]  # raw slices for per-sample iteration
+
+    def bc_map_for(self, path: str) -> dict[str, str]:
+        """The ``{raw_barcode -> obs_name}`` map for one BAM's own cells.
+
+        Walkers must match a read only against the map of the BAM the read
+        came from — matching against another BAM's map (or a global one)
+        would mis-assign reads whenever samples share barcode strings.
+        """
+        try:
+            return self.bc_by_path[str(path)]
+        except KeyError:
+            known = list(self.bc_by_path)
+            raise ValueError(
+                f"BamContext.bc_map_for: {path!r} is not one of this "
+                f"context's BAMs ({known!r}). Pass a path from ctx.paths."
+            ) from None
 
 
 def resolve_bam_slices(
@@ -170,6 +194,11 @@ def resolve_bam_context(
             with open_bam(path, ...) as bh:
                 ...
 
+    A multi-sample container (e.g. from :func:`sclr.concat`) is fully
+    supported: each BAM gets its own barcode map covering only the cells
+    whose ``obs[sample_col]`` points at it, so barcodes recycled across
+    samples (the norm for 10x / Visium sections) resolve unambiguously.
+
     Parameters
     ----------
     ldata
@@ -184,19 +213,38 @@ def resolve_bam_context(
     ------
     ValueError
         BAM provenance or ``raw_barcode`` column is missing;
-        ``cells`` contains entries not in ``ldata.obs``.
+        ``cells`` contains entries not in ``ldata.obs``; two cells
+        assigned to the **same** BAM share a raw barcode (that read
+        really is ambiguous).
     """
     slices = resolve_bam_slices(ldata, sample_col=sample_col, cells=cells)
-    paths = [s.path for s in slices]
     cell_list = list(gene_modality(ldata).obs_names) if cells is None else list(cells)
-    from sclr.bam._bc import build_bam_bc_to_cell_from_obs
-    bam_bc_to_cell = build_bam_bc_to_cell_from_obs(ldata.obs, cells=cell_list)
+    from sclr.bam._bc import build_bam_bc_to_cell
+
+    # One barcode map per BAM, over every slice pointing at it.
+    paths: list[str] = []
+    grouped: dict[str, tuple[list[str], list[str]]] = {}
+    for s in slices:
+        if s.path not in grouped:
+            paths.append(s.path)
+            grouped[s.path] = ([], [])
+        grouped[s.path][0].extend(s.cells)
+        grouped[s.path][1].extend(s.raw_barcodes)
+    bc_by_path: dict[str, dict[str, str]] = {}
+    for path, (path_cells, path_raws) in grouped.items():
+        try:
+            bc_by_path[path] = build_bam_bc_to_cell(path_cells, path_raws)
+        except ValueError as err:
+            raise ValueError(
+                f"resolve_bam_context: cells assigned to BAM {path!r} are "
+                f"ambiguous — {err}"
+            ) from err
     return BamContext(
         paths=paths,
         cells=cell_list,
         cell_to_idx={c: i for i, c in enumerate(cell_list)},
         n_cells=len(cell_list),
-        bam_bc_to_cell=bam_bc_to_cell,
+        bc_by_path=bc_by_path,
         sample_col=sample_col,
         slices=slices,
     )

@@ -132,7 +132,7 @@ def derive_junction_matrix(
             strand=(junctions["strand"].to_numpy() == "-").astype(np.int8),
         )
     scan = _Scan(
-        bam_bc_to_cell=ctx.bam_bc_to_cell,
+        bam_bc_to_cell=ctx.bc_by_path,
         cell_to_idx=ctx.cell_to_idx,
         cb_tag=cb_tag, ub_tag=ub_tag,
         min_mapq=min_mapq, min_intron_size=min_intron_size,
@@ -378,7 +378,7 @@ class _BamLayout:
 class _Scan:
     """Everything a worker needs; sent once per worker, never per window."""
 
-    bam_bc_to_cell: dict[str, str]
+    bam_bc_to_cell: dict[str, dict[str, str]]  # per BAM path (see BamContext)
     cell_to_idx: dict[str, int]
     cb_tag: str
     ub_tag: str
@@ -467,7 +467,7 @@ def _scan_window(task: tuple[str, str, int, int]) -> _WindowResult:
     n_reads = n_spliced = n_not_in_set = 0
 
     for read, cell, umi in iter_reads(
-        bh, bam_bc_to_cell=scan.bam_bc_to_cell, region=(contig, start, end),
+        bh, bam_bc_to_cell=scan.bam_bc_to_cell[path], region=(contig, start, end),
         min_mapq=scan.min_mapq, drop_no_umi=True,
     ):
         if read.reference_start < start:

@@ -183,6 +183,96 @@ class TestHarmonizeIds:
         with pytest.raises(ValueError, match="not present"):
             pp.harmonize_ids(ld, modalities=["bogus"])
 
+    def test_symbol_like_ids_not_treated_as_versioned(self):
+        """GENCODE clone-based gene symbols (e.g. ``AC079680.2``) end in
+        ``.<digit>`` just like a versioned Ensembl accession, but two such
+        symbols are distinct genes, not two versions of one gene — a
+        Space Ranger ``gene_sr`` reference regularly mixes both styles in
+        one modality. The default transform must leave the symbol-style
+        ids alone and only strip real ``ENS...`` version suffixes,
+        otherwise unrelated genes get silently summed together
+        (reproduces a real corruption seen concatenating two SiT samples).
+        """
+        cells = [f"c{i}" for i in range(3)]
+        X = sp.csr_matrix(
+            np.array([[1, 10, 100], [2, 20, 200], [3, 30, 300]], dtype=float)
+        )
+        gene_sr = AnnData(
+            X=X, obs=pd.DataFrame(index=cells),
+            var=pd.DataFrame(
+                index=["ENSG01.1", "AC079680.2", "AC079680.1"]
+            ),
+        )
+        ld = LongData({"gene_sr": gene_sr})
+        pp.harmonize_ids(ld)
+        # the real accession lost its version; the two distinct clone-based
+        # symbols survive untouched and unmerged
+        assert list(ld.mod["gene_sr"].var_names) == [
+            "ENSG01", "AC079680.2", "AC079680.1",
+        ]
+        gx = ld.mod["gene_sr"].X
+        gx = gx.toarray() if sp.issparse(gx) else np.asarray(gx)
+        np.testing.assert_array_equal(gx, X.toarray())
+
+    def test_var_foreign_key_columns_are_rewritten(self):
+        """``transcript.var['gene_id']`` points at gene ids the catalog is
+        rewritten under, so the same transform has to reach it. Leaving it
+        versioned while the catalog and the gene modality go bare is silent:
+        nothing raises, but ``resolve_gene_groups`` (which backs
+        ``tl.dtu`` / ``tl.die``) then groups transcripts by ids no gene
+        modality or catalog holds. Reproduces what a versioned SiT build
+        looked like after ``harmonize_ids``.
+        """
+        cells = [f"c{i}" for i in range(3)]
+
+        def mat(n):
+            return sp.csr_matrix(np.ones((len(cells), n), dtype=float))
+
+        gene = AnnData(
+            X=mat(2), obs=pd.DataFrame(index=cells),
+            var=pd.DataFrame(index=["ENSMUSG01.3", "ENSMUSG02.1"]),
+        )
+        tx = AnnData(
+            X=mat(3), obs=pd.DataFrame(index=cells),
+            var=pd.DataFrame(
+                {"gene_id": pd.Categorical(
+                    ["ENSMUSG01.3", "ENSMUSG01.3", "ENSMUSG02.1"]
+                )},
+                index=["ENSMUST01.2", "ENSMUST02.1", "ENSMUST03.4"],
+            ),
+        )
+        ld = LongData({"gene": gene, "transcript": tx})
+        pp.harmonize_ids(ld)
+
+        assert list(ld.mod["gene"].var_names) == ["ENSMUSG01", "ENSMUSG02"]
+        assert list(ld.mod["transcript"].var_names) == [
+            "ENSMUST01", "ENSMUST02", "ENSMUST03",
+        ]
+        gene_id = ld.mod["transcript"].var["gene_id"]
+        assert list(gene_id) == ["ENSMUSG01", "ENSMUSG01", "ENSMUSG02"]
+        # the column stays categorical, and every value resolves to a gene
+        assert isinstance(gene_id.dtype, pd.CategoricalDtype)
+        assert set(gene_id) <= set(ld.mod["gene"].var_names)
+
+    def test_var_foreign_key_preserves_missing_values(self):
+        """A ``gene_id`` that is NaN / empty is not an id — pass it through
+        rather than stringifying it into a bogus feature id."""
+        cells = [f"c{i}" for i in range(2)]
+        tx = AnnData(
+            X=sp.csr_matrix(np.ones((2, 3), dtype=float)),
+            obs=pd.DataFrame(index=cells),
+            var=pd.DataFrame(
+                {"gene_id": ["ENSMUSG01.3", np.nan, ""]},
+                index=["ENSMUST01.2", "ENSMUST02.1", "ENSMUST03.4"],
+            ),
+        )
+        ld = LongData({"transcript": tx})
+        pp.harmonize_ids(ld)
+        out = list(ld.mod["transcript"].var["gene_id"])
+        assert out[0] == "ENSMUSG01"
+        assert out[1] is np.nan or pd.isna(out[1])
+        assert out[2] == ""
+
 
 class TestQualifyModalityIds:
     def test_prefixes_only_target_modality(self, ldata):

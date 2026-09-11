@@ -581,3 +581,130 @@ def test_derive_junction_matrix_with_supplied_set(ldata3, junction_bam):
     i1 = cells.index(CELLS[0])
     assert counts[i1, 0] == 1  # observed
     assert counts[i1, 1] == 0  # not in BAM
+
+
+# ---------------------------------------------------------------------------
+# Multi-sample containers whose samples recycle the same barcodes
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def ldata_recycled():
+    """Two cells from two samples sharing one raw barcode.
+
+    The 10x / Visium barcode whitelist is per-assay, not per-sample, so two
+    sections concatenated with :func:`sclr.concat` routinely carry the same
+    ``raw_barcode`` for different physical cells — ``obs[sample_col]`` +
+    ``ldata.bams`` are what disambiguate them.
+    """
+    cells = ["cell_0001-S1", "cell_0001-S2"]
+    obs = pd.DataFrame(index=cells)
+    gene_ad = AnnData(
+        X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
+        obs=obs,
+        var=pd.DataFrame(index=["GENE_A"]),
+    )
+    tx_ad = AnnData(
+        X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
+        obs=obs.copy(),
+        var=pd.DataFrame(index=["ENST_A"]),
+    )
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad})
+    ld.obs["raw_barcode"] = ["cell_0001", "cell_0001"]
+    return ld
+
+
+def _two_sample_bams(tmp_path, *, reads_s1, reads_s2):
+    p1 = _write_bam(tmp_path / "s1.bam", reads_s1)
+    p2 = _write_bam(tmp_path / "s2.bam", reads_s2)
+    return p1, p2
+
+
+def test_bam_context_builds_per_path_maps(ldata_recycled, tmp_path):
+    """Same barcode, two BAMs → two scoped maps, no global collision."""
+    p1, p2 = _two_sample_bams(
+        tmp_path,
+        reads_s1=[dict(name="r0", seq="A" * 50, ref_start_0based=100,
+                       cigar="50M", cb="cell_0001", ub="U1")],
+        reads_s2=[dict(name="r0", seq="A" * 50, ref_start_0based=100,
+                       cigar="50M", cb="cell_0001", ub="U1")],
+    )
+    ldata_recycled.add_bam(str(p1), sample_name="S1", cells=["cell_0001-S1"])
+    ldata_recycled.add_bam(str(p2), sample_name="S2", cells=["cell_0001-S2"])
+    ctx = bam.resolve_bam_context(ldata_recycled)
+    assert ctx.bc_map_for(str(p1)) == {"cell_0001": "cell_0001-S1"}
+    assert ctx.bc_map_for(str(p2)) == {"cell_0001": "cell_0001-S2"}
+    with pytest.raises(ValueError, match="not one of this"):
+        ctx.bc_map_for("/nonexistent.bam")
+
+
+def test_recycled_barcodes_junction_counts_land_per_sample(ldata_recycled, tmp_path):
+    """S1's BAM has 1 molecule over the junction, S2's has 2 — each sample's
+    reads must be matched only against its own cells, never the other's."""
+    junc = dict(seq="A" * 100, ref_start_0based=200, cigar="50M100N50M",
+                cb="cell_0001")
+    p1, p2 = _two_sample_bams(
+        tmp_path,
+        reads_s1=[dict(name="a0", ub="U1", **junc)],
+        reads_s2=[dict(name="b0", ub="U1", **junc),
+                  dict(name="b1", ub="U2", **junc)],
+    )
+    ldata_recycled.add_bam(str(p1), sample_name="S1", cells=["cell_0001-S1"])
+    ldata_recycled.add_bam(str(p2), sample_name="S2", cells=["cell_0001-S2"])
+
+    ad = bam.derive_junction_matrix(ldata_recycled, n_jobs=1, write=False)
+    assert ad.n_vars == 1 and ad.var_names[0] == "chr1:251-350:+"
+    counts = np.asarray(ad.X.todense(), dtype=np.int32).ravel()
+    cells = list(ad.obs_names)
+    assert counts[cells.index("cell_0001-S1")] == 1
+    assert counts[cells.index("cell_0001-S2")] == 2
+
+
+def test_recycled_barcodes_editing_counts_land_per_sample(ldata_recycled, tmp_path):
+    """Same shape for the pileup path: per-sample edited-molecule counts."""
+    def seq_with_base(base, length=50, pos_in_query=19):
+        s = ["A"] * length
+        s[pos_in_query] = base
+        return "".join(s)
+
+    g = dict(seq=seq_with_base("G"), ref_start_0based=280, cigar="50M",
+             cb="cell_0001")
+    p1, p2 = _two_sample_bams(
+        tmp_path,
+        reads_s1=[dict(name="a0", ub="U1", **g)],
+        reads_s2=[dict(name="b0", ub="U1", **g),
+                  dict(name="b1", ub="U2", **g)],
+    )
+    ldata_recycled.add_bam(str(p1), sample_name="S1", cells=["cell_0001-S1"])
+    ldata_recycled.add_bam(str(p2), sample_name="S2", cells=["cell_0001-S2"])
+
+    sites = pd.DataFrame(
+        {"chrom": ["chr1"], "pos": [300], "strand": ["+"]},
+        index=["chr1:300:+:A>G"],
+    )
+    ad = bam.recover_editing_from_bam(ldata_recycled, sites, write=False)
+    ed = np.asarray(ad.layers["edited"].todense(), dtype=np.int32).ravel()
+    cells = list(ad.obs_names)
+    assert ed[cells.index("cell_0001-S1")] == 1
+    assert ed[cells.index("cell_0001-S2")] == 2
+
+
+def test_same_bam_barcode_collision_still_raises(tmp_path):
+    """Two cells sharing a raw barcode *within one BAM's scope* really are
+    ambiguous — the guard moved from global to per-path, it did not vanish."""
+    cells = ["dupA", "dupB"]
+    obs = pd.DataFrame(index=cells)
+    gene_ad = AnnData(
+        X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
+        obs=obs,
+        var=pd.DataFrame(index=["GENE_A"]),
+    )
+    ld = LongData({"gene": gene_ad})
+    ld.obs["raw_barcode"] = ["cell_0001", "cell_0001"]
+    p = _write_bam(tmp_path / "one.bam", [
+        dict(name="r0", seq="A" * 50, ref_start_0based=100,
+             cigar="50M", cb="cell_0001", ub="U1"),
+    ])
+    ld.add_bam(str(p), sample_name="S1")  # both cells → one BAM
+    with pytest.raises(ValueError, match="ambiguous"):
+        bam.resolve_bam_context(ld)

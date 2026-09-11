@@ -268,7 +268,7 @@ def intra_read_coupling(
                 catalog_genes=cat.genes,
                 coord_to_jid=coord_to_jid,
                 chrom_map=chrom_map,
-                bam_bc_to_cell=ctx.bam_bc_to_cell,
+                bam_bc_to_cell=ctx.bc_map_for(bam_path),
                 min_mapq=min_mapq,
                 min_intron_size=min_intron_size,
                 per_gene_status=per_gene_status,

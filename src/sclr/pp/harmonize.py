@@ -142,16 +142,40 @@ def harmonize_barcodes(
     return ldata if copy else None
 
 
-_ENSEMBL_VERSION = re.compile(r"\.\d+$")
+# Anchored so symbol-style ids ending in ``.<digit>`` (``AC079680.2``) never
+# match — see ``_strip_ensembl_version`` and its regression test.
+_ENSEMBL_VERSION = re.compile(r"^(ENS[A-Z]*[GT]\d+)\.\d+$")
 
 #: Modalities whose ``var_names`` are the catalog's own feature ids. Their
 #: ids may only be rewritten together with the catalog, never on their own.
 _CATALOG_KEYED = ("gene", "transcript", "junction", "event")
 
+# Modality ``var`` foreign keys, rewritten together with the ids they point at.
+_VAR_ID_COLUMNS = ("gene_id", "tx_id", "transcript_id")
+
+
+def _transform_id_column(values: pd.Series, transform: Callable[[str], str]) -> pd.Series:
+    """Map ``transform`` over an id column, leaving non-strings alone.
+
+    NaN, ``None`` and list-valued entries are passed through untouched; a
+    categorical column stays categorical.
+    """
+    out = values.astype(object).map(
+        lambda v: transform(v) if isinstance(v, str) else v
+    )
+    return out.astype("category") if isinstance(values.dtype, pd.CategoricalDtype) else out
+
 
 def _strip_ensembl_version(feature_id: str) -> str:
-    """Drop a trailing Ensembl version suffix (``ENSMUSG….3`` → ``ENSMUSG…``)."""
-    return _ENSEMBL_VERSION.sub("", str(feature_id))
+    """Drop a trailing Ensembl version suffix (``ENSMUSG….3`` → ``ENSMUSG…``).
+
+    Only rewrites ids that already look like an Ensembl gene/transcript
+    accession; anything else (coordinate ids, gene symbols, clone-based
+    ids that merely end in ``.<digit>``) is returned unchanged.
+    """
+    feature_id = str(feature_id)
+    m = _ENSEMBL_VERSION.match(feature_id)
+    return m.group(1) if m else feature_id
 
 
 def harmonize_ids(
@@ -197,7 +221,11 @@ def harmonize_ids(
     ``transcripts.gene_id`` / ``exons.tx_id`` / ``cds.tx_id`` / ``utr.tx_id``
     foreign keys, the ``junctions.gene_id`` / ``gene_ids_all`` (and
     ``events.gene_id``) columns, and each targeted modality's
-    ``var_names``.
+    ``var_names`` **plus its ``var`` foreign keys** (``gene_id`` / ``tx_id``
+    / ``transcript_id``) — those point at ids the catalog just changed, and
+    :func:`sclr._resolvers.resolve_gene_groups` groups transcripts by
+    ``transcript.var['gene_id']``, so a stale copy would silently regroup
+    DTU / DIE by ids nothing else in the container uses.
 
     When ``transform`` maps several of a modality's features to the same
     id (e.g. ``ENSG1.1`` and ``ENSG1.2`` were both quantified), those
@@ -258,13 +286,16 @@ def harmonize_ids(
     if collapsed:
         ldata.update()
 
-    # Phase 2 — pure rename of ``var_names`` across all targets. A rename
-    # with an unchanged count is reconcilable; doing it separately from the
-    # filter above is what keeps ``MuData.update`` from giving up (it refuses
-    # a simultaneous rename + filter).
+    # Phase 2 — pure rename of ``var_names`` (and ``var`` foreign keys)
+    # across all targets. A rename with an unchanged count is reconcilable;
+    # doing it separately from the filter above is what keeps
+    # ``MuData.update`` from giving up (it refuses a rename + filter at once).
     for name in targets:
         ad = ldata.mod[name]
         ad.var_names = pd.Index([transform(v) for v in ad.var_names])
+        for col in _VAR_ID_COLUMNS:
+            if col in ad.var.columns:
+                ad.var[col] = _transform_id_column(ad.var[col], transform)
     ldata.update()
 
     return ldata if copy else None

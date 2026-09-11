@@ -141,7 +141,7 @@ def recover_editing_from_bam(
             for sp_pileup in pileup(
                 bh,
                 sites,
-                bam_bc_to_cell=ctx.bam_bc_to_cell,
+                bam_bc_to_cell=ctx.bc_map_for(bam_path),
                 min_mapq=min_mapq,
             ):
                 _accumulate_site(

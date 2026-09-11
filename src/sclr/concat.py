@@ -46,8 +46,13 @@ def concat(
     index_unique
         Delimiter that ``mudata.concat`` uses to build unique cell
         names as ``"{raw_barcode}{index_unique}{key}"``. Default
-        ``"-"``; pass ``None`` to keep raw barcodes unchanged (which
-        will raise unless they are already globally unique).
+        ``"-"``; pass ``None`` to keep raw barcodes unchanged. Colliding
+        barcodes then do **not** raise — ``mudata`` only warns and the
+        result carries duplicated ``obs_names``, which silently breaks
+        every name-keyed lookup downstream (and every ``sclr.bam.*``
+        call, which resolves cells through ``obs['raw_barcode']``).
+        Keep the default unless the inputs' barcodes are already
+        globally unique.
     join
         ``"outer"`` (default, scanpy convention) keeps the union of
         modality-vars across inputs; ``"inner"`` keeps the

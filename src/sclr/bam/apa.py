@@ -127,7 +127,7 @@ def recover_apa_from_bam(
                     user_chrom=user_chrom,
                     sites_by_chrom_strand=sites_by_chrom_strand,
                     per_site_window=per_site_window,
-                    bam_bc_to_cell=ctx.bam_bc_to_cell,
+                    bam_bc_to_cell=ctx.bc_map_for(bam_path),
                     cell_to_idx=ctx.cell_to_idx,
                     min_mapq=min_mapq,
                     min_reads_per_umi=min_reads_per_umi,

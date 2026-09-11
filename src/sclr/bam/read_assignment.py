@@ -212,7 +212,7 @@ def assign_reads_to_transcripts(
 
                 for read, cell, umi in iter_reads(
                     bh, region=(bam_chrom, fetch_start, fetch_end),
-                    bam_bc_to_cell=ctx.bam_bc_to_cell, min_mapq=min_mapq,
+                    bam_bc_to_cell=ctx.bc_map_for(bam_path), min_mapq=min_mapq,
                 ):
                     if dedupe_umi and umi:
                         key = (gene_id, cell, umi)

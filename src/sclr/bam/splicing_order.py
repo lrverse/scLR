@@ -222,7 +222,7 @@ def splicing_order(
                 fetch_end = info["gene_end_1b"]
                 for read, cell, umi in iter_reads(
                     bh, region=(bam_chrom, fetch_start, fetch_end),
-                    bam_bc_to_cell=ctx.bam_bc_to_cell, min_mapq=min_mapq,
+                    bam_bc_to_cell=ctx.bc_map_for(bam_path), min_mapq=min_mapq,
                     drop_no_umi=True,
                 ):
                     key = (gene_id, cell, umi)

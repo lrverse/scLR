@@ -328,7 +328,7 @@ def classify_nascent_mature(
                     bam_chrom=bam_chrom,
                     fetch_start=fetch_start, fetch_end=fetch_end,
                     tx_intron_sets=tx_intron_sets,
-                    bam_bc_to_cell=ctx.bam_bc_to_cell,
+                    bam_bc_to_cell=ctx.bc_map_for(bam_path),
                     cell_to_idx=ctx.cell_to_idx,
                     tx_to_idx=tx_to_idx,
                     min_mapq=min_mapq,
