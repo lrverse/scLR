@@ -92,4 +92,5 @@ nav:
       - Isoform analysis walkthrough: tutorials/CBS2_tutorial.ipynb
       - BAM-derived modalities: tutorials/BAM_tutorial.ipynb
       - Genome-browser tracks: tutorials/tracks_grammar_tutorial.ipynb
+      - Multi-sample concat (CBS1 + CBS2): tutorials/concat_tutorial.ipynb
   - API reference: reference/

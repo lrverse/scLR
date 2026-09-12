@@ -387,7 +387,7 @@ def _scanpy_dge_to_pair_long(adata, key: str) -> pd.DataFrame:
                     "gene_id": gene, "group_a": reference, "group_b": g_b,
                     "logfc": lc, "p_adj": pa,
                 })
-        return pd.DataFrame(rows)
+        return _require_rows(rows, key, per_group, reference)
 
     for i, g_a in enumerate(groups):
         for g_b in groups[i + 1:]:
@@ -398,7 +398,34 @@ def _scanpy_dge_to_pair_long(adata, key: str) -> pd.DataFrame:
                     "gene_id": gene, "group_a": g_a, "group_b": g_b,
                     "logfc": lc_b - lc_a, "p_adj": min(pa_a, pa_b),
                 })
-    return pd.DataFrame(rows)
+    return _require_rows(rows, key, per_group, reference)
+
+
+def _require_rows(
+    rows: list[dict], key: str, per_group: dict[str, dict], reference: str
+) -> pd.DataFrame:
+    """Fail with the cause rather than letting an empty frame lose its columns.
+
+    An empty ``rows`` builds a DataFrame with no columns at all, so the next
+    access to ``gene_id`` raises a bare ``KeyError`` several frames away from
+    what actually went wrong.
+    """
+    if rows:
+        return pd.DataFrame(rows)
+    sizes = {g: len(m) for g, m in per_group.items()}
+    detail = (
+        "no two groups share a gene"
+        if reference == "rest"
+        else f"the reference group {reference!r} contributed no genes"
+    )
+    raise ValueError(
+        f"classify_dtu_vs_dge: the scanpy DGE block in uns[{key!r}] yields no "
+        f"comparable rows — {detail} (genes per group: {sizes}). "
+        f"sclr.tl.markers forwards n_top to scanpy's n_genes (default 50), so "
+        f"each group holds only its own top-N markers and two groups' lists "
+        f"are often disjoint. Re-run tl.markers with an n_top large enough to "
+        f"overlap, or pass a genuinely pairwise DGE table via dge_df=."
+    )
 
 
 def _dge_both_orientations(dge_df: pd.DataFrame) -> pd.DataFrame:
