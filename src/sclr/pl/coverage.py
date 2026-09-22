@@ -273,9 +273,15 @@ def _resolve_clusters(
                 f"per sample."
             )
         label_to_sample[lab] = sample
+    # label order follows the column's categorical order (ordered_categories),
+    # so group colours line up with the other grouped tracks (tss_arch etc.)
+    from sclr.pl._utils import ordered_categories
+
+    order = [str(g) for g in ordered_categories(gene_modality(ldata).obs[groupby])
+             if str(g) in by_label]
     return (
-        {lab: Path(sample_to_path[sample]) for lab, sample in label_to_sample.items()},
-        dict(by_label),
+        {lab: Path(sample_to_path[label_to_sample[lab]]) for lab in order},
+        {lab: by_label[lab] for lab in order},
     )
 
 

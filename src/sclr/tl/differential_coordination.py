@@ -81,6 +81,7 @@ def differential_coordination(
     cached_dominant_layer: Optional[str] = None,
     detect_modules: bool = True,
     leiden_resolution: float = 1.0,
+    n_jobs: int = 1,
     key_added: str = "differential_coordination",
     copy: bool = False,
 ) -> Optional[LongData]:
@@ -119,6 +120,9 @@ def differential_coordination(
         seeded from the same root — paired Monte Carlo reduces the
         per-edge classification variance. A Generator is reduced to one
         int seed up front, so the two runs stay paired.
+    n_jobs
+        Worker processes for the permutation nulls; ``1`` (default)
+        runs in-process. The result is identical for any ``n_jobs``.
     counts_layer
         Source for transcript counts.
     cached_dominant_layer
@@ -266,7 +270,7 @@ def differential_coordination(
         "max_candidate_features": max_candidate_features,
         "min_shared_cells": min_shared_cells,
         "min_total_count": min_total_count,
-        "n_perms": n_perms,
+        "n_perms": n_perms, "n_jobs": n_jobs,
         "z_threshold": z_threshold, "p_threshold": p_threshold,
         "random_state": seed_int,
         "counts_layer": counts_layer,
@@ -342,6 +346,7 @@ def differential_coordination(
             pair_set=pair_set,
             min_shared=min_shared_cells,
             verbose=False,
+            n_jobs=n_jobs,
         )
 
     scored_a = _score_one(cells_a, str(group_a))

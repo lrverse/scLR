@@ -116,8 +116,15 @@ def _sashimi_track(ldata, gene, groupby, *, min_junction_reads, arc_height_max=0
     return layers, 0.6
 
 
-def _coverage_track(ldata, gene, groupby, mapper, *, n_bins, normalize, cb_tag, ub_tag, min_mapq):
-    """Per-group coverage-area layers (reuses the coverage compute pipeline)."""
+def _coverage_track(ldata, gene, groupby, mapper, *, n_bins, normalize, cb_tag, ub_tag,
+                    min_mapq, shared_y=True):
+    """Per-group coverage-area layers (reuses the coverage compute pipeline).
+
+    With ``shared_y`` every group's track carries the same y limits — the
+    tracks show one gene and are read against each other, so per-facet free
+    y would equalise their apparent depth — stated once as an IGV-style
+    ``[0-N]`` range badge instead of per-facet tick labels.
+    """
     from sclr.pl.coverage import _resolve_clusters, _compute_coverage_single_bam
     from sclr.bam import build_bam_bc_to_cell_from_obs
     cat = ldata.catalog
@@ -142,14 +149,22 @@ def _coverage_track(ldata, gene, groupby, mapper, *, n_bins, normalize, cb_tag, 
         rows.append(pd.DataFrame({"x": centers_gen, "depth": dens, "grp": str(label),
                                   "track": str(label)}))
     cov = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
+    y_kwargs = {}
+    if shared_y and len(cov):
+        ymax = float(cov["depth"].max())
+        if ymax > 0:
+            y_kwargs = dict(y_limits=(0.0, ymax * 1.02), y_breaks=[0.0],
+                            y_labels=[""])
     tracks = []
-    for label, colour in zip(labels, track_palettes("ggtracks", n=len(labels))):
+    for i, (label, colour) in enumerate(zip(labels, track_palettes("ggtracks", n=len(labels)))):
         sub = cov[cov["track"] == str(label)]
         tracks.append(Track(
             str(label),
             [gg.geom_area(gg.aes(x="x", y="depth", fill="grp"), data=sub, alpha=0.85),
              gg.scale_fill_manual(values={str(label): colour}, guide="none")],
             height=0.5, new_scale="fill",
+            # the shared range is one fact — badge it once, on the first track
+            range_label=bool(y_kwargs) and i == 0, **y_kwargs,
         ))
     return tracks
 
@@ -169,6 +184,7 @@ def browser(
     min_junction_reads: int = 5,
     coverage_n_bins: int = 400,
     coverage_normalize: Optional[Literal["cpm", "max"]] = "cpm",
+    coverage_shared_y: bool = True,
     cb_tag: str = "CB",
     ub_tag: str = "UB",
     min_mapq: int = 0,
@@ -209,6 +225,12 @@ def browser(
         Coverage panel: ``"cpm"`` (default) makes groups of different
         depth comparable, ``"max"`` scales each group to its own peak,
         ``None`` plots raw depth.
+    coverage_shared_y
+        Coverage panel: share one y range across the group tracks and
+        state it as an IGV-style ``[0-N]`` badge instead of per-facet
+        tick labels (default). The tracks show one gene side by side,
+        so per-facet free y would equalise their apparent depth.
+        ``False`` restores free y with ordinary ticks.
     cb_tag, ub_tag, min_mapq
         BAM tags and mapping-quality floor for the coverage panel.
     base_size
@@ -248,12 +270,15 @@ def browser(
             cov_tracks = _coverage_track(
                 ldata, gene_id, groupby, mapper, n_bins=coverage_n_bins,
                 normalize=coverage_normalize, cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq,
+                shared_y=coverage_shared_y,
             )
             tracks.extend(cov_tracks)
         elif key == "sashimi":
             layers, h = _sashimi_track(ldata, gene_id, groupby, min_junction_reads=min_junction_reads)
+            # arc height is layout, not data — y ticks on a sashimi row are noise
             tracks.append(Track("sashimi", layers, height=h,
-                                new_scale="colour" if tracks else None))
+                                new_scale="colour" if tracks else None,
+                                y_breaks=[0.0], y_labels=[""]))
         elif key == "tracks":
             layers, h = _gene_model_track(cat, gene_id)
             tracks.append(Track("gene model", layers, height=h, new_scale=new_scale))

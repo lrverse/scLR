@@ -24,10 +24,11 @@ velocity, we use a **containment-based** scoring instead:
   - A read R is **compatible** with transcript T iff every intron R
     splices is present in T's annotated intron set
     (``r_set ⊆ T_introns``).
-  - Among compatible Ts, pick the one whose **spanned** introns the
-    read most-exhaustively splices (the one with the most ``|r_set ∩
-    T_spanned|``). Ties broken toward the transcript with the most
-    annotated introns (i.e. the most informative isoform structure).
+  - Among compatible Ts, pick the one the read leaves the **fewest
+    retained** spanned introns on (``|T_spanned − r_set|``, the most
+    mature explanation of the alignment); then the one whose spanned
+    introns the read most exhaustively splices (``|r_set ∩ T_spanned|``);
+    then the one with the most annotated introns.
 
 This contract:
 
@@ -35,6 +36,19 @@ This contract:
 - Accepts partially-spliced reads (some introns retained) cleanly.
 - Rejects reads whose CIGAR-N introns aren't all present in any
   annotated transcript — those are genuinely novel.
+- Calls a read **mature whenever some compatible transcript explains it
+  as fully spliced** (isoform-ambiguity parsimony). Where one isoform's
+  intron lies inside another isoform's exon, a read aligned continuously
+  through that region is a mature molecule of the second isoform *or* a
+  nascent molecule of the first; the two are indistinguishable, and the
+  mature reading is the one the annotation supports without an extra
+  event. Ranking by "most annotated introns" would instead call every
+  such read unspliced. Reads whose compatible transcripts disagree on
+  retention are counted in ``n_reads_ambiguous_retention``. The rule
+  also means that a transcript annotated *with* an intron retained
+  (GENCODE ``retained_intron``) absorbs reads retaining that intron as
+  mature — drop such transcripts from the modality before calling if
+  intron retention itself is the signal of interest.
 
 The two layer names — ``"unspliced"`` / ``"spliced"`` — are chosen to
 match scVelo's expected schema verbatim, so the produced
@@ -77,6 +91,12 @@ and a transcript T with annotated intron set ``I_T``:
 - A read with ``≥ 1`` spanned intron is classified as **spliced** iff
   every spanned intron's exact (start, end) coordinate appears in the
   read's CIGAR-N set; otherwise **unspliced**.
+- An intron that the read's alignment **enters without spanning** — the
+  read starts or ends inside it, with at least ``_PARTIAL_INTRON_MIN_BP``
+  aligned bases in the intron — is a retained intron of that transcript
+  too: the molecule carries intronic sequence. A 3′-anchored read whose
+  5′ end lies in an intron is the common case. Smaller overlaps are
+  alignment slop at the read end and are ignored.
 
 Per-(cell, UMI) majority vote
 -----------------------------
@@ -111,6 +131,11 @@ from sclr._resolvers import gene_modality
 
 __all__ = ["classify_nascent_mature"]
 
+#: Aligned bases a read must have inside an intron it does not span for the
+#: intron to count as retained under that transcript; smaller overlaps are
+#: alignment slop at a read end.
+_PARTIAL_INTRON_MIN_BP = 10
+
 
 def classify_nascent_mature(
     ldata: LongData,
@@ -123,6 +148,7 @@ def classify_nascent_mature(
     min_mapq: int = 0,
     min_intron_size: int = 30,
     min_reads_per_umi: int = 1,
+    partial_intron_min_bp: int = _PARTIAL_INTRON_MIN_BP,
     aggregate_to_gene: bool = True,
     write: bool = True,
 ) -> tuple[AnnData, Optional[AnnData]]:
@@ -136,19 +162,24 @@ def classify_nascent_mature(
     3. **Containment-based best-match** to a transcript:
        - R is *compatible* with transcript T iff every intron in
          ``r_set`` appears in T's annotated intron set
-         (``r_set ⊆ T_introns``).
-       - Among compatible Ts, pick the one whose **spanned** intron
-         set is most-exhaustively spliced by R (largest
-         ``|r_set ∩ T_spanned|``). Tie-break: prefer T with more
-         annotated introns (the more informative isoform structure).
+         (``r_set ⊆ T_introns``) and R overlaps at least one exon of T.
+         A read lying wholly inside an intron of every candidate carries
+         no isoform evidence and is dropped
+         (``n_reads_intronic_only``).
+       - Among compatible Ts, pick the one R leaves the fewest
+         retained spanned introns on (``|T_spanned − r_set|``); then the
+         largest ``|r_set ∩ T_spanned|``; then the most annotated
+         introns. A read some compatible T explains as fully spliced is
+         mature (see the module docstring on isoform ambiguity).
        - Reads with **no compatible transcript** (novel introns) are
          dropped.
     4. Of T_R's annotated introns, take the subset **spanned** by R
-       (``r_start ≤ s and e ≤ r_end``). If empty → discard
-       (uninformative single-exon span).
-       Otherwise: if **every** spanned intron is in ``r_set`` →
-       classify as ``spliced``; if **any** spanned intron is missing
-       from ``r_set`` → ``unspliced``.
+       (``r_start ≤ s and e ≤ r_end``) and the subset R **enters**
+       without spanning (an end of the alignment inside the intron, ≥
+       ``partial_intron_min_bp`` aligned bases in it). If both are empty
+       → discard (uninformative single-exon span). Otherwise: if every
+       spanned intron is in ``r_set`` and no intron is entered →
+       ``spliced``; else ``unspliced``.
     5. Per (cell, UMI, T_R): collect votes across all reads; emit
        one molecule with the majority class (ties → ``spliced``).
        Skip the (cell, UMI) cluster if it has fewer than
@@ -208,6 +239,11 @@ def classify_nascent_mature(
         Drop (cell, UMI) clusters with fewer than this many valid
         reads. The validity filter is the same one used by step 4
         (best-match passes, spans ≥ 1 of T_R's introns).
+    partial_intron_min_bp
+        Aligned bases a read must have inside an intron it enters without
+        spanning for that intron to count as retained under the
+        transcript. Default 10 — smaller overlaps are alignment slop at a
+        read end. Raise it on noisy read ends; ``0`` disables the rule.
     aggregate_to_gene
         When True (default), **also** populate
         ``ldata.mod["gene"].layers['unspliced']`` and ``['spliced']`` by
@@ -340,7 +376,8 @@ def classify_nascent_mature(
                     ),
                     unspliced=unspliced, spliced=spliced,
                     metrics=metrics,
-                )
+                
+                    partial_intron_min_bp=partial_intron_min_bp,)
 
     unspliced_csr = sp.csr_matrix(unspliced)
     spliced_csr = sp.csr_matrix(spliced)
@@ -354,7 +391,11 @@ def classify_nascent_mature(
         "n_reads_no_spanned_intron": int(
             metrics.get("reads_no_spanned_intron", 0)
         ),
+        "n_reads_intronic_only": int(metrics.get("reads_intronic_only", 0)),
         "n_reads_classified": int(metrics.get("reads_classified", 0)),
+        "n_reads_ambiguous_retention": int(
+            metrics.get("reads_ambiguous_retention", 0)
+        ),
         "n_molecules_emitted": int(metrics.get("molecules_emitted", 0)),
         "n_molecules_spliced": int(metrics.get("molecules_spliced", 0)),
         "n_molecules_unspliced": int(metrics.get("molecules_unspliced", 0)),
@@ -398,6 +439,14 @@ def classify_nascent_mature(
         tx_ad.layers["unspliced"] = unspliced_csr
         tx_ad.layers["spliced"] = spliced_csr
         ldata.uns["nascent_mature_metrics"] = summary_metrics
+        out_tx = tx_ad
+    else:
+        # The populated AnnData is promised either way: leave the modality
+        # untouched and hand back a copy carrying the new layers.
+        out_tx = tx_ad.copy()
+        out_tx.layers["unspliced"] = unspliced_csr
+        out_tx.layers["spliced"] = spliced_csr
+        out_tx.uns["nascent_mature_metrics"] = summary_metrics
 
     gene_ad = None
     if aggregate_to_gene:
@@ -407,7 +456,7 @@ def classify_nascent_mature(
             write=write,
         )
 
-    return tx_ad, gene_ad
+    return out_tx, gene_ad
 
 
 # ---------------------------------------------------------------------------
@@ -430,6 +479,7 @@ def _walk_gene(
     unspliced: sp.lil_matrix,
     spliced: sp.lil_matrix,
     metrics: dict[str, int],
+    partial_intron_min_bp: int = _PARTIAL_INTRON_MIN_BP,
 ) -> None:
     """Walk all reads on one gene; aggregate per (cell, UMI, tx_id).
 
@@ -443,7 +493,7 @@ def _walk_gene(
     - ``unspliced[c_idx, tx_idx]`` / ``spliced[c_idx, tx_idx]`` —
       incremented by one per emitted molecule.
     - ``metrics`` — the :func:`iter_reads` filter tallies plus
-      ``reads_novel_introns``,
+      ``reads_novel_introns``, ``reads_intronic_only``,
       ``reads_no_spanned_intron``, ``reads_classified``,
       ``reads_rescued_by_detained_filter``,
       ``detained_intron_hits``, ``molecules_emitted``,
@@ -478,19 +528,28 @@ def _walk_gene(
             metrics["reads_novel_introns"] += 1
             continue
 
+        n_intronic_before = metrics["reads_intronic_only"]
         match = _best_containment_match(
             r_set=r_set,
             r_start_1b=r_start_1b, r_end_1b=r_end_1b,
             tx_intron_sets=tx_intron_sets,
+            partial_intron_min_bp=partial_intron_min_bp,
+            metrics=metrics,
         )
         if match is None:
-            # Non-novel but no transcript has any annotated intron
-            # within the read's span — typically a single-exon /
-            # 3'-truncated read on a multi-exon gene.
-            metrics["reads_no_spanned_intron"] += 1
+            # Either wholly intronic (already counted by the matcher) or
+            # non-novel but no transcript has any annotated intron within
+            # the read's span — typically a single-exon / 3'-truncated
+            # read on a multi-exon gene.
+            if metrics["reads_intronic_only"] == n_intronic_before:
+                metrics["reads_no_spanned_intron"] += 1
             continue
-        best_tx, t_spanned = match
-        retained = t_spanned - r_set
+        best_tx, t_spanned, t_partial, ambiguous = match
+        if ambiguous:
+            # some compatible transcript explains R as fully spliced while
+            # another would call it retained — mature wins (parsimony)
+            metrics["reads_ambiguous_retention"] += 1
+        retained = (t_spanned - r_set) | t_partial
         is_spliced = not retained
         # Detained-intron filter: a read is "mature with biological
         # retention" iff its only retained introns are in the detained
@@ -555,7 +614,9 @@ def _best_containment_match(
     r_start_1b: int,
     r_end_1b: int,
     tx_intron_sets: dict[str, frozenset[tuple[int, int]]],
-) -> Optional[tuple[str, frozenset[tuple[int, int]]]]:
+    partial_intron_min_bp: int = _PARTIAL_INTRON_MIN_BP,
+    metrics: Optional[dict[str, int]] = None,
+) -> Optional[tuple[str, frozenset[tuple[int, int]], frozenset[tuple[int, int]], bool]]:
     """Pick the transcript R is "most-mature-with-respect-to", retention-aware.
 
     Algorithm (per the module docstring "Why a custom read → transcript
@@ -563,26 +624,46 @@ def _best_containment_match(
 
     1. For each candidate transcript T, compute:
          T_spanned    = introns of T within the read's [r_start, r_end]
+         T_partial    = introns of T the alignment starts or ends inside
+                        (≥ partial_intron_min_bp aligned bases in them)
        T is **compatible** iff every intron in ``r_set`` is in T's
        annotated intron set (the upstream caller has already excluded
-       reads with introns absent from the gene-level pool) AND
-       ``T_spanned`` is non-empty.
+       reads with introns absent from the gene-level pool), the
+       alignment overlaps at least one exon of T (an alignment lying
+       wholly inside one of T's introns carries no evidence about T's
+       splicing — it may be a different transcript altogether), AND
+       ``T_spanned ∪ T_partial`` is non-empty.
     2. Among compatible Ts, rank by:
-         (a) more |r_set ∩ T_spanned|  (more spliced introns supported), then
-         (b) more |T_introns|          (more-informative isoform structure).
+         (a) fewer |T_spanned − r_set| + |T_partial|  (fewer retained
+             introns — the most mature explanation of the alignment), then
+         (b) more |r_set ∩ T_spanned|   (more spliced introns supported), then
+         (c) more |T_introns|           (more-informative isoform structure).
     3. Caller derives retained / spliced from ``T_spanned`` minus / inter
        ``r_set``.
+
+    ``metrics``, when given, receives ``reads_intronic_only`` += 1 for a
+    read that lies wholly inside an intron of every transcript whose
+    intron set contains its junctions and touches no exon of any of them
+    (returned as ``None``). A read exonic in some candidate but spanning
+    none of its introns is plain "no spanned intron", as before.
 
     Returns
     -------
     None
         No compatible transcript (uninformative read — no T has any
-        annotated intron within the read's span).
-    (tx_id, t_spanned)
-        Best-match transcript ID and its spanned intron set
-        (frozenset of (s, e) tuples, 1-based intronic inclusive).
+        annotated intron within the read's span, or the read touches no
+        exon of any T).
+    (tx_id, t_spanned, t_partial, ambiguous)
+        Best-match transcript ID, its spanned intron set, the introns the
+        alignment enters without spanning (both frozensets of (s, e)
+        tuples, 1-based intronic inclusive) and whether the compatible
+        transcripts disagreed on retention (the best leaves none retained
+        while another compatible T would retain ≥ 1).
     """
-    best: Optional[tuple[str, int, int, frozenset]] = None
+    best: Optional[tuple[str, int, int, int, frozenset, frozenset]] = None
+    max_retained = 0
+    saw_intronic = False     # wholly inside an intron of some candidate T
+    anchored = False         # overlaps an exon of some candidate T
     # Iterate transcripts deterministically (insertion order) so ties
     # break the same way across runs.
     for tx_id, t_introns in tx_intron_sets.items():
@@ -593,29 +674,52 @@ def _best_containment_match(
         # belong to a different transcript of the same gene.)
         if not r_set.issubset(t_introns):
             continue
+        # No exonic anchor on T: the whole alignment sits inside one of
+        # T's introns. Under T it would be "retained", but nothing ties
+        # the read to T rather than to whatever else is transcribed there.
+        if any(s <= r_start_1b and r_end_1b <= e for (s, e) in t_introns):
+            saw_intronic = True
+            continue
+        anchored = True
         # T's introns that the read covers (both ends within span).
         t_spanned_set = frozenset(
             (s, e) for (s, e) in t_introns
             if r_start_1b <= s and e <= r_end_1b
         )
-        if not t_spanned_set:
+        # introns the alignment enters at one of its ends: aligned bases
+        # inside the intron, so the molecule retains (part of) it
+        t_partial_set = frozenset(
+            (s, e) for (s, e) in t_introns
+            if partial_intron_min_bp > 0 and (
+                (s < r_start_1b <= e and e - r_start_1b + 1 >= partial_intron_min_bp)
+                or (s <= r_end_1b < e and r_end_1b - s + 1 >= partial_intron_min_bp)
+            )
+        )
+        if not t_spanned_set and not t_partial_set:
             continue
         n_spliced = len(r_set & t_spanned_set)
+        n_retained = len(t_spanned_set) - n_spliced + len(t_partial_set)
         n_total_introns = len(t_introns)
-        cand = (tx_id, n_spliced, n_total_introns, t_spanned_set)
+        max_retained = max(max_retained, n_retained)
+        cand = (tx_id, n_retained, n_spliced, n_total_introns, t_spanned_set, t_partial_set)
         if best is None:
             best = cand
             continue
-        # Sort key: -n_spliced (more is better), -n_total_introns
-        # (more informative isoform structure as tie-breaker).
-        if (cand[1] > best[1]) or (
-            cand[1] == best[1] and cand[2] > best[2]
+        # Sort key: n_retained (fewer is better), then -n_spliced (more is
+        # better), then -n_total_introns (more informative structure).
+        if (cand[1] < best[1]) or (
+            cand[1] == best[1] and (
+                cand[2] > best[2] or (cand[2] == best[2] and cand[3] > best[3])
+            )
         ):
             best = cand
     if best is None:
+        if saw_intronic and not anchored and metrics is not None:
+            metrics["reads_intronic_only"] += 1
         return None
-    tx_id, _n_spliced, _n_total, t_spanned = best
-    return tx_id, t_spanned
+    tx_id, n_retained_best, _n_spliced, _n_total, t_spanned, t_partial = best
+    ambiguous = n_retained_best == 0 and max_retained > 0
+    return tx_id, t_spanned, t_partial, ambiguous
 
 
 # ---------------------------------------------------------------------------

@@ -199,6 +199,108 @@ def _to_dense_subset(X, idx):
     return np.asarray(X[:, idx], dtype=np.float64)
 
 
+#: Permutations per parallel chunk. Fixed (never derived from n_jobs),
+#: so a null is a deterministic function of the caller's rng state and
+#: n_perms alone — the same result on 1 worker or 16.
+_PERM_CHUNK = 256
+
+
+def _perm_chunk_tasks(
+    rng: np.random.Generator, n_perms: int
+) -> list[tuple[int, int]]:
+    """``[(seed, size), ...]`` chunk schedule for a permutation null."""
+    n_chunks = -(-n_perms // _PERM_CHUNK)
+    sizes = [_PERM_CHUNK] * (n_chunks - 1)
+    sizes.append(n_perms - _PERM_CHUNK * (n_chunks - 1))
+    seeds = rng.integers(0, np.iinfo(np.int64).max, size=n_chunks)
+    return [(int(s), int(sz)) for s, sz in zip(seeds, sizes)]
+
+
+def _run_perm_chunks(worker, tasks, n_jobs: int, *args):
+    """Run ``worker(seed, size, *args)`` over ``tasks``, optionally parallel.
+
+    ``worker`` must be a module-level function (picklable for loky).
+    """
+    if n_jobs is None or n_jobs == 1:
+        return [worker(seed, size, *args) for seed, size in tasks]
+    from joblib import Parallel, delayed
+
+    return Parallel(n_jobs=n_jobs)(
+        delayed(worker)(seed, size, *args) for seed, size in tasks
+    )
+
+
+def _multinomial_null_chunk(
+    seed: int,
+    size: int,
+    plan: list,
+    n_cells: int,
+    n_candidates: int,
+    pair_rows: np.ndarray,
+    pair_cols: np.ndarray,
+    min_shared: int,
+) -> np.ndarray:
+    """One chunk of the Multinomial null: ``(n_pairs, size)`` draws."""
+    from sclr._stats._association import _FixedPatternCorr
+
+    rng = np.random.default_rng(seed)
+    finite = np.zeros((n_cells, n_candidates), dtype=bool)
+    for gi, (valid_idx, vt, _groups) in enumerate(plan):
+        if len(vt):
+            finite[valid_idx, gi] = True
+    # NaN pattern is fixed across permutations (a cell is valid for a
+    # gene or it is not), so the pattern grouping is hoisted out of the
+    # per-permutation correlation.
+    cache = _FixedPatternCorr(finite, min_shared=min_shared)
+    template = np.where(finite, 0.0, np.nan)
+    frac_mat = np.empty((n_cells, n_candidates), dtype=np.float64, order="F")
+    null_block = np.full((len(pair_rows), size), np.nan, dtype=np.float64)
+    for p in range(size):
+        frac_mat[:] = template
+        for gi, (valid_idx, vt, groups) in enumerate(plan):
+            if not len(vt):
+                continue
+            vf = np.empty(len(vt), dtype=np.float64)
+            for rel, p_dom in groups:
+                vf[rel] = rng.binomial(vt[rel], p_dom) / vt[rel]
+            frac_mat[valid_idx, gi] = vf
+        r_mat = cache.corr(frac_mat)
+        null_block[:, p] = r_mat[pair_rows, pair_cols]
+    return null_block
+
+
+def _cell_shuffle_null_chunk(
+    seed: int,
+    size: int,
+    arr: np.ndarray,
+    cluster_rows: list,
+    pair_rows: np.ndarray,
+    pair_cols: np.ndarray,
+    known: np.ndarray,
+    min_shared: int,
+    corr_method: str,
+) -> np.ndarray:
+    """One chunk of the cell-shuffle null: ``(n_pairs, size)`` draws."""
+    rng = np.random.default_rng(seed)
+    null_block = np.full((len(pair_rows), size), np.nan, dtype=np.float64)
+    for p in range(size):
+        shuf = arr.copy()
+        for rows in cluster_rows:
+            if rows.size < 2:
+                continue
+            # rng.permuted(axis=0) = an independent uniform permutation
+            # of each column — the same law as one rng.permutation per
+            # feature, drawn in one vectorized call.
+            shuf[rows, :] = rng.permuted(arr[rows, :], axis=0)
+        r_mat, _ = corr_matrix_nan_aware(
+            shuf, min_shared=min_shared, method=corr_method
+        )
+        vals = r_mat[pair_rows, pair_cols]
+        vals[~known] = np.nan
+        null_block[:, p] = vals
+    return null_block
+
+
 def multinomial_perm_null_cluster_aware(
     X,
     *,
@@ -213,6 +315,7 @@ def multinomial_perm_null_cluster_aware(
     min_cells_per_cluster: int = 5,
     min_shared: int = 30,
     verbose: bool = False,
+    n_jobs: int = 1,
 ) -> np.ndarray:
     """Cluster-aware Multinomial permutation null for dominant-fraction
     Spearman coordination.
@@ -223,6 +326,18 @@ def multinomial_perm_null_cluster_aware(
     with fewer than ``min_cells_per_cluster`` valid cells fall back to
     the gene's global p_hat — the fallback count is reported via
     ``verbose=True`` (never silently swallowed).
+
+    The null statistic consumes only each draw's dominant component
+    (dominant fraction = draw[dom] / total), and the marginal law of a
+    single Multinomial component is exactly ``Binomial(total, p[dom])``
+    — so draws are sampled from that marginal directly, one vectorized
+    binomial call per (gene, cluster) instead of one K-dimensional
+    multinomial call per cell. This is an identity, not an
+    approximation.
+
+    Reproducibility: the result is a deterministic function of ``rng``'s
+    state and ``n_perms``, and is independent of ``n_jobs`` (fixed-size
+    permutation chunks carry chunk seeds drawn once up front).
 
     Parameters
     ----------
@@ -252,6 +367,9 @@ def multinomial_perm_null_cluster_aware(
         **Pass the same value the observed correlation used** — a null
         qualified under a different rule is not a null for that
         statistic.
+    n_jobs
+        Worker processes for the permutation chunks; ``1`` (default)
+        runs in-process. Any value yields the identical result.
 
     Returns
     -------
@@ -316,41 +434,49 @@ def multinomial_perm_null_cluster_aware(
             stacklevel=2,
         )
 
-    null = np.full((len(pair_keys), n_perms), np.nan, dtype=np.float64)
+    # Sampling plan: per gene, the valid-cell index, totals, and cell
+    # groups sharing one dominant-component probability (per cluster,
+    # with unlabeled/NaN-cluster cells on the gene's global p_hat).
+    plan = []
+    for g in candidates:
+        d = gene_data[g]
+        valid_idx = np.flatnonzero(d["valid"]).astype(np.int64)
+        vt = d["totals"][d["valid"]].astype(np.int64)
+        dom = d["dom"]
+        groups: list[tuple[np.ndarray, float]] = []
+        if len(vt):
+            if clusters is not None and "p_cluster" in d:
+                valid_cl = cell_cluster[d["valid"]]
+                assigned = np.zeros(len(vt), dtype=bool)
+                for cl in clusters:
+                    cl_str = str(cl)
+                    rel = np.flatnonzero(valid_cl == cl_str)
+                    if rel.size:
+                        p_vec = d["p_cluster"].get(cl_str, d["p_global"])
+                        groups.append((rel, float(p_vec[dom])))
+                        assigned[rel] = True
+                rel = np.flatnonzero(~assigned)
+                if rel.size:
+                    groups.append((rel, float(d["p_global"][dom])))
+            else:
+                groups.append(
+                    (np.arange(len(vt)), float(d["p_global"][dom]))
+                )
+        plan.append((valid_idx, vt, groups))
+
     cand_pos = {g: i for i, g in enumerate(candidates)}
     pair_rows = np.array([cand_pos[a] for a, _ in pair_keys], dtype=np.int64)
     pair_cols = np.array([cand_pos[b] for _, b in pair_keys], dtype=np.int64)
-    # Fortran order: each gene's column is contiguous, so the per-gene
-    # writes below and the per-permutation correlation both stay cheap.
-    frac_mat = np.empty((n_cells, len(candidates)), dtype=np.float64, order="F")
 
-    for perm in range(n_perms):
-        for gi, g in enumerate(candidates):
-            d = gene_data[g]
-            frac = frac_mat[:, gi]
-            frac.fill(np.nan)
-            valid_mask = d["valid"]
-            vt = d["totals"][valid_mask]
-            if len(vt) == 0:
-                continue
-            if clusters is not None and "p_cluster" in d:
-                valid_cl = cell_cluster[valid_mask]
-                draws = np.stack([
-                    rng.multinomial(int(t_i), d["p_cluster"].get(cl_i, d["p_global"]))
-                    for t_i, cl_i in zip(vt, valid_cl)
-                ])
-            else:
-                draws = np.stack([rng.multinomial(int(t), d["p_global"]) for t in vt])
-            pt = draws.sum(axis=1)
-            nz = pt > 0
-            vf = np.zeros(len(vt))
-            vf[nz] = draws[nz, d["dom"]] / pt[nz]
-            frac[valid_mask] = vf
+    if n_perms <= 0:
+        return np.full((len(pair_keys), 0), np.nan, dtype=np.float64)
 
-        r_mat, _ = corr_matrix_nan_aware(frac_mat, min_shared=min_shared)
-        null[:, perm] = r_mat[pair_rows, pair_cols]
-
-    return null
+    tasks = _perm_chunk_tasks(rng, n_perms)
+    blocks = _run_perm_chunks(
+        _multinomial_null_chunk, tasks, n_jobs,
+        plan, n_cells, len(candidates), pair_rows, pair_cols, min_shared,
+    )
+    return np.concatenate(blocks, axis=1)
 
 
 def cell_shuffle_perm_null_cluster_aware(
@@ -362,6 +488,7 @@ def cell_shuffle_perm_null_cluster_aware(
     rng: np.random.Generator,
     min_shared: int = 30,
     corr_method: str = "spearman",
+    n_jobs: int = 1,
 ) -> np.ndarray:
     """Cell-shuffle permutation null for continuous-ratio coordination.
 
@@ -390,6 +517,10 @@ def cell_shuffle_perm_null_cluster_aware(
         ``"spearman"`` (default) or ``"pearson"``. Mutual-information
         nulls are not routed here — they have a different statistic
         but the same null structure.
+    n_jobs
+        Worker processes for the permutation chunks; ``1`` (default)
+        runs in-process. Any value yields the identical result (the
+        chunk schedule and its seeds are drawn once up front).
 
     Returns
     -------
@@ -410,11 +541,9 @@ def cell_shuffle_perm_null_cluster_aware(
     }
 
     arr = feature_matrix.to_numpy(dtype=np.float64, copy=False)
-    n_cells, n_feat = arr.shape
     feat_index = {c: i for i, c in enumerate(feature_matrix.columns)}
 
     n_pairs = len(pair_keys)
-    null = np.full((n_pairs, n_perms), np.nan, dtype=np.float64)
 
     if corr_method not in CORR_METHODS:
         raise ValueError(
@@ -428,24 +557,20 @@ def cell_shuffle_perm_null_cluster_aware(
     pair_rows = np.array([feat_index.get(f1, 0) for f1, _ in pair_keys], dtype=np.int64)
     pair_cols = np.array([feat_index.get(f2, 0) for _, f2 in pair_keys], dtype=np.int64)
 
-    for perm in range(n_perms):
-        # Shuffle each feature independently within each cluster — that
-        # is the canonical SCASL / SPLISOSM-style cluster-aware null.
-        shuf = arr.copy()
-        for cid in cluster_ids:
-            rows = cluster_rows[cid]
-            if rows.size < 2:
-                continue
-            for j in range(n_feat):
-                shuf[rows, j] = arr[rng.permutation(rows), j]
+    if n_perms <= 0:
+        return np.full((n_pairs, 0), np.nan, dtype=np.float64)
 
-        r_mat, _ = corr_matrix_nan_aware(
-            shuf, min_shared=min_shared, method=corr_method
-        )
-        vals = r_mat[pair_rows, pair_cols]
-        vals[~known] = np.nan
-        null[:, perm] = vals
-    return null
+    # Shuffle each feature independently within each cluster — the
+    # canonical SCASL / SPLISOSM-style cluster-aware null — vectorized
+    # per cluster inside the chunk worker.
+    rows_list = [cluster_rows[cid] for cid in cluster_ids]
+    tasks = _perm_chunk_tasks(rng, n_perms)
+    blocks = _run_perm_chunks(
+        _cell_shuffle_null_chunk, tasks, n_jobs,
+        arr, rows_list, pair_rows, pair_cols, known, min_shared,
+        corr_method,
+    )
+    return np.concatenate(blocks, axis=1)
 
 
 def perm_p_with_clopper_pearson_upper(

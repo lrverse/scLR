@@ -26,6 +26,7 @@ tests; ``junction`` for junction-level tests).
 
 from __future__ import annotations
 
+import os
 from typing import Literal, Optional, Union
 
 import numpy as np
@@ -129,31 +130,115 @@ def _resolve_spatial_coords(
     return coords[:, :2]
 
 
+def _moran_one_feature(
+    feature_id: str,
+    x: np.ndarray,
+    *,
+    seed: int,
+    coords: np.ndarray,
+    W_global: Optional[sp.csr_matrix],
+    n_neighbors: int,
+    neighbors: str,
+    min_valid_cells: int,
+    n_permutations: int,
+    alternative: str,
+    cluster_labels: Optional[np.ndarray],
+) -> dict:
+    """One feature's Moran's I + permutation p (module-level so joblib
+    can ship it to worker processes)."""
+    finite = ~np.isnan(x)
+    n_valid = int(finite.sum())
+    rng = np.random.default_rng(seed)
+    if n_valid < max(min_valid_cells, 3) or (
+        neighbors == "valid" and n_valid <= n_neighbors
+    ):
+        I_obs, p = float("nan"), float("nan")
+    elif neighbors == "global":
+        I_obs, p = morans_I_permutation_p(
+            x, W=W_global, n_permutations=n_permutations,
+            rng=rng, cluster_labels=cluster_labels, alternative=alternative,
+        )
+    else:
+        W_f = knn_spatial_weights(
+            coords[finite], k=n_neighbors, row_normalize=True,
+        )
+        I_obs, p = morans_I_permutation_p(
+            x[finite], W=W_f, n_permutations=n_permutations, rng=rng,
+            cluster_labels=(
+                None if cluster_labels is None
+                else np.asarray(cluster_labels)[finite]
+            ),
+            alternative=alternative,
+        )
+    return {
+        "feature_id": str(feature_id),
+        "method": "moran",
+        "statistic": float(I_obs),
+        "p_value": float(p),
+        "n_valid": n_valid,
+    }
+
+
+def _moran_chunk(feature_ids, X, seeds, **kw) -> list[dict]:
+    return [
+        _moran_one_feature(fid, X[:, j], seed=int(seeds[j]), **kw)
+        for j, fid in enumerate(feature_ids)
+    ]
+
+
 def _run_native_moran(
     feature_matrix: pd.DataFrame,
     *,
     coords: np.ndarray,
     n_neighbors: int,
+    neighbors: str = "global",
+    min_valid_cells: int = 0,
     n_permutations: int,
+    alternative: str = "two-sided",
     cluster_labels: Optional[np.ndarray],
     rng: np.random.Generator,
+    n_jobs: int = 1,
 ) -> pd.DataFrame:
-    """Per-feature Moran's I + permutation p-value."""
-    W = knn_spatial_weights(coords, k=n_neighbors, row_normalize=True)
-    rows = []
-    for feature_id in feature_matrix.columns:
-        x = feature_matrix[feature_id].to_numpy(dtype=np.float64)
-        I_obs, p = morans_I_permutation_p(
-            x, W=W, n_permutations=n_permutations,
-            rng=rng, cluster_labels=cluster_labels,
+    """Per-feature Moran's I + permutation p-value.
+
+    ``neighbors="global"`` shares one KNN graph over every cell and lets
+    :func:`morans_I` evaluate each feature on the sub-graph of its non-NaN
+    cells; ``neighbors="valid"`` rebuilds the KNN graph per feature over
+    the non-NaN cells, so every cell keeps ``k`` informative neighbours
+    however sparse the feature is. Features are independent, so with
+    ``n_jobs != 1`` they are split into chunks over joblib worker
+    processes; every feature gets its own seed drawn from ``rng`` first,
+    which makes the result identical at any ``n_jobs``.
+    """
+    W_global = (
+        knn_spatial_weights(coords, k=n_neighbors, row_normalize=True)
+        if neighbors == "global" else None
+    )
+    feature_ids = [str(c) for c in feature_matrix.columns]
+    X = np.ascontiguousarray(feature_matrix.to_numpy(dtype=np.float64))
+    seeds = rng.integers(0, 2**32 - 1, size=len(feature_ids))
+    kw = dict(
+        coords=coords, W_global=W_global, n_neighbors=n_neighbors,
+        neighbors=neighbors, min_valid_cells=min_valid_cells,
+        n_permutations=n_permutations, alternative=alternative,
+        cluster_labels=cluster_labels,
+    )
+    if n_jobs == 1 or len(feature_ids) < 2:
+        rows = _moran_chunk(feature_ids, X, seeds, **kw)
+    else:
+        from joblib import Parallel, delayed
+
+        n_workers = n_jobs if n_jobs > 0 else (os.cpu_count() or 1)
+        n_chunks = min(len(feature_ids), max(n_workers * 4, 1))
+        bounds = np.linspace(0, len(feature_ids), n_chunks + 1).astype(int)
+        chunks = [
+            (feature_ids[a:b], X[:, a:b], seeds[a:b])
+            for a, b in zip(bounds[:-1], bounds[1:]) if b > a
+        ]
+        parts = Parallel(n_jobs=n_workers, prefer="processes")(
+            delayed(_moran_chunk)(ids, Xc, sc, **kw) for ids, Xc, sc in chunks
         )
-        rows.append({
-            "feature_id": str(feature_id),
-            "method": "moran",
-            "statistic": float(I_obs),
-            "p_value": float(p),
-            "n_valid": int((~np.isnan(x)).sum()),
-        })
+        rows = [r for part in parts for r in part]
     return pd.DataFrame(rows)
 
 
@@ -219,12 +304,16 @@ def spatial_isoform_test(
     spatial_key: str = "spatial",
     layer: Optional[str] = None,
     n_neighbors: int = 10,
+    neighbors: Literal["global", "valid"] = "global",
+    min_valid_cells: int = 0,
     n_permutations: int = 1000,
+    alternative: Literal["two-sided", "greater"] = "two-sided",
     cluster_constrain: Optional[str] = None,
     min_total_count: int = 3,
     bandwidth: Optional[float] = None,
     random_state: Union[int, np.random.Generator] = 0,
     fdr_threshold: float = 0.05,
+    n_jobs: int = 1,
     key_added: str = "spatial_isoform_test",
     copy: bool = False,
 ) -> Optional[LongData]:
@@ -256,9 +345,29 @@ def spatial_isoform_test(
         ``"counts"`` (None ⇒ ``.X``).
     n_neighbors
         ``k`` for the KNN spatial weight matrix (moran only).
+    neighbors
+        Which cells the KNN graph is built over (moran only).
+        ``"global"`` (default) builds one graph over every cell and
+        evaluates each feature on the sub-graph of its non-NaN cells;
+        ``"valid"`` rebuilds the graph per feature over that feature's
+        non-NaN cells only — the Spl-IsoFind convention ("cells that
+        express the corresponding gene"). Prefer ``"valid"`` when a
+        feature is measured in a small fraction of cells (single-cell
+        long-read isoform usage): on the global graph most of a valid
+        cell's ``k`` neighbours are NaN and the sub-graph is nearly
+        edgeless.
+    min_valid_cells
+        Features with fewer non-NaN cells are not tested (moran only):
+        statistic and p-value are NaN and they do not enter BH. ``0``
+        tests everything (``morans_I`` itself needs ≥ 3 cells).
     n_permutations
         Permutations for the moran null distribution. SPLISOSM has its
         own analytical null.
+    alternative
+        Moran only. ``"two-sided"`` (default) flags any autocorrelation;
+        ``"greater"`` tests positive autocorrelation only — the
+        spatially-variable-feature question and the Spl-IsoFind
+        convention (features with I ≤ 0 get p = 1).
     cluster_constrain
         Optional ``obs`` column whose labels constrain the moran
         permutation to a within-cluster shuffle, so cluster-driven
@@ -275,6 +384,11 @@ def spatial_isoform_test(
         drawn from the generator and that drawn value is recorded.
     fdr_threshold
         BH-FDR threshold for the ``significant`` column.
+    n_jobs
+        Worker processes over features (moran only; joblib). ``1`` runs
+        in-process; ``-1`` uses every CPU available. Results are
+        reproducible for a given ``random_state`` at any ``n_jobs``:
+        each feature draws its own seed from the generator up front.
     key_added
         Result key under the feature-axis modality's ``uns``. Holds the
         single table ``tables['per_feature']``, indexed by
@@ -297,6 +411,21 @@ def spatial_isoform_test(
             "GLMM path, which is upstream-only at present. Use "
             "method='moran' (native) or 'hsic-ir' / 'hsic-ic' / 'hsic-gc' "
             "(splisosm)."
+        )
+    if neighbors not in ("global", "valid"):
+        raise ValueError(
+            f"spatial_isoform_test: neighbors={neighbors!r}; expected "
+            "'global' or 'valid'."
+        )
+    if alternative not in ("two-sided", "greater"):
+        raise ValueError(
+            f"spatial_isoform_test: alternative={alternative!r}; expected "
+            "'two-sided' or 'greater'."
+        )
+    if min_valid_cells < 0:
+        raise ValueError(
+            f"spatial_isoform_test: min_valid_cells={min_valid_cells}; "
+            "must be >= 0."
         )
     feature_matrix = _build_feature_matrix(
         ldata, modality=modality, layer=layer, min_total_count=min_total_count,
@@ -335,9 +464,13 @@ def spatial_isoform_test(
             feature_matrix,
             coords=coords,
             n_neighbors=n_neighbors,
+            neighbors=neighbors,
+            min_valid_cells=min_valid_cells,
             n_permutations=n_permutations,
+            alternative=alternative,
             cluster_labels=cluster_labels,
             rng=rng,
+            n_jobs=n_jobs,
         )
     else:
         # SPLISOSM takes an int seed only; draw one when the caller handed us
@@ -371,7 +504,9 @@ def spatial_isoform_test(
         )
 
     if not result.empty:
-        result["p_adj"] = bh_fdr(result["p_value"].to_numpy())
+        # untested features (NaN p) pass through BH unchanged and are not
+        # significant
+        result["p_adj"] = bh_fdr(result["p_value"].to_numpy(dtype=np.float64))
         result["significant"] = result["p_adj"] < fdr_threshold
         result = result.set_index("feature_id")
     else:
@@ -388,12 +523,16 @@ def spatial_isoform_test(
             "spatial_key": spatial_key,
             "layer": layer,
             "n_neighbors": n_neighbors,
+            "neighbors": neighbors,
+            "min_valid_cells": min_valid_cells,
             "n_permutations": n_permutations,
+            "alternative": alternative,
             "cluster_constrain": cluster_constrain,
             "min_total_count": min_total_count,
             "bandwidth": bandwidth,
             "random_state": seed,
             "fdr_threshold": fdr_threshold,
+            "n_jobs": n_jobs,
         },
         tables={"per_feature": result},
         source_modality=modality,

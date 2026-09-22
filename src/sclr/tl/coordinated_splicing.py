@@ -89,6 +89,7 @@ def coordinated_splicing(
     build_network_table: bool = True,
     detect_modules: bool = True,
     leiden_resolution: float = 1.0,
+    n_jobs: int = 1,
     key_added: str = "coordinated_splicing",
     copy: bool = False,
 ) -> Optional[LongData]:
@@ -137,6 +138,9 @@ def coordinated_splicing(
         Generator is consumed directly by the permutation null; the
         Leiden seed then falls back to 0 and ``params['random_state']``
         records ``None``.
+    n_jobs
+        Worker processes for the permutation null; ``1`` (default)
+        runs in-process. The result is identical for any ``n_jobs``.
     counts_layer
         Source for transcript counts.
     cached_dominant_layer
@@ -215,7 +219,7 @@ def coordinated_splicing(
         "max_candidate_features": max_candidate_features,
         "min_shared_cells": min_shared_cells,
         "min_total_count": min_total_count,
-        "n_perms": n_perms, "z_threshold": z_threshold,
+        "n_perms": n_perms, "n_jobs": n_jobs, "z_threshold": z_threshold,
         "p_threshold": p_threshold, "random_state": recorded_seed,
         "counts_layer": counts_layer,
         "cached_dominant_layer": cached_dominant_layer,
@@ -271,6 +275,7 @@ def coordinated_splicing(
         min_shared=min_shared_cells,
         verbose=False,
         null_kind="multinomial",
+        n_jobs=n_jobs,
     )
     _write_coordination(
         gene_ad, scored, feature_matrix=feature_matrix,
@@ -300,6 +305,7 @@ def coordinated_features(
     build_network_table: bool = True,
     detect_modules: bool = True,
     leiden_resolution: float = 1.0,
+    n_jobs: int = 1,
     key_added: str = "coordinated_splicing",
     copy: bool = False,
 ) -> Optional[LongData]:
@@ -334,7 +340,7 @@ def coordinated_features(
         ids dropped). Both are capped at ``max_candidate_features``.
     max_candidate_features, min_shared_cells, n_perms, z_threshold,
     p_threshold, random_state, build_network_table, detect_modules,
-    leiden_resolution, key_added, copy
+    leiden_resolution, n_jobs, key_added, copy
         As in :func:`coordinated_splicing`.
 
     Returns
@@ -377,7 +383,7 @@ def coordinated_features(
         "candidates": "all" if candidates is None else "<custom_list>",
         "max_candidate_features": max_candidate_features,
         "min_shared_cells": min_shared_cells,
-        "n_perms": n_perms, "z_threshold": z_threshold,
+        "n_perms": n_perms, "n_jobs": n_jobs, "z_threshold": z_threshold,
         "p_threshold": p_threshold, "random_state": recorded_seed,
         "build_network_table": build_network_table,
         "detect_modules": detect_modules,
@@ -423,6 +429,7 @@ def coordinated_features(
         verbose=False,
         null_kind="cell_shuffle",
         corr_method=method,
+        n_jobs=n_jobs,
     )
     _write_coordination(
         feature_ad, scored, feature_matrix=feature_matrix,

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import seaborn as sns
 from matplotlib.axes import Axes
@@ -94,14 +95,18 @@ def coordinated_splicing_network(
     if ax is None:
         _, ax = plt.subplots(figsize=figsize)
 
-    # Edges first so nodes sit on top.
+    # Edges first so nodes sit on top. Width is relative to the strongest
+    # edge drawn: the weight is |z| against the permutation null, so its
+    # absolute scale grows with n_perms and a fixed multiplier would turn
+    # a well-sampled null into a picture of overlapping bands.
+    w_max = float(np.abs(edges["weight"].to_numpy(dtype=float)).max()) if len(edges) else 1.0
     for _, e in edges.iterrows():
         x = (pos[e["feature1"]][0], pos[e["feature2"]][0])
         y = (pos[e["feature1"]][1], pos[e["feature2"]][1])
         col = "#d62728" if float(e["r_obs"]) >= 0 else "#1f77b4"
         ax.plot(
             x, y, color=col, alpha=0.5,
-            linewidth=0.3 + 0.5 * float(e["weight"]),
+            linewidth=0.3 + 1.2 * abs(float(e["weight"])) / max(w_max, 1e-12),
         )
 
     if not modules.empty:

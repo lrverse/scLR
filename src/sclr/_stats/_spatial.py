@@ -111,14 +111,31 @@ def morans_I_permutation_p(
     x: np.ndarray, *, W: sp.csr_matrix, n_permutations: int,
     rng: np.random.Generator,
     cluster_labels: Optional[np.ndarray] = None,
+    batch_size: int = 256,
+    alternative: str = "two-sided",
 ) -> tuple[float, float]:
     """Permutation p-value for Moran's I.
 
-    Permutes the values among cells (within cluster if ``cluster_labels``
-    given) ``n_permutations`` times, recomputes Moran's I, and returns
-    the two-sided p-value::
+    Permutes the observed values among the observed (non-NaN) cells —
+    within cluster if ``cluster_labels`` is given — ``n_permutations``
+    times, recomputes Moran's I, and returns the p-value::
 
-        p = (1 + Σ 𝟙{|I_null| ≥ |I_obs|}) / (n_permutations + 1)
+        two-sided:  p = (1 + Σ 𝟙{|I_null| ≥ |I_obs|}) / (n_permutations + 1)
+        greater:    p = (1 + Σ 𝟙{ I_null  ≥  I_obs }) / (n_permutations + 1)
+
+    ``alternative="greater"`` is the spatially-variable-feature question
+    (positive autocorrelation only; the Spl-IsoFind convention, which
+    also sets p = 1 whenever I ≤ 0); ``"two-sided"`` also flags
+    checkerboard-like negative autocorrelation.
+
+    The missingness pattern is part of the design and stays fixed: which
+    cells carry a value is not what is being tested, so NaN cells never
+    move and the sub-graph they induce (see :func:`morans_I`) is built
+    once. Only the numerator ``x_cᵀ W x_c`` changes under a permutation
+    (mean, denominator and ``S0`` are permutation-invariant), so the
+    null is evaluated in vectorised batches of ``batch_size``
+    permutations — one sparse × dense product per batch instead of one
+    matvec plus two matrix slices per permutation.
 
     The cluster-constrained variant addresses the Slide-tags [49]
     confounder: under a global label shuffle a cell-type-specific
@@ -129,31 +146,61 @@ def morans_I_permutation_p(
     -------
     (I_obs, p_value)
     """
-    I_obs = morans_I(x, W=W)
+    if alternative not in ("two-sided", "greater"):
+        raise ValueError(
+            f"morans_I_permutation_p: alternative={alternative!r}; expected "
+            "'two-sided' or 'greater'."
+        )
+    x = np.asarray(x, dtype=np.float64)
+    finite = ~np.isnan(x)
+    n = int(finite.sum())
+    if n < 3:
+        return float("nan"), float("nan")
+    if n == x.size:
+        W_sub = W
+        x_sub = x
+    else:
+        W_sub = W[finite][:, finite]
+        x_sub = x[finite]
+    xc = x_sub - x_sub.mean()
+    denom = float(xc @ xc)
+    S0 = float(W_sub.sum())
+    if denom <= 0.0 or S0 <= 0.0:
+        return float("nan"), float("nan")
+    scale = (n / S0) / denom
+    I_obs = scale * float(xc @ (W_sub @ xc))
     if not np.isfinite(I_obs):
         return I_obs, float("nan")
-    null_stats = np.empty(n_permutations, dtype=np.float64)
-    if cluster_labels is None:
-        for k in range(n_permutations):
-            shuffled = x[rng.permutation(x.size)]
-            null_stats[k] = morans_I(shuffled, W=W)
-    else:
-        labels = np.asarray(cluster_labels)
+
+    groups = None
+    if cluster_labels is not None:
+        labels = np.asarray(cluster_labels)[finite]
         groups = [
-            idx
-            for idx in (
-                np.where(labels == grp)[0] for grp in np.unique(labels)
-            )
+            idx for idx in (np.where(labels == g)[0] for g in np.unique(labels))
             if idx.size > 1
         ]
-        shuffled = x.copy()
-        for k in range(n_permutations):
+    W_csc = sp.csc_matrix(W_sub)  # (n × n) @ (n × B) is fastest column-major
+    null = np.empty(n_permutations, dtype=np.float64)
+    done = 0
+    while done < n_permutations:
+        b = min(batch_size, n_permutations - done)
+        P = np.tile(xc, (b, 1))                      # b × n, one row per permutation
+        if groups is None:
+            P = rng.permuted(P, axis=1)
+        else:
             for idx in groups:
-                shuffled[idx] = x[idx[rng.permutation(idx.size)]]
-            null_stats[k] = morans_I(shuffled, W=W)
-    null_valid = null_stats[np.isfinite(null_stats)]
+                P[:, idx] = rng.permuted(P[:, idx], axis=1)
+        WP = np.asarray(W_csc @ P.T)                 # n × b
+        null[done:done + b] = scale * np.einsum("bn,nb->b", P, WP)
+        done += b
+    null_valid = null[np.isfinite(null)]
     if null_valid.size < 10:
         return I_obs, float("nan")
-    k = int(np.sum(np.abs(null_valid) >= abs(I_obs)))
+    if alternative == "greater":
+        if I_obs <= 0.0:
+            return I_obs, 1.0
+        k = int(np.sum(null_valid >= I_obs))
+    else:
+        k = int(np.sum(np.abs(null_valid) >= abs(I_obs)))
     p = (k + 1) / (null_valid.size + 1)
     return I_obs, float(p)

@@ -124,6 +124,7 @@ def score_pair_set(
     verbose: bool = False,
     null_kind: str = "multinomial",
     corr_method: str = "spearman",
+    n_jobs: int = 1,
 ) -> pd.DataFrame:
     """Score each candidate pair: r_obs + permutation null + Z + CP-upper p.
 
@@ -194,6 +195,7 @@ def score_pair_set(
             rng=rng,
             min_shared=min_shared,
             verbose=verbose,
+            n_jobs=n_jobs,
         )
     elif null_kind == "cell_shuffle":
         null = cell_shuffle_perm_null_cluster_aware(
@@ -204,6 +206,7 @@ def score_pair_set(
             rng=rng,
             min_shared=min_shared,
             corr_method=corr_method,
+            n_jobs=n_jobs,
         )
     else:
         raise ValueError(

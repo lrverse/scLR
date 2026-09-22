@@ -12,10 +12,16 @@ only in visual encoding:
 - :func:`isoform_stacked_bar` — one stacked bar per group; stack segments
                                   are transcripts; height = mean(layer);
                                   total bar height = group's mean gene
-                                  total (~1.0 when fed ``layer='proportion'``).
+                                  total (1.0 when fed ``layer='proportion'``).
+
 - :func:`isoform_violin`      — one sub-axes per transcript; within each,
                                   a per-group violin of per-cell ``layer``
                                   values. Multi-axes return.
+
+All four average over the cells that **detected** the gene: the
+composition layer stores ``0.0`` for a cell that never saw it, and
+averaging those zeros in would scale every panel by the detection rate
+(``undetected=`` switches the reading; see :func:`_decode_undetected`).
 
 For the "tracks + summary" composite layout, call :func:`pl.tracks`
 into a top axes and one of these functions into a bottom axes — three
@@ -27,9 +33,10 @@ For per-cell rather than per-group inspection, see
 
 from __future__ import annotations
 
+import warnings
 from math import ceil
 from pathlib import Path
-from typing import Optional, Sequence, Union
+from typing import Literal, Optional, Sequence, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -63,22 +70,30 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
-def _gather_per_group(
+UndetectedT = Literal["auto", "nan", "zero"]
+
+
+def _gene_block(
     ldata: LongData,
     gene: str,
-    groupby: str,
     layer: str,
     transcripts: Optional[Sequence[str]],
-) -> tuple[list[str], list, np.ndarray]:
-    """Return ``(tx_ids, group_labels, M)`` of per-group mean(layer).
+    undetected: UndetectedT,
+    caller: str,
+) -> tuple[list[str], np.ndarray]:
+    """``(tx_ids, values)`` for one gene, undetected cells decoded.
 
-    ``M[i, j]`` is the mean of ``mod['transcript'].layers[layer]``
-    over cells in group ``i`` for transcript ``j``.
+    The detection test uses **every** transcript of the gene present in
+    the modality, not only the ones asked for: a cell that detected the
+    gene contributes its composition even when the panel draws three of
+    its isoforms, and a subset of a composition does not sum to 1.
     """
-    require_transcript_modality(ldata, "isoform summary")
+    require_transcript_modality(ldata, caller)
     tx_ad = ldata.mod["transcript"]
-    catalog_tx = resolve_transcripts_for_gene(ldata, gene, transcripts)
-    tx_ids = [t for t in catalog_tx if t in tx_ad.var_names]
+    all_tx = [t for t in resolve_transcripts_for_gene(ldata, gene, None)
+              if t in tx_ad.var_names]
+    tx_ids = [t for t in resolve_transcripts_for_gene(ldata, gene, transcripts)
+              if t in tx_ad.var_names]
     if not tx_ids:
         raise ValueError(
             f"isoform summary: gene {gene!r} has transcripts in the catalog "
@@ -94,8 +109,64 @@ def _gather_per_group(
         )
     L = tx_ad.layers[layer]
     L_dense = L.toarray() if sp.issparse(L) else np.asarray(L)
-    tx_idx = [tx_ad.var_names.get_loc(t) for t in tx_ids]
-    sub = L_dense[:, tx_idx]
+    full = L_dense[:, [tx_ad.var_names.get_loc(t) for t in all_tx]]
+    full = _decode_undetected(full, undetected)
+    keep = [all_tx.index(t) for t in tx_ids]
+    return tx_ids, full[:, keep]
+
+
+def _decode_undetected(sub: np.ndarray, mode: UndetectedT) -> np.ndarray:
+    """NaN the cells in which this gene was not detected.
+
+    :func:`sclr.pp.normalize_proportion` stores ``0.0``, not NaN, for a
+    ``(cell, gene)`` block the cell never detected — the encoding
+    :func:`sclr._stats._usage.nan_undetected_composition` documents and
+    decodes for every statistic that reads the layer. Averaging those
+    zeros in pulls each group mean toward 0 in proportion to how often
+    the gene goes undetected, so a composition panel would show bars
+    that sum to the detection rate rather than to 1.
+
+    ``"auto"`` decodes only when the block really is a composition —
+    every detected cell's transcripts sum to 1 and at least one cell
+    sums to 0 — so a count or log1p layer passes through untouched.
+    """
+    if mode == "zero":
+        return sub
+    row = np.nansum(sub, axis=1)
+    undetected = row == 0
+    if not undetected.any():
+        return sub
+    if mode == "auto" and not np.allclose(row[~undetected], 1.0, atol=1e-6):
+        return sub
+    out = sub.astype(float, copy=True)
+    out[undetected] = np.nan
+    return out
+
+
+def _group_nanmean(sub: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Column means over one group, ignoring undetected (NaN) cells."""
+    with warnings.catch_warnings():        # an all-undetected group is NaN, by design
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmean(sub[mask], axis=0)
+
+
+def _gather_per_group(
+    ldata: LongData,
+    gene: str,
+    groupby: str,
+    layer: str,
+    transcripts: Optional[Sequence[str]],
+    undetected: UndetectedT = "auto",
+) -> tuple[list[str], list, np.ndarray]:
+    """Return ``(tx_ids, group_labels, M)`` of per-group mean(layer).
+
+    ``M[i, j]`` is the mean of ``mod['transcript'].layers[layer]``
+    over the cells of group ``i`` that detected the gene (see
+    :func:`_decode_undetected`) for transcript ``j``.
+    """
+    tx_ids, sub = _gene_block(
+        ldata, gene, layer, transcripts, undetected, "isoform summary",
+    )
     groups = get_groupby_values(ldata, groupby)
     group_labels = list(pd.unique(groups))
     out = np.full(
@@ -104,7 +175,7 @@ def _gather_per_group(
     for i, g in enumerate(group_labels):
         mask = (groups == g).to_numpy()
         if mask.any():
-            out[i] = sub[mask].mean(axis=0)
+            out[i] = _group_nanmean(sub, mask)
     return tx_ids, group_labels, out
 
 
@@ -114,25 +185,15 @@ def _gather_long(
     groupby: str,
     layer: str,
     transcripts: Optional[Sequence[str]],
+    undetected: UndetectedT = "auto",
 ) -> tuple[list[str], pd.DataFrame]:
-    """Per-cell long-form table: columns = ``['transcript', 'group', 'value']``."""
-    require_transcript_modality(ldata, "isoform summary")
-    tx_ad = ldata.mod["transcript"]
-    catalog_tx = resolve_transcripts_for_gene(ldata, gene, transcripts)
-    tx_ids = [t for t in catalog_tx if t in tx_ad.var_names]
-    if not tx_ids:
-        raise ValueError(
-            f"isoform summary: gene {gene!r} has transcripts in the catalog "
-            "but none of them are in the transcript modality."
-        )
-    if layer not in tx_ad.layers:
-        raise ValueError(
-            f"isoform summary: layer {layer!r} not found on transcript modality."
-        )
-    L = tx_ad.layers[layer]
-    L_dense = L.toarray() if sp.issparse(L) else np.asarray(L)
-    tx_idx = [tx_ad.var_names.get_loc(t) for t in tx_ids]
-    sub = L_dense[:, tx_idx]
+    """Per-cell long-form table: columns = ``['transcript', 'group', 'value']``.
+
+    Cells that did not detect the gene are dropped, not plotted as 0.
+    """
+    tx_ids, sub = _gene_block(
+        ldata, gene, layer, transcripts, undetected, "isoform summary",
+    )
     groups = get_groupby_values(ldata, groupby).to_numpy()
     n_cells, n_tx = sub.shape
     df = pd.DataFrame({
@@ -140,7 +201,7 @@ def _gather_long(
         "group": np.tile(groups, n_tx),
         "value": sub.T.ravel(),
     })
-    return tx_ids, df
+    return tx_ids, df.dropna(subset=["value"])
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +216,7 @@ def isoform_heatmap(
     *,
     layer: str = "proportion",
     transcripts: Optional[Sequence[str]] = None,
+    undetected: UndetectedT = "auto",
     cmap: str = "viridis",
     annotate: bool = False,
     cbar: bool = True,
@@ -177,6 +239,14 @@ def isoform_heatmap(
         run :func:`pp.normalize_proportion` first.
     transcripts
         Explicit transcript subset; defaults to all transcripts of ``gene``.
+    undetected
+        How to read a cell in which the gene was not detected.
+        ``"auto"`` (default) drops it from the per-group mean when the
+        layer is a composition — :func:`sclr.pp.normalize_proportion`
+        stores ``0.0`` there, and averaging those zeros in scales every
+        value by the detection rate, so bars would sum to that rate
+        rather than to 1. ``"nan"`` always drops it, ``"zero"`` keeps
+        the stored zeros (the reading before scLR 0.1.0b2).
     cmap
         Matplotlib colormap.
     annotate
@@ -195,7 +265,7 @@ def isoform_heatmap(
         to keep it and go on working on the figure.
     """
     tx_ids, group_labels, M = _gather_per_group(
-        ldata, gene, groupby, layer, transcripts,
+        ldata, gene, groupby, layer, transcripts, undetected,
     )
 
     n_tx = len(tx_ids)
@@ -247,6 +317,7 @@ def isoform_dotplot(
     *,
     layer: str = "proportion",
     transcripts: Optional[Sequence[str]] = None,
+    undetected: UndetectedT = "auto",
     cmap: str = "viridis",
     max_dot_size: float = 110.0,
     cbar: bool = True,
@@ -277,6 +348,14 @@ def isoform_dotplot(
         gene's transcripts from the catalog, keeping those still in the
         modality — if a filter removed all of them, that raises rather
         than drawing an empty panel.
+    undetected
+        How to read a cell in which the gene was not detected.
+        ``"auto"`` (default) drops it from the per-group mean when the
+        layer is a composition — :func:`sclr.pp.normalize_proportion`
+        stores ``0.0`` there, and averaging those zeros in scales every
+        value by the detection rate, so bars would sum to that rate
+        rather than to 1. ``"nan"`` always drops it, ``"zero"`` keeps
+        the stored zeros (the reading before scLR 0.1.0b2).
     cmap
         Colormap for the mean.
     max_dot_size
@@ -294,17 +373,16 @@ def isoform_dotplot(
         to keep it and go on working on the figure.
     """
     tx_ids, group_labels, M_mean = _gather_per_group(
-        ldata, gene, groupby, layer, transcripts,
+        ldata, gene, groupby, layer, transcripts, undetected,
     )
-    tx_ad = ldata.mod["transcript"]
-    L = tx_ad.layers[layer]
-    L_dense = L.toarray() if sp.issparse(L) else np.asarray(L)
-    tx_idx = [tx_ad.var_names.get_loc(t) for t in tx_ids]
-    sub = L_dense[:, tx_idx]
+    _, sub = _gene_block(
+        ldata, gene, layer, transcripts, undetected, "isoform summary",
+    )
+    detected = ~np.isnan(sub).all(axis=1)     # pairs with the colour scale above
     groups = get_groupby_values(ldata, groupby)
     prev = np.zeros((len(group_labels), len(tx_ids)), dtype=np.float64)
     for i, g in enumerate(group_labels):
-        mask = (groups == g).to_numpy()
+        mask = (groups == g).to_numpy() & detected
         if mask.any():
             prev[i] = (sub[mask] > 0).mean(axis=0)
 
@@ -358,6 +436,7 @@ def isoform_stacked_bar(
     *,
     layer: str = "proportion",
     transcripts: Optional[Sequence[str]] = None,
+    undetected: UndetectedT = "auto",
     palette: PaletteSpec = "scLR28",
     legend: bool = True,
     ax: Optional[Axes] = None,
@@ -387,6 +466,14 @@ def isoform_stacked_bar(
         Explicit transcript subset and stacking order. ``None`` takes
         the gene's transcripts from the catalog, keeping those still in
         the modality.
+    undetected
+        How to read a cell in which the gene was not detected.
+        ``"auto"`` (default) drops it from the per-group mean when the
+        layer is a composition — :func:`sclr.pp.normalize_proportion`
+        stores ``0.0`` there, and averaging those zeros in scales every
+        value by the detection rate, so bars would sum to that rate
+        rather than to 1. ``"nan"`` always drops it, ``"zero"`` keeps
+        the stored zeros (the reading before scLR 0.1.0b2).
     palette
         Colour spec for the transcript segments.
     legend
@@ -402,7 +489,7 @@ def isoform_stacked_bar(
         to keep it and go on working on the figure.
     """
     tx_ids, group_labels, M = _gather_per_group(
-        ldata, gene, groupby, layer, transcripts,
+        ldata, gene, groupby, layer, transcripts, undetected,
     )
     n_grp = len(group_labels)
     if ax is None:
@@ -447,6 +534,7 @@ def isoform_violin(
     *,
     layer: str = "proportion",
     transcripts: Optional[Sequence[str]] = None,
+    undetected: UndetectedT = "auto",
     palette: PaletteSpec = "scLR28",
     sharey: bool = True,
     figsize: Optional[tuple[float, float]] = None,
@@ -476,6 +564,14 @@ def isoform_violin(
         Explicit transcript subset and panel order. ``None`` takes the
         gene's transcripts from the catalog, keeping those still in the
         modality.
+    undetected
+        How to read a cell in which the gene was not detected.
+        ``"auto"`` (default) drops it from the per-group mean when the
+        layer is a composition — :func:`sclr.pp.normalize_proportion`
+        stores ``0.0`` there, and averaging those zeros in scales every
+        value by the detection rate, so bars would sum to that rate
+        rather than to 1. ``"nan"`` always drops it, ``"zero"`` keeps
+        the stored zeros (the reading before scLR 0.1.0b2).
     palette
         Colour spec for the groups.
     sharey
@@ -494,7 +590,9 @@ def isoform_violin(
         ``None`` when ``show=True`` (the default); pass ``show=False``
         to keep it and go on working on the figure.
     """
-    tx_ids, df = _gather_long(ldata, gene, groupby, layer, transcripts)
+    tx_ids, df = _gather_long(
+        ldata, gene, groupby, layer, transcripts, undetected,
+    )
     group_labels = list(pd.unique(df["group"]))
     group_labels_str = [str(g) for g in group_labels]
     group_colors = resolve_palette(group_labels_str, palette)

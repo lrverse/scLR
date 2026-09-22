@@ -131,6 +131,77 @@ def corr_matrix_nan_aware(
     return r_mat, ns_mat
 
 
+class _FixedPatternCorr:
+    """:func:`corr_matrix_nan_aware` with the NaN pattern hoisted out.
+
+    The permutation nulls in :mod:`sclr._stats._testing` evaluate the
+    same correlation kernel thousands of times on matrices whose NaN
+    pattern never changes (a cell is valid for a gene or it is not —
+    the draws only replace the finite values). This helper does the
+    pattern grouping, the pairwise row intersections and the index
+    materialisation once, and ``corr(arr)`` then replays exactly the
+    per-block :func:`_block_corr` calls the public kernel would make —
+    same subsets, same order, bitwise-identical values.
+
+    Only valid while every ``arr`` passed to :meth:`corr` is finite
+    exactly where ``finite_mask`` is True.
+    """
+
+    def __init__(
+        self,
+        finite_mask: np.ndarray,
+        *,
+        min_shared: int = 30,
+        method: str = "spearman",
+    ) -> None:
+        if method not in CORR_METHODS:
+            raise ValueError(
+                f"_FixedPatternCorr: method={method!r}; expected one of "
+                f"{list(CORR_METHODS)}."
+            )
+        self._rank = method == "spearman"
+        finite_mask = np.asarray(finite_mask, dtype=bool)
+        self.k = finite_mask.shape[1]
+        patterns, block_of = np.unique(
+            finite_mask.T, axis=0, return_inverse=True
+        )
+        members = [
+            np.flatnonzero(np.asarray(block_of).ravel() == b)
+            for b in range(len(patterns))
+        ]
+        self.ns_mat = np.zeros((self.k, self.k), dtype=np.int64)
+        self._jobs: list[tuple] = []
+        for bi, ci in enumerate(members):
+            for bj in range(bi, len(members)):
+                cj = members[bj]
+                shared = patterns[bi] & patterns[bj]
+                ns = int(shared.sum())
+                if ns < min_shared:
+                    continue
+                rows = np.flatnonzero(shared).astype(np.int32)
+                if bi == bj:
+                    take = ci
+                    self.ns_mat[np.ix_(ci, ci)] = ns
+                else:
+                    take = np.concatenate([ci, cj])
+                    self.ns_mat[np.ix_(ci, cj)] = ns
+                    self.ns_mat[np.ix_(cj, ci)] = ns
+                self._jobs.append((rows, take, ci, cj, bi == bj))
+
+    def corr(self, arr: np.ndarray) -> np.ndarray:
+        """``(k, k)`` correlation matrix; NaN where skipped/undefined."""
+        r_mat = np.full((self.k, self.k), np.nan, dtype=np.float64)
+        for rows, take, ci, cj, same in self._jobs:
+            corr = _block_corr(arr[np.ix_(rows, take)], rank=self._rank)
+            if same:
+                r_mat[np.ix_(ci, ci)] = corr
+            else:
+                cross = corr[: len(ci), len(ci):]
+                r_mat[np.ix_(ci, cj)] = cross
+                r_mat[np.ix_(cj, ci)] = cross.T
+        return r_mat
+
+
 def pairwise_spearman_nan_aware(
     df: pd.DataFrame, cols: Sequence[str], *, min_shared: int = 30,
 ) -> pd.DataFrame:

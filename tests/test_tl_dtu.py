@@ -93,6 +93,17 @@ class TestDTUDirichletMultinomial:
         assert g0["p_value"] < 0.05  # DM might be a little less powerful
 
 
+    def test_n_jobs_matches_serial(self, ldata_dtu):
+        tl.dtu(ldata_dtu, groupby="cluster", method="dirichlet_multinomial",
+               key_added="serial")
+        tl.dtu(ldata_dtu, groupby="cluster", method="dirichlet_multinomial",
+               n_jobs=2, key_added="parallel")
+        a = ldata_dtu.mod["gene"].uns["serial"]["tables"]["results"]
+        b = ldata_dtu.mod["gene"].uns["parallel"]["tables"]["results"]
+        pd.testing.assert_frame_equal(a, b)
+        assert ldata_dtu.mod["gene"].uns["parallel"]["params"]["n_jobs"] == 2
+
+
 class TestDTUBetaBinomial:
     def test_recovers_dtu_gene(self, ldata_dtu):
         tl.dtu(ldata_dtu, groupby="cluster", method="beta_binomial")

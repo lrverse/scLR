@@ -30,8 +30,8 @@ Reads (all start at ref_start_0based = 99)
                                                    → compatible with BOTH txs (empty ⊂ anything),
                                                      T_short_spanned = both introns,
                                                      T_long_spanned = both introns,
-                                                     ties broken by n_total_introns (equal: 2 == 2)
-                                                     → first-iter wins: TX_short
+                                                     both leave 2 retained, 0 spliced, 2 annotated
+                                                     → every rank key ties → first-iter wins: TX_short
                                                    → unspliced[TX_short] += 1
 - ``novel_intron``    101M200N600M               → r_set = {(201,400)} not in any T
                                                    → dropped (no compatible T)
@@ -293,8 +293,8 @@ class TestCountsGroundTruth:
         cell_a_idx = list(ld_2cells.mod["transcript"].obs_names).index(CELLS[0])
         tx_short_idx = list(ld_2cells.mod["transcript"].var_names).index("TX_short")
         # 4 short_retained + 2 short_both_ret = 6 nascent molecules on TX_short
-        # (no-CIGAR-N reads are compatible with both; tie-break picks
-        # first-iter = TX_short)
+        # (no-CIGAR-N reads are compatible with both and retain two introns
+        # on either; every rank key ties, first-iter = TX_short)
         assert unspliced[cell_a_idx, tx_short_idx] == 6
 
     def test_cell_b_independence(self, ld_2cells, classify_bam):
@@ -589,3 +589,159 @@ class TestDetainedFilter:
         cell_a = list(ld_2cells.mod["transcript"].obs_names).index(CELLS[0])
         tx_short = list(ld_2cells.mod["transcript"].var_names).index("TX_short")
         assert u[cell_a, tx_short] == 6   # 4 + 2 — unchanged by None
+
+
+# ---------------------------------------------------------------------------
+# Isoform ambiguity: an intron of one isoform inside an exon of another
+# ---------------------------------------------------------------------------
+# Gene G2 on chr1 100-1100:
+#   TX_a exons (100,200) (500,1100)            → introns {(201,499)}
+#   TX_b exons (100,200) (500,700) (900,1100)  → introns {(201,499),(701,899)}
+# TX_b's second intron lies inside TX_a's second exon, so a read aligned
+# continuously through 500-1100 is a mature TX_a molecule *or* a nascent
+# TX_b molecule. The rule "fewest retained first" reads it as mature TX_a;
+# the former "most annotated introns" tie-break called every such read
+# unspliced TX_b.
+#
+# Reads (all start at ref_start_0based = 99):
+#   a_mature   101M299N601M            r_set {(201,499)}; TX_a retains 0, TX_b retains 1
+#                                       → spliced[TX_a] += 1, ambiguous += 1
+#   b_mature   101M299N201M199N201M    r_set = TX_b's introns; TX_a incompatible
+#                                       → spliced[TX_b] += 1
+#   both_ret   1101M                   r_set {}; TX_a retains 1, TX_b retains 2
+#                                       → unspliced[TX_a] += 1 (fewest retained)
+#   b_partial  251M199N201M at 449     alignment starts 50 bp inside TX_b's first
+#                                       intron (201-499) — entered, not spanned;
+#                                       r_set {(701,899)}; TX_a incompatible
+#                                       → unspliced[TX_b] += 1 (partial retention)
+
+
+@pytest.fixture
+def cat_ambig():
+    genes = pd.DataFrame({
+        "chrom": ["chr1"], "start": [100], "end": [1100],
+        "strand": ["+"], "biotype": ["pc"], "name": ["G2"],
+    }, index=pd.Index(["G2"], name="gene_id"))
+    transcripts = pd.DataFrame({
+        "gene_id": ["G2", "G2"],
+        "chrom": ["chr1", "chr1"], "start": [100, 100], "end": [1100, 1100],
+        "strand": ["+", "+"], "length": [702, 503],
+        "biotype": ["pc", "pc"], "novel": [False, False],
+    }, index=pd.Index(["TX_a", "TX_b"], name="tx_id"))
+    exons = pd.DataFrame([
+        {"tx_id": "TX_a", "exon_number": 1, "chrom": "chr1", "start": 100, "end": 200, "strand": "+"},
+        {"tx_id": "TX_a", "exon_number": 2, "chrom": "chr1", "start": 500, "end": 1100, "strand": "+"},
+        {"tx_id": "TX_b", "exon_number": 1, "chrom": "chr1", "start": 100, "end": 200, "strand": "+"},
+        {"tx_id": "TX_b", "exon_number": 2, "chrom": "chr1", "start": 500, "end": 700, "strand": "+"},
+        {"tx_id": "TX_b", "exon_number": 3, "chrom": "chr1", "start": 900, "end": 1100, "strand": "+"},
+    ])
+    juncs = pd.DataFrame({
+        "chrom": ["chr1", "chr1"], "start": [201, 701], "end": [499, 899], "strand": ["+", "+"],
+        "motif": ["GT-AG"] * 2, "canonical": [True] * 2, "novel": [False] * 2,
+        "gene_id": ["G2"] * 2, "gene_ids_all": [["G2"]] * 2,
+        "donor_site": [201, 701], "acceptor_site": [499, 899],
+    }, index=pd.Index(["chr1:201-499:+", "chr1:701-899:+"], name="junction_id"))
+    tx2j = sp.csr_matrix(np.array([[True, False], [True, True]]), dtype=bool)
+    return TranscriptCatalog(genes=genes, transcripts=transcripts, exons=exons,
+                             junctions=juncs, tx2junctions=tx2j)
+
+
+@pytest.fixture
+def ambig_bam(tmp_path):
+    reads: list = []
+    k = 0
+    for name, cigar, start, n in (("a_mature", "101M299N601M", 99, 5),
+                                  ("b_mature", "101M299N201M199N201M", 99, 3),
+                                  ("both_ret", "1101M", 99, 2),
+                                  ("b_partial", "251M199N201M", 449, 2)):
+        for i in range(n):
+            reads.append(_make_read(name=f"{name}_{i}", ref_start_0based=start, cigar=cigar,
+                                    cb=RAW_BCS[0], ub=f"UMI{k:06d}"))
+            k += 1
+    reads.sort(key=lambda r: r.reference_start)
+    raw = tmp_path / "ambig.bam"
+    with pysam.AlignmentFile(str(raw), "wb", header=_make_header()) as bf:
+        for r in reads:
+            bf.write(r)
+    out = tmp_path / "ambig.sorted.bam"
+    pysam.sort("-o", str(out), str(raw))
+    pysam.index(str(out))
+    return out
+
+
+@pytest.fixture
+def ld_ambig(cat_ambig, ambig_bam):
+    obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS)
+    gene_ad = AnnData(X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)), obs=obs,
+                      var=pd.DataFrame(index=["G2"]))
+    tx_ad = AnnData(X=sp.csr_matrix(np.ones((2, 2), dtype=np.float32)), obs=obs,
+                    var=pd.DataFrame({"gene_id": ["G2", "G2"]}, index=["TX_a", "TX_b"]))
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat_ambig)
+    ld.obs["raw_barcode"] = RAW_BCS
+    ld.add_bam(str(ambig_bam), sample_name="sample1")
+    return ld
+
+
+@pytest.fixture
+def intronic_bam(tmp_path):
+    """Two reads with no junction: one wholly inside the intron shared by
+    TX_a and TX_b (201-499), one wholly inside TX_b's second intron
+    (701-899), which is exonic in TX_a."""
+    reads = [_make_read(name="in_shared_intron", ref_start_0based=249, cigar="201M",
+                        cb=RAW_BCS[0], ub="UMI000100"),
+             _make_read(name="in_b_intron", ref_start_0based=749, cigar="101M",
+                        cb=RAW_BCS[0], ub="UMI000101")]
+    raw = tmp_path / "intronic.bam"
+    with pysam.AlignmentFile(str(raw), "wb", header=_make_header()) as bf:
+        for r in reads:
+            bf.write(r)
+    out = tmp_path / "intronic.sorted.bam"
+    pysam.sort("-o", str(out), str(raw))
+    pysam.index(str(out))
+    return out
+
+
+class TestIntronicOnlyReads:
+    def test_no_exonic_anchor_is_dropped(self, cat_ambig, intronic_bam):
+        obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS)
+        gene_ad = AnnData(X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)), obs=obs,
+                          var=pd.DataFrame(index=["G2"]))
+        tx_ad = AnnData(X=sp.csr_matrix(np.ones((2, 2), dtype=np.float32)), obs=obs,
+                        var=pd.DataFrame({"gene_id": ["G2", "G2"]}, index=["TX_a", "TX_b"]))
+        ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat_ambig)
+        ld.obs["raw_barcode"] = RAW_BCS
+        ld.add_bam(str(intronic_bam), sample_name="sample1")
+        bam.classify_nascent_mature(ld)
+        tx = ld.mod["transcript"]
+        s = _dense(tx.layers["spliced"])
+        u = _dense(tx.layers["unspliced"])
+        a, b = list(tx.var_names).index("TX_a"), list(tx.var_names).index("TX_b")
+        cell = list(tx.obs_names).index(CELLS[0])
+        m = ld.uns["nascent_mature_metrics"]
+        # inside the intron every transcript shares: no anchor anywhere -> dropped
+        assert m["n_reads_intronic_only"] == 1
+        # inside TX_b's intron but on TX_a's exon: an exonic read of TX_a that
+        # spans no intron -> uninformative, never "retained TX_b"
+        assert m["n_reads_no_spanned_intron"] == 1
+        assert u[cell, b] == 0 and s[cell, a] == 0
+        assert m["n_reads_classified"] == 0
+
+
+class TestIsoformAmbiguity:
+    def test_mature_explanation_wins(self, ld_ambig):
+        bam.classify_nascent_mature(ld_ambig)
+        tx = ld_ambig.mod["transcript"]
+        s = _dense(tx.layers["spliced"])
+        u = _dense(tx.layers["unspliced"])
+        a, b = list(tx.var_names).index("TX_a"), list(tx.var_names).index("TX_b")
+        cell = list(tx.obs_names).index(CELLS[0])
+        assert s[cell, a] == 5          # continuous through TX_b's intron = mature TX_a
+        assert s[cell, b] == 3
+        assert u[cell, a] == 2          # retains an intron under every compatible T
+        assert u[cell, b] == 2          # b_partial: alignment starts inside TX_b's intron
+
+    def test_ambiguous_reads_counted(self, ld_ambig):
+        bam.classify_nascent_mature(ld_ambig)
+        m = ld_ambig.uns["nascent_mature_metrics"]
+        assert m["n_reads_ambiguous_retention"] == 5
+        assert m["n_reads_classified"] == 12

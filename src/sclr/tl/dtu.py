@@ -97,6 +97,7 @@ def dtu(
     rare_isoform_threshold: float = 0.05,
     min_reads_per_group: int = 20,
     allow_fractional_counts: bool = False,
+    n_jobs: int = 1,
     key_added: str = "dtu",
     copy: bool = False,
 ) -> Optional[LongData]:
@@ -126,6 +127,12 @@ def dtu(
         are aggregated into one pseudobulk per (sample, group), and
         the GLM is fit on per-sample pseudobulks instead of on a
         single 2-point saturated model.
+    n_jobs
+        Worker processes for the per-gene likelihood fits
+        (``dirichlet_multinomial``, ``beta_binomial``, ``pseudobulk_glm``;
+        joblib, contiguous gene chunks). ``1`` (default) runs in-process;
+        ``chi2`` is a closed form and never forks. The result is identical
+        for any ``n_jobs``.
     min_gene_total
         Skip genes whose total count across cells is below this.
     min_isoforms_per_gene
@@ -241,33 +248,53 @@ def dtu(
         if method == "dirichlet_multinomial" else {}
     )
 
-    rows: list[dict] = []
-    for gene, idx in gene_to_idx.items():
-        if len(idx) < min_isoforms_per_gene:
-            continue
-        if col_total[idx].sum() < min_gene_total:
-            continue
-        gene_counts = None if method == "chi2" else X_dense[:, idx]
-        for g_a, g_b in pairs:
-            if method == "chi2":
-                row = _chi2_from_totals(col_sums[g_a][idx], col_sums[g_b][idx])
-            elif method == "pseudobulk_glm":
-                row = _dtu_pseudobulk_glm(
-                    gene_counts, masks[g_a], masks[g_b], sample_labels,
-                )
-            elif method == "beta_binomial":
-                row = _dtu_beta_binomial(gene_counts, masks[g_a], masks[g_b])
-            else:
-                row = _dtu_dirichlet_multinomial(
-                    gene_counts, masks[g_a], masks[g_b], **dm_kwargs,
-                )
-            if row is None:
-                continue
-            row["gene_id"] = gene
-            row["group_a"] = g_a
-            row["group_b"] = g_b
-            row["n_transcripts"] = int(len(idx))
-            rows.append(row)
+    gene_items = [
+        (gene, idx) for gene, idx in gene_to_idx.items()
+        if len(idx) >= min_isoforms_per_gene
+        and col_total[idx].sum() >= min_gene_total
+    ]
+
+    def _rows_for(items: list[tuple[str, np.ndarray]]) -> list[dict]:
+        out: list[dict] = []
+        for gene, idx in items:
+            gene_counts = None if method == "chi2" else X_dense[:, idx]
+            for g_a, g_b in pairs:
+                if method == "chi2":
+                    row = _chi2_from_totals(col_sums[g_a][idx], col_sums[g_b][idx])
+                elif method == "pseudobulk_glm":
+                    row = _dtu_pseudobulk_glm(
+                        gene_counts, masks[g_a], masks[g_b], sample_labels,
+                    )
+                elif method == "beta_binomial":
+                    row = _dtu_beta_binomial(gene_counts, masks[g_a], masks[g_b])
+                else:
+                    row = _dtu_dirichlet_multinomial(
+                        gene_counts, masks[g_a], masks[g_b], **dm_kwargs,
+                    )
+                if row is None:
+                    continue
+                row["gene_id"] = gene
+                row["group_a"] = g_a
+                row["group_b"] = g_b
+                row["n_transcripts"] = int(len(idx))
+                out.append(row)
+        return out
+
+    if n_jobs > 1 and method != "chi2" and len(gene_items) > 1:
+        # Contiguous chunks keep the row order of the serial loop; joblib
+        # memmaps the dense count matrix rather than pickling it per task.
+        from joblib import Parallel, delayed
+
+        n_chunks = min(n_jobs * 4, len(gene_items))
+        bounds = np.linspace(0, len(gene_items), n_chunks + 1).astype(int)
+        chunks = [gene_items[a:b] for a, b in zip(bounds[:-1], bounds[1:]) if b > a]
+        rows: list[dict] = [
+            row
+            for part in Parallel(n_jobs=n_jobs)(delayed(_rows_for)(c) for c in chunks)
+            for row in part
+        ]
+    else:
+        rows = _rows_for(gene_items)
 
     out_cols = ["statistic", "p_value", "p_adj", "effect_size", "n_transcripts"]
     if method == "dirichlet_multinomial":
@@ -300,6 +327,7 @@ def dtu(
             "rare_isoform_threshold": rare_isoform_threshold,
             "min_reads_per_group": min_reads_per_group,
             "allow_fractional_counts": allow_fractional_counts,
+            "n_jobs": n_jobs,
         },
         tables={"results": df},
         source_modality="transcript",

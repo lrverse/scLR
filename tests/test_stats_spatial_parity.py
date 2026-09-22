@@ -138,9 +138,10 @@ class TestPermutationCalibration:
     def test_null_is_calibrated_under_clustered_missingness(self):
         """Values spatially random, coverage spatially clustered.
 
-        The permutation shuffles the NaN pattern along with the values,
-        so this checks that doing so does not manufacture significance
-        when the missingness — not the signal — carries the structure.
+        The permutation keeps the NaN pattern fixed and shuffles the
+        observed values among the observed cells, so this checks that
+        structured missingness — not the signal — does not manufacture
+        significance.
         """
         rng = np.random.default_rng(9)
         n = 300

@@ -272,10 +272,12 @@ def velocity_phase(
 
     n = len(feature_list)
     nrows = (n + ncols - 1) // ncols
-    if fig is None:
-        if figsize is None:
-            figsize = (3.0 * ncols, 2.6 * nrows)
-        fig = plt.figure(figsize=figsize)
+    if figsize is None:
+        figsize = (3.0 * ncols, 2.6 * nrows)
+    if fig is not None:
+        # scvelo.pl.velocity always opens its own figure; make the caller's
+        # the current one so that is where it lands
+        plt.figure(fig.number)
 
     # scvelo.pl.velocity draws to gcf/gca; let it manage subplots
     # via its own ncols arg (which it supports natively).
@@ -288,8 +290,11 @@ def velocity_phase(
         legend_loc=legend_loc,
         legend_fontsize=legend_fontsize,
         ncols=ncols,
+        figsize=figsize,
         show=False,
     )
+    # the figure scvelo drew into — not a fresh empty one of ours
+    fig = plt.gcf()
     return _finalize_fig(fig, show=show, save=save)
 
 
