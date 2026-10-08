@@ -1,22 +1,11 @@
-"""Over-dispersed count-composition models: Dirichlet-Multinomial and
-Beta-Binomial.
+"""Dirichlet-Multinomial and Beta-Binomial likelihoods, fitters and LRTs.
 
-Both answer the same question — is a bounded count composition more
-variable than its one-parameter null — and both expose the same three
-pieces: a log-likelihood, a fitter, and a pooled-vs-split LRT that a
-caller sums across features. They live together so the pair stays
-consistent; the DM works on a K-way composition, the BB on a single
-success/total ratio.
-
-Multinomial-coefficient terms cancel in every LRT here and are dropped
-from both DM log-likelihoods. The BB keeps its binomial coefficient
-(:func:`log_binom_coeff`) because the optimizer needs a real NLL, but
-computes it once per fit rather than once per objective evaluation.
+Multinomial-coefficient terms cancel in every LRT and are dropped from
+both DM log-likelihoods; the BB keeps its binomial coefficient
+(:func:`log_binom_coeff`) because the optimizer needs a real NLL.
 """
 
 from __future__ import annotations
-
-from typing import Optional
 
 import numpy as np
 from scipy.optimize import minimize
@@ -24,16 +13,16 @@ from scipy.special import digamma, gammaln
 from scipy.stats import chi2
 
 __all__ = [
-    "multinomial_loglik",
+    "bb_lrt_pooled_vs_split",
+    "bb_neg_loglik",
     "dirichlet_multinomial_loglik",
-    "fit_dm_minka",
-    "rho_only",
     "dm_lrt_overdispersion",
     "dm_lrt_pooled_vs_split",
-    "log_binom_coeff",
-    "bb_neg_loglik",
     "fit_bb_nll",
-    "bb_lrt_pooled_vs_split",
+    "fit_dm_minka",
+    "log_binom_coeff",
+    "multinomial_loglik",
+    "rho_only",
 ]
 
 def multinomial_loglik(counts: np.ndarray, p: np.ndarray) -> float:
@@ -78,20 +67,12 @@ def dirichlet_multinomial_loglik(
 
 def _value_multiplicity(
     counts: np.ndarray,
-) -> Optional[tuple[np.ndarray, np.ndarray]]:
-    """Rewrite ``counts`` as distinct values × per-column multiplicity.
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """``(values[:, None], multiplicity)`` so ψ and logΓ are evaluated once per distinct count value.
 
-    Both ``ψ`` and ``logΓ`` are evaluated at ``counts[c, k] + α_k`` on
-    every Minka sweep, but they only ever see as many distinct
-    arguments as there are distinct count *values* — and read counts
-    are small integers, so a few dozen values typically stand in for
-    thousands of cells.
-
-    Returns ``(values[:, None], multiplicity)`` with
-    ``multiplicity[v, k]`` = how many cells hold ``values[v]`` in
-    column *k*, or ``None`` when deduplication would not at least halve
-    the rows. That happens with fractional EM counts, where every entry
-    is distinct and the rewrite is pure overhead.
+    ``multiplicity[v, k]`` counts the cells holding ``values[v]`` in
+    column ``k``. ``None`` when deduplication would not halve the rows
+    (fractional EM counts).
     """
     n_cells = counts.shape[0]
     values, inverse = np.unique(counts, return_inverse=True)
@@ -111,31 +92,16 @@ def fit_dm_minka(
     tol: float = 1e-6,
     ll_check_every: int = 5,
 ) -> tuple[np.ndarray, bool]:
-    """Fit Dirichlet-Multinomial α via Minka's fixed-point iteration.
+    """Fit Dirichlet-Multinomial α by Minka's (2000) fixed-point iteration.
 
-    Minka (2000) update::
-
-        α_k ← α_k · Σ_c [ψ(counts[c,k] + α_k) − ψ(α_k)]
-                       / Σ_c [ψ(N_c + Σα)       − ψ(Σα)]
-
-    Convergence test
-    ----------------
-    Test on **log-likelihood plateau** (not absolute Δα). This handles
-    both regimes:
-
-      1. *Finite-α MLE* (true DM data): both criteria agree.
-      2. *α → ∞ boundary* (essentially-Multinomial data): the update
-         never settles α itself, but the likelihood asymptotes to
-         ``ll_Multi``. The plateau criterion calls this converged —
-         which is what the LRT downstream actually needs.
+    ``α_k ← α_k · Σ_c [ψ(counts[c,k] + α_k) − ψ(α_k)] / Σ_c [ψ(N_c + Σα) − ψ(Σα)]``.
+    Convergence is a log-likelihood plateau rather than a small Δα, so
+    Multinomial-like data (α → ∞) converges once the likelihood has
+    reached its asymptote.
 
     Returns
     -------
-    alpha : numpy.ndarray, shape (K,)
-        Fitted concentration parameters (≥ 1e-10 floor).
-    converged : bool
-        True iff the relative change in log-likelihood fell below ``tol``
-        within ``max_iter`` iterations.
+    ``(alpha, converged)`` with ``alpha`` floored at 1e-10.
     """
     counts = np.asarray(counts, dtype=np.float64)
     n_cells, K = counts.shape
@@ -194,20 +160,11 @@ def fit_dm_minka(
 
 def rho_only(
     counts: np.ndarray, *, min_cells: int, max_iter: int = 200
-) -> Optional[float]:
-    """Fit DM and return ρ = 1/(1+Σα), or None on degenerate input.
+) -> float | None:
+    """DM over-dispersion ``ρ = 1 / (1 + Σα)``, or ``None`` below ``min_cells`` rows or 2 active transcripts.
 
-    Used by :func:`sclr.tl.differential_variability` where we need only
-    the over-dispersion scalar.
-
-    Returns None if:
-      - fewer than ``min_cells`` rows;
-      - fewer than 2 active transcripts (column sums > 0).
-
-    Otherwise returns the floating-point ρ. The fit is allowed to be
-    unconverged: ρ from an unconverged Minka run on Multinomial-boundary
-    data is meaningful (it sits near zero, as expected); we do not
-    silently return None just because ``converged=False``.
+    An unconverged fit still returns its ρ: on Multinomial-like data it
+    sits near zero, which is the right answer.
     """
     counts = np.asarray(counts, dtype=np.float64)
     if counts.shape[0] < min_cells:
@@ -221,20 +178,13 @@ def rho_only(
 
 def dm_lrt_overdispersion(
     counts: np.ndarray, *, min_cells: int
-) -> Optional[dict]:
-    """LRT for one (gene, group): Multinomial (H₀) vs DM (H₁).
+) -> dict | None:
+    """Multinomial (H₀) vs Dirichlet-Multinomial (H₁) LRT for one (gene, group).
 
-    Statistic: ``LR = max(2 · (ll_DM − ll_M), 0)``, χ² with 1 degree of
-    freedom. Returns dict with keys::
-
-        rho, p_value, statistic, n_cells, n_active_transcripts, converged
-
-    or None if the group has < ``min_cells`` rows or < 2 active
-    transcripts (column sum > 0).
-
-    The 1-df comes from the boundary nature of the test: DM nests
-    Multinomial as Σα → ∞, so the asymptotic null is half-χ²₁ + half-δ₀.
-    We report the conservative χ²₁ p-value.
+    ``LR = max(2 · (ll_DM − ll_M), 0)`` against the conservative χ²₁
+    (the boundary null is half-χ²₁ + half-δ₀). Returns ``{rho, p_value,
+    statistic, n_cells, n_active_transcripts, converged}``, or ``None``
+    below ``min_cells`` rows or 2 active transcripts.
     """
     counts = np.asarray(counts, dtype=np.float64)
     if counts.shape[0] < min_cells:
@@ -262,9 +212,11 @@ def dm_lrt_overdispersion(
 
 def dm_lrt_pooled_vs_split(
     counts_a: np.ndarray, counts_b: np.ndarray
-) -> Optional[dict]:
-    """LRT for differential composition between two groups (H₀: shared
-    α, H₁: separate α). Used by ``tl.dtu(method='dirichlet_multinomial')``.
+) -> dict | None:
+    """Run the Dirichlet-Multinomial LRT for differential composition between two groups.
+
+    H₀ is a shared α, H₁ separate α per group. Used by
+    ``tl.dtu(method='dirichlet_multinomial')``.
 
     χ² df = K (separate α adds K free params on top of H₀'s K params,
     minus the implicit normalization both share).
@@ -277,10 +229,9 @@ def dm_lrt_pooled_vs_split(
     if counts_a.sum() == 0 or counts_b.sum() == 0:
         return None
     K = counts_a.shape[1]
-    if K != counts_b.shape[1]:
-        raise ValueError(
-            f"dm_lrt_pooled_vs_split: K mismatch ({K} vs {counts_b.shape[1]})."
-        )
+    if counts_b.shape[1] != K:
+        msg = f"counts_a has {K} columns but counts_b has {counts_b.shape[1]}"
+        raise ValueError(msg)
 
     alpha_pool, _ = fit_dm_minka(np.vstack([counts_a, counts_b]))
     ll_pool = dirichlet_multinomial_loglik(np.vstack([counts_a, counts_b]), alpha_pool)
@@ -303,32 +254,30 @@ def dm_lrt_pooled_vs_split(
     }
 
 def log_binom_coeff(k: np.ndarray, n: np.ndarray) -> np.ndarray:
-    """``log C(n, k)`` per observation — the parameter-free part of the
-    Beta-Binomial log-likelihood.
-
-    Split out so an optimizer can compute it once instead of on every
-    objective evaluation; it is the same three ``gammaln`` calls the
-    likelihood would otherwise repeat per step.
-    """
+    """``log C(n, k)`` per observation, the parameter-free part of the Beta-Binomial log-likelihood."""
     return gammaln(n + 1) - gammaln(k + 1) - gammaln(n - k + 1)
+
+
+#: Bound on the over-dispersion ρ (see :func:`bb_neg_loglik`).
+_BB_RHO_MIN = 1e-6
 
 
 def bb_neg_loglik(
     params: np.ndarray,
     k: np.ndarray,
     n: np.ndarray,
-    log_binom: Optional[np.ndarray] = None,
+    log_binom: np.ndarray | None = None,
 ) -> float:
-    """Negative log-likelihood of a Beta-Binomial with (μ, ρ) log-odds.
+    """Beta-Binomial negative log-likelihood at ``params = [logit(μ), logit(ρ)]``.
 
-    ``params = [logit(μ), logit(ρ)]``. Returns ``+inf`` if μ or ρ leave
-    (0, 1) numerically. ``log_binom`` optionally supplies a precomputed
-    :func:`log_binom_coeff`; omitting it computes the same values.
+    ρ is clipped to ``[_BB_RHO_MIN, 1 − _BB_RHO_MIN]``: below that the
+    log-gamma differences cancel catastrophically in float64, while the
+    model is already indistinguishable from a Binomial at single-cell
+    depths. ``log_binom`` optionally supplies a precomputed
+    :func:`log_binom_coeff`.
     """
     mu = 1.0 / (1.0 + np.exp(-params[0]))
-    rho = 1.0 / (1.0 + np.exp(-params[1]))
-    if rho >= 1.0 or rho <= 0.0:
-        return np.inf
+    rho = min(max(1.0 / (1.0 + np.exp(-params[1])), _BB_RHO_MIN), 1.0 - _BB_RHO_MIN)
     a = mu * (1.0 - rho) / rho
     b = (1.0 - mu) * (1.0 - rho) / rho
     if log_binom is None:
@@ -342,32 +291,45 @@ def bb_neg_loglik(
     )
 
 
-def fit_bb_nll(k: np.ndarray, n: np.ndarray) -> float:
-    """Fit BB(μ, ρ) and return NLL at MLE for one cell of (k, n) pairs.
+#: (α, β) starts tried when the moment-based start does not converge, as in Longcell's ``mle_bb``.
+_BB_FALLBACK_STARTS = ((0.5, 0.5), (2.0, 2.0), (1.0, 3.0), (3.0, 1.0))
 
-    Returns ``+inf`` when the optimizer reports failure — callers treat
-    ``inf`` as "skip this transcript". This is the only legitimate
-    inf-returning helper in scLR.
+
+def fit_bb_nll(k: np.ndarray, n: np.ndarray) -> float:
+    """Beta-Binomial NLL at the MLE for one set of ``(k, n)`` pairs.
+
+    Nelder-Mead from the moment-based start; if that does not converge,
+    from each of :data:`_BB_FALLBACK_STARTS`, keeping the best converged
+    fit. ``+inf`` when no start converges.
     """
     k = np.asarray(k, dtype=np.float64)
     n = np.asarray(n, dtype=np.float64)
     if (n == 0).all():
         return 0.0
+    log_binom = log_binom_coeff(k, n)
     p_init = (float(k.sum()) + 0.5) / (float(n.sum()) + 1.0)
-    x0 = [np.log(p_init / (1.0 - p_init)), np.log(0.1 / 0.9)]
-    res = minimize(
-        bb_neg_loglik,
-        x0,
-        args=(k, n, log_binom_coeff(k, n)),
-        method="Nelder-Mead",
-        options={"xatol": 1e-4, "fatol": 1e-4, "maxiter": 200},
-    )
-    return float(res.fun) if res.success else float("inf")
+    starts = [(p_init, 0.1)]
+    starts += [(a / (a + b), 1.0 / (a + b + 1.0)) for a, b in _BB_FALLBACK_STARTS]
+    best = float("inf")
+    for i, (mu, rho) in enumerate(starts):
+        with np.errstate(invalid="ignore", over="ignore"):
+            res = minimize(
+                bb_neg_loglik,
+                [np.log(mu / (1.0 - mu)), np.log(rho / (1.0 - rho))],
+                args=(k, n, log_binom),
+                method="Nelder-Mead",
+                options={"xatol": 1e-5, "fatol": 1e-5, "maxiter": 400},
+            )
+        if res.success and res.fun < best:
+            best = max(float(res.fun), 0.0)
+        if i == 0 and np.isfinite(best):
+            break
+    return best
 
 
 def bb_lrt_pooled_vs_split(
     k_a: np.ndarray, n_a: np.ndarray, k_b: np.ndarray, n_b: np.ndarray,
-) -> Optional[float]:
+) -> float | None:
     """Pooled-vs-split BB LRT contribution for one transcript.
 
     Returns ``2 · (NLL_pooled − NLL_split)`` — additive across

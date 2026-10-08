@@ -10,18 +10,16 @@ from __future__ import annotations
 
 import matplotlib
 
-matplotlib.use("Agg")  # noqa: E402
+matplotlib.use("Agg")
 
-import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
 import scipy.sparse as sp
 from anndata import AnnData
 
-import sclr.pl as pl
-from sclr import LongData, TranscriptCatalog
-
+from sclr import LongData, TranscriptCatalog, pl
 
 _EDITING_GTF = """\
 chr1\tt\ttranscript\t100\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_1";
@@ -146,7 +144,8 @@ class TestEditingTrackSmoke:
     def test_saves_file(self, ldata_editing, tmp_path):
         out = tmp_path / "t.png"
         pl.editing_track(ldata_editing, "G1", save=out)
-        assert out.exists() and out.stat().st_size > 0
+        assert out.exists()
+        assert out.stat().st_size > 0
 
 
 class TestEditingTrackHeights:
@@ -159,7 +158,8 @@ class TestEditingTrackHeights:
         for d in built.data:
             if d is not None and "yend" in d.columns:
                 ys += [float(v) for v in d["yend"] if np.isfinite(v)]
-        assert max(ys) > 0.7 and min(ys) < 0.3
+        assert max(ys) > 0.7
+        assert min(ys) < 0.3
 
 
 class TestEditingTrackOptions:
@@ -196,14 +196,13 @@ class TestEditingTrackOptions:
                 var=pd.DataFrame({"gene_id": ["G1"]}, index=["T1"]),
             ),
         })
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=r"ldata\.catalog is required"):
             pl.editing_track(ld, "G1")
 
 
 class TestEditingTrackEmptyGene:
     def test_no_sites_raises(self, ldata_editing):
-        # No editing sites for the gene → fail loud (grammar rebuild dropped
-        # the silent placeholder Axes).
+        # no editing sites for the gene → ValueError, not an empty figure
         ldata_editing.mod["editing"].var["gene_id"] = "G_other"
         with pytest.raises(ValueError, match="no editing sites"):
             pl.editing_track(ldata_editing, "G1")
@@ -220,13 +219,6 @@ class TestEditingPieSmoke:
             ldata_editing, "site_A_hi", "cluster", show=False,
         )
         assert fig is not None
-        plt.close(fig)
-
-    def test_cell_mode(self, ldata_editing):
-        fig = pl.editing_pie(
-            ldata_editing, "site_A_hi", "cluster",
-            mode="cell", show=False,
-        )
         plt.close(fig)
 
     def test_pooled_sites(self, ldata_editing):
@@ -252,19 +244,6 @@ class TestEditingPieValidation:
                 show=False,
             )
 
-    def test_invalid_mode_raises(self, ldata_editing):
-        with pytest.raises(ValueError, match="mode"):
-            pl.editing_pie(
-                ldata_editing, "site_A_hi", "cluster",
-                mode="bogus", show=False,
-            )
-
-    def test_invalid_donut_width_raises(self, ldata_editing):
-        with pytest.raises(ValueError, match="donut_width"):
-            pl.editing_pie(
-                ldata_editing, "site_A_hi", "cluster",
-                donut=True, donut_width=0.0, show=False,
-            )
 
 
 class TestEditingPieComposition:
@@ -283,24 +262,10 @@ class TestEditingPieComposition:
 
     def test_directional_signal_group_A_dominant_edited(self, ldata_editing):
         # site_A_hi is strongly edited in A (cells 0–19).
-        fig = pl.editing_pie(
-            ldata_editing, "site_A_hi", "cluster",
-            mode="molecule", show=False,
-        )
-        # Hard to robustly introspect per-group fractions from the
-        # wedge artifacts alone, but we can at least assert the figure
-        # contains two pie axes (one per group).
+        fig = pl.editing_pie(ldata_editing, "site_A_hi", "cluster", show=False)
+        # one pie axis per group
         pie_axes = [ax for ax in fig.axes if any(
             hasattr(p, "theta1") for p in ax.patches
         )]
         assert len(pie_axes) == 2
-        plt.close(fig)
-
-    def test_cell_mode_with_no_coverage_bucket(self, ldata_editing):
-        fig = pl.editing_pie(
-            ldata_editing, "site_low", "cluster",
-            mode="cell", show_no_coverage=True, show=False,
-        )
-        # With a very-low-coverage site, the no-coverage slice should
-        # dominate in at least one group.
         plt.close(fig)

@@ -9,8 +9,7 @@ import pytest
 import scipy.sparse as sp
 from anndata import AnnData
 
-import sclr.pp as pp
-from sclr import LongData, TranscriptCatalog
+from sclr import LongData, TranscriptCatalog, pp
 
 
 @pytest.fixture
@@ -24,7 +23,7 @@ class TestStripSuffix:
         for ad in ldata.mod.values():
             ad.obs_names = pd.Index([n + "-1" for n in ad.obs_names])
         pp.harmonize_barcodes(ldata, strip_suffix="-1")
-        # no longer ends with -1
+        # the suffix is gone
         assert not any(n.endswith("-1") for n in ldata.mod["gene"].obs_names)
         assert list(ldata.mod["gene"].obs_names) == list(ldata.mod["transcript"].obs_names)
 
@@ -67,7 +66,7 @@ class TestPartialModalities:
         for ad in ldata.mod.values():
             ad.obs_names = pd.Index([n + "-1" for n in ad.obs_names])
         # only harmonize gene — this will leave tx/jc with -1, mismatching gene
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="out of alignment"):
             pp.harmonize_barcodes(ldata, strip_suffix="-1", modalities=["gene"])
 
     def test_explicit_full_set_is_ok(self, ldata):
@@ -93,7 +92,7 @@ class TestErrors:
 
 
 def _versioned_ld():
-    """A tiny LongData whose catalog + modalities carry Ensembl version suffixes."""
+    """Build a tiny LongData whose catalog + modalities carry Ensembl version suffixes."""
     cells = [f"c{i}" for i in range(4)]
     gene = AnnData(
         X=sp.csr_matrix(np.ones((4, 3))),
@@ -184,14 +183,15 @@ class TestHarmonizeIds:
             pp.harmonize_ids(ld, modalities=["bogus"])
 
     def test_symbol_like_ids_not_treated_as_versioned(self):
-        """GENCODE clone-based gene symbols (e.g. ``AC079680.2``) end in
+        """Only real ``ENS...`` version suffixes are stripped; clone-based symbols are left alone.
+
+        GENCODE clone-based gene symbols (e.g. ``AC079680.2``) end in
         ``.<digit>`` just like a versioned Ensembl accession, but two such
         symbols are distinct genes, not two versions of one gene — a
         Space Ranger ``gene_sr`` reference regularly mixes both styles in
-        one modality. The default transform must leave the symbol-style
-        ids alone and only strip real ``ENS...`` version suffixes,
-        otherwise unrelated genes get silently summed together
-        (reproduces a real corruption seen concatenating two SiT samples).
+        one modality. Stripping them would silently sum unrelated genes
+        together (reproduces a real corruption seen concatenating two SiT
+        samples).
         """
         cells = [f"c{i}" for i in range(3)]
         X = sp.csr_matrix(
@@ -215,10 +215,10 @@ class TestHarmonizeIds:
         np.testing.assert_array_equal(gx, X.toarray())
 
     def test_var_foreign_key_columns_are_rewritten(self):
-        """``transcript.var['gene_id']`` points at gene ids the catalog is
-        rewritten under, so the same transform has to reach it. Leaving it
-        versioned while the catalog and the gene modality go bare is silent:
-        nothing raises, but ``resolve_gene_groups`` (which backs
+        """The transform reaches ``transcript.var['gene_id']``, which points at the rewritten gene ids.
+
+        Leaving it versioned while the catalog and the gene modality go bare
+        is silent: nothing raises, but ``resolve_gene_groups`` (which backs
         ``tl.dtu`` / ``tl.die``) then groups transcripts by ids no gene
         modality or catalog holds. Reproduces what a versioned SiT build
         looked like after ``harmonize_ids``.
@@ -255,8 +255,7 @@ class TestHarmonizeIds:
         assert set(gene_id) <= set(ld.mod["gene"].var_names)
 
     def test_var_foreign_key_preserves_missing_values(self):
-        """A ``gene_id`` that is NaN / empty is not an id — pass it through
-        rather than stringifying it into a bogus feature id."""
+        """A NaN / empty ``gene_id`` passes through instead of becoming a bogus feature id."""
         cells = [f"c{i}" for i in range(2)]
         tx = AnnData(
             X=sp.csr_matrix(np.ones((2, 3), dtype=float)),
@@ -270,7 +269,7 @@ class TestHarmonizeIds:
         pp.harmonize_ids(ld)
         out = list(ld.mod["transcript"].var["gene_id"])
         assert out[0] == "ENSMUSG01"
-        assert out[1] is np.nan or pd.isna(out[1])
+        assert pd.isna(out[1])
         assert out[2] == ""
 
 
@@ -300,7 +299,7 @@ class TestQualifyModalityIds:
         assert merged.n_obs == 6
 
     def test_unknown_modality_raises(self, ldata):
-        with pytest.raises(ValueError, match="not present"):
+        with pytest.raises(ValueError, match="modality 'bogus' not present"):
             pp.qualify_modality_ids(ldata, "bogus", prefix="x:")
 
 
@@ -316,9 +315,10 @@ class TestHarmonizeBarcodesCopy:
 
 class TestHarmonizeGeneIdsAll:
     def test_gene_ids_all_tokens_are_transformed(self):
-        """Every token of the list-valued ``gene_ids_all`` must go through
-        the transform (regression: multi-gene junctions once kept their
-        versioned ids)."""
+        """Every token of the list-valued ``gene_ids_all`` goes through the transform.
+
+        Regression: multi-gene junctions once kept their versioned ids.
+        """
         cells = ["c0", "c1"]
         gene = AnnData(
             X=sp.csr_matrix(np.ones((2, 2))),

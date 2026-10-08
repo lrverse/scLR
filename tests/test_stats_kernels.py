@@ -12,35 +12,22 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from sclr._stats._models import bb_lrt_pooled_vs_split
-from sclr._stats._testing import (
-    fisher_chi2_dispatch,
-    topk_or_active_pool,
-)
-from sclr._stats._usage import gene_passes_coordination_filter
 from sclr._stats._association import (
     fisher_z_combine,
     pairwise_spearman_nan_aware,
 )
 from sclr._stats._models import (
+    bb_lrt_pooled_vs_split,
+    bb_neg_loglik,
     dm_lrt_overdispersion,
     dm_lrt_pooled_vs_split,
+    fit_bb_nll,
     fit_dm_minka,
     rho_only,
 )
-from sclr._stats._testing import apply_bh_per_pair, bh_fdr
-from sclr._stats._network import (
-    classify_edges_between_conditions,
-    jaccard_overlap_modules,
-)
-from sclr._stats._testing import (
-    label_permutation_delta,
-    perm_p_with_clopper_pearson_upper,
-)
-from sclr._stats._usage import (
-    is_dominant_switched,
-    jsd_squared,
-)
+from sclr._stats._network import classify_edges_between_conditions
+from sclr._stats._testing import apply_bh_per_pair, bh_fdr, label_permutation_delta, perm_z_p
+from sclr._stats._usage import gene_passes_coordination_filter
 
 
 class TestFDR:
@@ -89,8 +76,10 @@ class TestFDR:
 
 class TestDM:
     def test_fit_on_pure_multinomial(self):
-        """Multinomial data: α should grow without settling, but log-
-        likelihood should plateau → converged=True. ρ → 0."""
+        """On multinomial data the log-likelihood plateaus (converged=True) and ρ → 0.
+
+        α itself grows without settling.
+        """
         rng = np.random.default_rng(0)
         p = np.array([0.5, 0.3, 0.2])
         counts = np.array([rng.multinomial(20, p) for _ in range(200)], dtype=float)
@@ -120,7 +109,8 @@ class TestDM:
             dtype=float,
         )
         res = dm_lrt_overdispersion(counts, min_cells=20)
-        assert res is not None and res["p_value"] < 1e-10
+        assert res is not None
+        assert res["p_value"] < 1e-10
 
     def test_lrt_does_not_reject_multinomial(self):
         rng = np.random.default_rng(0)
@@ -153,7 +143,33 @@ class TestBetaBinomial:
         k_a = rng.binomial(20, 0.3, 100).astype(float)
         k_b = rng.binomial(20, 0.6, 100).astype(float)
         stat = bb_lrt_pooled_vs_split(k_a, n_a, k_b, n_b)
-        assert stat is not None and stat > 10
+        assert stat is not None
+        assert stat > 10
+
+    def test_fit_converges_when_the_moment_start_stalls(self):
+        # Nine cells of one or two reads: Nelder-Mead from the moment start does not converge here.
+        k = np.array([1, 1, 0, 0, 0, 1, 0, 1, 0], dtype=float)
+        n = np.array([2, 2, 1, 1, 1, 1, 1, 1, 1], dtype=float)
+        nll = fit_bb_nll(k, n)
+        mu, rho = np.meshgrid(np.linspace(0.02, 0.98, 97), np.logspace(-4, -0.05, 80))
+        grid = [
+            bb_neg_loglik([np.log(m / (1 - m)), np.log(r / (1 - r))], k, n)
+            for m, r in zip(mu.ravel(), rho.ravel(), strict=False)
+        ]
+        assert np.isfinite(nll)
+        assert nll <= min(grid) + 1e-3
+
+    @pytest.mark.parametrize("mu", [5e-4, 0.3, 0.9995])
+    def test_tiny_rho_tends_to_the_binomial(self, mu):
+        from scipy.stats import binom
+
+        rng = np.random.default_rng(0)
+        n = rng.integers(200, 1200, size=400).astype(float)
+        k = rng.binomial(n.astype(int), mu).astype(float)
+        nll_binomial = -binom.logpmf(k, n, mu).sum()
+        for logit_rho in (-30.0, -40.0):
+            nll = bb_neg_loglik([np.log(mu / (1 - mu)), logit_rho], k, n)
+            assert abs(nll - nll_binomial) < 0.05
 
     def test_pooled_vs_split_none_on_thin_input(self):
         # 1 cell each side ⇒ skipped
@@ -187,27 +203,26 @@ class TestCorrelation:
         assert p < 0.001
 
     def test_fisher_z_combine_no_input(self):
-        r, p, n = fisher_z_combine([], [], min_n=20)
+        _r, _p, n = fisher_z_combine([], [], min_n=20)
         assert n == 0
 
 
 class TestPermutation:
-    def test_clopper_pearson_zero_extreme(self):
-        # Observed = +5, null is ~N(0, 1), n_perms=200 → k=0
+    def test_zero_extreme_draws(self):
+        # Observed = +5, null is ~N(0, 1), n_perms=200 → k=0, p = 1/201
         rng = np.random.default_rng(0)
-        null = rng.normal(0, 1, 200)
-        z, p_point, p_upper, k, nv = perm_p_with_clopper_pearson_upper(
-            5.0, null,
-        )
-        assert k == 0
-        # CP upper bound for binomial(0, 200) at 97.5% is ≈ 0.018
-        assert 0.01 < p_upper < 0.03
+        _z, p, k, nv = perm_z_p(5.0, rng.normal(0, 1, 200))
+        assert k[0] == 0
+        assert nv[0] == 200
+        assert p[0] == pytest.approx(1 / 201)
 
-    def test_clopper_pearson_under_small_null(self):
+    def test_small_null_is_nan(self):
         # Fewer than 10 valid null draws ⇒ NaN
-        out = perm_p_with_clopper_pearson_upper(1.0, np.array([0.1, 0.2, np.nan]))
-        assert np.isnan(out[0])
-        assert out[3] == 0
+        z, p, k, nv = perm_z_p(1.0, np.array([0.1, 0.2, np.nan]))
+        assert np.isnan(z[0])
+        assert np.isnan(p[0])
+        assert k[0] == 0
+        assert nv[0] == 2
 
     def test_label_permutation_paired_seed(self):
         rng1 = np.random.default_rng(42)
@@ -217,50 +232,9 @@ class TestPermutation:
         def fn(c):
             return float(c.sum())
 
-        out1 = label_permutation_delta(ca, cb, fn, n_perms=10, rng=rng1, min_per_side=5)
-        out2 = label_permutation_delta(ca, cb, fn, n_perms=10, rng=rng2, min_per_side=5)
+        out1 = label_permutation_delta(ca, cb, fn, n_perms=10, rng=rng1)
+        out2 = label_permutation_delta(ca, cb, fn, n_perms=10, rng=rng2)
         assert np.allclose(out1, out2)
-
-
-class TestContingency:
-    def test_topk_pools_rest(self):
-        counts = np.array([[100, 50, 5, 2, 0], [80, 60, 10, 1, 0]])
-        table, kept = topk_or_active_pool(counts, top_k=3)
-        # 3 cols + 1 'other' = 4 cols
-        assert table.shape == (2, 4)
-        assert len(kept) == 3
-
-    def test_topk_drops_zero_active(self):
-        counts = np.array([[10, 5, 0], [8, 6, 0]])
-        table, kept = topk_or_active_pool(counts, top_k=None)
-        assert table.shape == (2, 2)
-
-    def test_fisher_chi2_dispatch_2x2(self):
-        stat, p, m = fisher_chi2_dispatch(np.array([[10, 0], [0, 10]]))
-        assert m == "fisher"
-        assert p < 1e-4
-
-    def test_dispatch_raises_on_degenerate(self):
-        with pytest.raises(Exception):
-            fisher_chi2_dispatch(np.array([[0, 0], [5, 5]]))
-
-
-class TestTopology:
-    def test_jsd_zero_for_identical(self):
-        p = np.array([0.5, 0.5])
-        assert jsd_squared(p, p) == pytest.approx(0.0, abs=1e-12)
-
-    def test_jsd_positive(self):
-        assert jsd_squared(np.array([0.9, 0.1]), np.array([0.1, 0.9])) > 0
-
-    def test_jsd_rejects_unnormalized(self):
-        with pytest.raises(ValueError):
-            jsd_squared(np.array([0.6, 0.6]), np.array([0.5, 0.5]))
-
-    def test_is_dominant_switched(self):
-        sw, a, b = is_dominant_switched(np.array([0.6, 0.4]), np.array([0.3, 0.7]))
-        assert sw
-        assert a == 0 and b == 1
 
 
 class TestNetwork:
@@ -271,15 +245,12 @@ class TestNetwork:
             "r_obs": [0.5, -0.3, 0.4, 0.0, 0.1],
             "z_score": [4.5, -3.5, 2.0, 0.5, 1.0],
             "p_value_perm": [0.001, 0.002, 0.05, 0.5, 0.3],
-            "p_value_perm_upper": [0.005, 0.008, 0.1, 0.6, 0.4],
             "significant": [True, True, False, False, False],
         })
         b = a.copy()
         b["r_obs"] = [0.5, 0.3, 0.4, 0.1, 0.1]
         b["significant"] = [True, True, False, True, False]
-        ec, ut = classify_edges_between_conditions(
-            a, b, group_a_name="X", group_b_name="Y",
-        )
+        ec = classify_edges_between_conditions(a, b)
         counts = ec["classification"].value_counts().to_dict()
         # AB: sig both, same sign → conserved
         # AC: sig both, opposite sign → rewired
@@ -289,21 +260,13 @@ class TestNetwork:
         assert counts.get("conserved", 0) == 1
         assert counts.get("rewired", 0) == 1
         assert counts.get("gained", 0) == 1
-        assert ut.empty  # all pairs scored in both
-
-    def test_jaccard_overlap(self):
-        mods_a = {0: ["X", "Y", "Z"], 1: ["A", "B"]}
-        mods_b = {0: ["X", "Y"], 1: ["A", "B", "C"]}
-        jac = jaccard_overlap_modules(mods_a, mods_b)
-        assert jac.shape == (2, 2)
-        # M0_A ∩ M0_B = {X, Y}; ∪ = {X, Y, Z} → Jaccard = 2/3
-        assert jac.iloc[0, 0] == pytest.approx(2 / 3, rel=1e-3)
+        assert len(ec) == 5
 
 
 class TestCoverageGate:
     def test_filters_low_multi_isoform(self):
-        from anndata import AnnData
         import scipy.sparse as sp
+        from anndata import AnnData
         rng = np.random.default_rng(0)
         # 60 cells × 6 transcripts split between two genes
         X = sp.csr_matrix(

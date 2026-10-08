@@ -15,16 +15,13 @@ into a fully scLR-native :class:`LongData` with:
 
 from __future__ import annotations
 
-
 import anndata
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-
 from lrdata import LongData
 
 from tests._fixtures.synthetic_isoform import simulate_sc_isoform_data
-
 
 __all__ = ["build_longdata_from_simulator", "make_synthetic_longdata"]
 
@@ -57,7 +54,8 @@ def _split_condition_from_cell_type(
     tests rely on.
     """
     if n_groups != 2:
-        raise NotImplementedError("n_groups != 2 not used by current tests.")
+        msg = "n_groups != 2 not used by current tests."
+        raise NotImplementedError(msg)
     out = np.empty(len(cell_types), dtype=object)
     for t in np.unique(cell_types):
         idx = np.where(cell_types == t)[0]
@@ -108,7 +106,8 @@ def build_longdata_from_simulator(
         do not require GTF-derived metadata.
     """
     if "cell_type" not in adata.obs:
-        raise ValueError("synthetic input lacks obs['cell_type'].")
+        msg = "synthetic input lacks obs['cell_type']."
+        raise ValueError(msg)
 
     rng = np.random.default_rng(seed)
     cell_names = list(adata.obs_names)

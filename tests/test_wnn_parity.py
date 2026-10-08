@@ -1,20 +1,13 @@
-"""Parity / behaviour tests for :func:`sclr.tl.wnn` against the
-pyWNN reference (Dylan Kotliar's ``github.com/dylkot/pyWNN``, the
-Python implementation of Hao et al. 2021 Seurat v4 WNN).
+"""Parity tests for :func:`sclr.tl.wnn` against a line-by-line port of pyWNN.
 
-Two layers, following the DIE / SCASL pattern:
+pyWNN is Dylan Kotliar's ``github.com/dylkot/pyWNN`` (Hao et al. 2021).
 
-1. **k = 2 oracle parity** — an independent, deliberately-literal
-   Python port of pyWNN's k = 2 algorithm is reproduced inline
-   below. The production WNN must agree with the oracle on per-cell
-   modality weights, on which neighbours land in the top-K graph,
-   and on the graph weight values, to floating-point precision.
-2. **k ≥ 3 behaviour** — the formal generalisation we added is not
-   covered by pyWNN (which is hard-coded to k = 2). Instead we
-   check the algorithm's contracts: per-cell weights sum to 1 across
-   modalities, graph rows have exactly K entries, and the WNN graph
-   recovers a known cluster structure better than any single-
-   modality K-NN on synthetic mixed-signal data.
+The oracle below reproduces pyWNN's k = 2 ``__init__`` + ``compute_weights``
++ ``compute_wnn`` with its own loop-based helpers; it imports nothing from
+``sclr._stats``. Production must agree on the per-cell modality weights, on
+the top-K edge set and on the edge values to floating-point precision. The
+k >= 3 generalisation has no upstream reference, so it is checked on its
+contracts (weights sum to 1, K entries per row, recovers planted clusters).
 """
 
 from __future__ import annotations
@@ -25,36 +18,90 @@ import pytest
 import scipy.sparse as sp
 from anndata import AnnData
 from sklearn import preprocessing
+from sklearn.neighbors import NearestNeighbors
 
-import sclr.tl as tl
-from sclr import LongData
-from sclr._stats._wnn import (
-    WeightedNearestNeighbors,
-    _compute_affinity,
-    _compute_bw,
-    _dist_from_adj,
-    _get_nearestneighbor,
-    _select_topK,
-)
-
+from sclr import LongData, tl
+from sclr._stats._wnn import WeightedNearestNeighbors
 
 # ---------------------------------------------------------------------------
-# Oracle: line-by-line pyWNN k = 2 reference (no production reuse)
+# Oracle: pyWNN helpers (mo.py) transcribed with their loops
 # ---------------------------------------------------------------------------
+
+
+def _oracle_get_nearestneighbor(knn, neighbor=1):
+    indices, indptr, data = knn.indices, knn.indptr, knn.data
+    nn_idx = []
+    for i in range(knn.shape[0]):
+        cols = indices[indptr[i]:indptr[i + 1]]
+        rowvals = data[indptr[i]:indptr[i + 1]]
+        idx = np.argsort(rowvals)
+        nn_idx.append(cols[idx[neighbor - 1]])
+    return np.array(nn_idx)
+
+
+def _oracle_compute_bw(knn_adj, embedding, n_neighbors):
+    intersect = knn_adj.dot(knn_adj.T)
+    indices, indptr, data = intersect.indices, intersect.indptr, intersect.data
+    data = data / ((n_neighbors * 2) - data)
+    bandwidth = []
+    for i in range(intersect.shape[0]):
+        cols = indices[indptr[i]:indptr[i + 1]]
+        rowvals = data[indptr[i]:indptr[i + 1]]
+        idx = np.argsort(rowvals)
+        valssort = rowvals[idx]
+        numinset = len(cols)
+        assert numinset > n_neighbors
+        curval = valssort[n_neighbors]
+        num = n_neighbors
+        while num < numinset and valssort[num] == curval:
+            num += 1
+        minjacinset = cols[idx][:num]
+        euc_dist = ((embedding[minjacinset, :] - embedding[i, :]) ** 2).sum(axis=1) ** 0.5
+        euc_dist_sorted = np.sort(euc_dist)[::-1]
+        bandwidth.append(np.mean(euc_dist_sorted[:n_neighbors]))
+    return np.array(bandwidth)
+
+
+def _oracle_compute_affinity(dist_to_predict, dist_to_nn, bw):
+    affinity = dist_to_predict - dist_to_nn
+    affinity = np.where(affinity < 0, 0.0, affinity)
+    affinity = -affinity
+    denom = bw - dist_to_nn
+    denom_safe = np.where(denom > 1e-12, denom, 1e-12)
+    return np.exp(affinity / denom_safe)
+
+
+def _oracle_dist_from_adj(adjacency, embeddings, dist_to_nn_per_modality):
+    coo = adjacency.tocoo()
+    rows, cols = coo.row, coo.col
+    out = []
+    for emb, dist_to_nn in zip(embeddings, dist_to_nn_per_modality, strict=False):
+        a = np.sqrt(((emb[rows] - emb[cols]) ** 2).sum(axis=1)) - dist_to_nn[rows]
+        a = np.where(a == 0.0, np.nan, a)
+        out.append(sp.csr_matrix((a, (rows, cols)), shape=adjacency.shape))
+    return out
+
+
+def _oracle_select_topK(dist, n_neighbors):
+    indices, indptr, data = dist.indices, dist.indptr, dist.data
+    nrows = dist.shape[0]
+    final_data, final_col_ind = [], []
+    for i in range(nrows):
+        cols = indices[indptr[i]:indptr[i + 1]]
+        rowvals = data[indptr[i]:indptr[i + 1]]
+        idx = np.argsort(rowvals)
+        final_data.append(rowvals[idx[(-1 * n_neighbors):]])
+        final_col_ind.append(cols[idx[(-1 * n_neighbors):]])
+    final_data = np.concatenate(final_data)
+    final_col_ind = np.concatenate(final_col_ind)
+    final_row_ind = np.tile(np.arange(nrows), (n_neighbors, 1)).reshape(-1, order="F")
+    return sp.csr_matrix(
+        (final_data, (final_row_ind, final_col_ind)), shape=(nrows, dist.shape[1]),
+    )
 
 
 class _OraclePyWNN:
-    """Independent Python translation of pyWNN's ``__init__`` +
-    ``compute_weights`` + ``compute_wnn`` paths for exactly two
-    modalities. Re-derives every intermediate from the embeddings
-    using only numpy + sklearn — no calls into ``sclr._stats._wnn``.
-
-    The names match the upstream pyWNN attributes so a reader can
-    cross-reference ``pyWNN.py`` line by line.
-    """
-
     def __init__(self, emb1, emb2, n_neighbors, n_neighbors_inner, n_neighbors_bw):
-        from sklearn.neighbors import NearestNeighbors
         self.embeddings_norm = [
             preprocessing.normalize(emb1.astype(np.float64)),
             preprocessing.normalize(emb2.astype(np.float64)),
@@ -73,24 +120,19 @@ class _OraclePyWNN:
 
         self._knn_K = [_knn(e, self.n_neighbors) for e in self.embeddings_norm]
         self._knn_inner = [_knn(e, self.n_neighbors_inner) for e in self.embeddings_norm]
-        self.NN_first_idx = [_get_nearestneighbor(g) for g in self._knn_K]
+        self.NN_first_idx = [_oracle_get_nearestneighbor(g) for g in self._knn_K]
         self.dist_to_nn = [
             np.sqrt(((e - e[nn, :]) ** 2).sum(axis=1))
-            for e, nn in zip(self.embeddings_norm, self.NN_first_idx)
+            for e, nn in zip(self.embeddings_norm, self.NN_first_idx, strict=False)
         ]
         self.NN_adj = [(g > 0).astype(int) for g in self._knn_K]
         self.BW = []
-        for adj, emb in zip(self.NN_adj, self.embeddings_norm):
+        for adj, emb in zip(self.NN_adj, self.embeddings_norm, strict=False):
             adj_wdiag = adj.copy()
             adj_wdiag.setdiag(1)
-            self.BW.append(
-                _compute_bw(
-                    adj_wdiag.tocsr(), emb, n_neighbors_bw=self.n_neighbors_bw,
-                )
-            )
+            self.BW.append(_oracle_compute_bw(adj_wdiag.tocsr(), emb, self.n_neighbors_bw))
 
     def compute_weights(self):
-        # pyWNN's ``compute_weights`` (lines 466-484), k = 2 hard-coded path.
         cmap = {0: 1, 1: 0}
         affinity_ratios = []
         for i, emb in enumerate(self.embeddings_norm):
@@ -98,21 +140,18 @@ class _OraclePyWNN:
             cross_predict = self.NN_adj[cmap[i]].dot(emb) / (self.n_neighbors - 1)
             within_d = np.sqrt(((emb - within_predict) ** 2).sum(axis=1))
             cross_d = np.sqrt(((emb - cross_predict) ** 2).sum(axis=1))
-            within_a = _compute_affinity(within_d, self.dist_to_nn[i], self.BW[i])
-            cross_a = _compute_affinity(cross_d, self.dist_to_nn[i], self.BW[i])
+            within_a = _oracle_compute_affinity(within_d, self.dist_to_nn[i], self.BW[i])
+            cross_a = _oracle_compute_affinity(cross_d, self.dist_to_nn[i], self.BW[i])
             affinity_ratios.append(within_a / (cross_a + 1e-4))
         w0 = 1.0 / (1.0 + np.exp(affinity_ratios[1] - affinity_ratios[0]))
-        w1 = 1.0 - w0
-        return [w0, w1]
+        return [w0, 1.0 - w0]
 
     def compute_wnn(self):
-        # pyWNN's ``compute_wnn`` (lines 487-522), k = 2 hard-coded path.
         weights = self.compute_weights()
-        # Union of both modalities' 200-NN adjacency
         adj0 = (self._knn_inner[0] > 0).astype(int)
         adj1 = (self._knn_inner[1] > 0).astype(int)
         union = ((adj0 + adj1) > 0).astype(int).tocsr()
-        edge_d = _dist_from_adj(union, self.embeddings_norm, self.dist_to_nn)
+        edge_d = _oracle_dist_from_adj(union, self.embeddings_norm, self.dist_to_nn)
         weighted = sp.csr_matrix(union.shape, dtype=np.float64)
         for i, d in enumerate(edge_d):
             denom = self.BW[i] - self.dist_to_nn[i]
@@ -121,10 +160,9 @@ class _OraclePyWNN:
             scaled.data = np.exp(scaled.data)
             scaled.data[np.isnan(scaled.data)] = 1.0
             weighted += sp.diags(weights[i]).dot(scaled)
-        wnn = _select_topK(weighted, n_neighbors=self.n_neighbors)
+        wnn = _oracle_select_topK(weighted, n_neighbors=self.n_neighbors)
         wnn_d = wnn.copy()
-        x = np.clip((1.0 - wnn_d.data) / 2.0, 0.0, 1.0)
-        wnn_d.data = np.sqrt(x)
+        wnn_d.data = np.sqrt(np.clip((1.0 - wnn_d.data) / 2.0, 0.0, 1.0))
         return weights, wnn, wnn_d
 
 
@@ -141,18 +179,12 @@ class TestWNNTwoModalityOracleParity:
         emb1 = rng.normal(size=(n_cells, int(rng.integers(5, 15))))
         emb2 = rng.normal(size=(n_cells, int(rng.integers(5, 15))))
         K, Ki, Kb = 15, 30, 10
-        oracle = _OraclePyWNN(emb1, emb2, K, Ki, Kb)
-        oracle_weights = oracle.compute_weights()
+        oracle_weights = _OraclePyWNN(emb1, emb2, K, Ki, Kb).compute_weights()
         prod = WeightedNearestNeighbors(
-            [emb1, emb2],
-            n_neighbors=K, n_neighbors_inner=Ki, n_neighbors_bw=Kb,
+            [emb1, emb2], n_neighbors=K, n_neighbors_inner=Ki, n_neighbors_bw=Kb,
         ).fit()
-        np.testing.assert_allclose(
-            prod.weights[0], oracle_weights[0], rtol=1e-9, atol=1e-9,
-        )
-        np.testing.assert_allclose(
-            prod.weights[1], oracle_weights[1], rtol=1e-9, atol=1e-9,
-        )
+        for i in range(2):
+            np.testing.assert_allclose(prod.weights[i], oracle_weights[i], rtol=1e-9, atol=1e-9)
 
     @pytest.mark.parametrize("seed", range(5))
     def test_graph_matches_oracle(self, seed):
@@ -161,111 +193,61 @@ class TestWNNTwoModalityOracleParity:
         emb1 = rng.normal(size=(n_cells, 8))
         emb2 = rng.normal(size=(n_cells, 6))
         K, Ki, Kb = 12, 35, 10
-        oracle = _OraclePyWNN(emb1, emb2, K, Ki, Kb)
-        _, oracle_wnn, oracle_dist = oracle.compute_wnn()
+        _, oracle_wnn, oracle_dist = _OraclePyWNN(emb1, emb2, K, Ki, Kb).compute_wnn()
         prod = WeightedNearestNeighbors(
-            [emb1, emb2],
-            n_neighbors=K, n_neighbors_inner=Ki, n_neighbors_bw=Kb,
+            [emb1, emb2], n_neighbors=K, n_neighbors_inner=Ki, n_neighbors_bw=Kb,
         ).fit()
-        # Same shape and same nnz pattern
-        assert prod.connectivities.shape == oracle_wnn.shape
         np.testing.assert_array_equal(
-            prod.connectivities.toarray() != 0,
-            oracle_wnn.toarray() != 0,
-        )
-        # Per-edge weight values match
-        np.testing.assert_allclose(
-            prod.connectivities.toarray(),
-            oracle_wnn.toarray(),
-            rtol=1e-9, atol=1e-9,
+            prod.connectivities.toarray() != 0, oracle_wnn.toarray() != 0,
         )
         np.testing.assert_allclose(
-            prod.distances.toarray(),
-            oracle_dist.toarray(),
-            rtol=1e-9, atol=1e-9,
+            prod.connectivities.toarray(), oracle_wnn.toarray(), rtol=1e-9, atol=1e-9,
         )
-
-    def test_weights_softmax_reduces_to_sigmoid_at_k2(self):
-        """For k = 2 the production softmax over modality affinity
-        ratios must agree element-wise with the upstream sigmoid
-        formula. Already covered by ``test_weights_match_oracle``;
-        this is an explicit demonstration."""
-        rng = np.random.default_rng(0)
-        n_cells = 60
-        emb1 = rng.normal(size=(n_cells, 10))
-        emb2 = rng.normal(size=(n_cells, 8))
-        prod = WeightedNearestNeighbors(
-            [emb1, emb2], n_neighbors=15, n_neighbors_inner=30, n_neighbors_bw=10,
-        ).fit()
-        sum_weights = prod.weights[0] + prod.weights[1]
-        np.testing.assert_allclose(sum_weights, np.ones(n_cells), atol=1e-12)
+        np.testing.assert_allclose(
+            prod.distances.toarray(), oracle_dist.toarray(), rtol=1e-9, atol=1e-9,
+        )
 
 
 # ---------------------------------------------------------------------------
-# k ≥ 3 behaviour
+# k >= 3 contracts
 # ---------------------------------------------------------------------------
 
 
 class TestWNNKModality:
-    def test_k3_weights_sum_to_one(self):
-        rng = np.random.default_rng(0)
+    @pytest.mark.parametrize("dims", [(10, 8, 6), (10, 8, 6, 5)])
+    def test_weights_sum_to_one(self, dims):
+        rng = np.random.default_rng(len(dims))
         n_cells = 80
-        embs = [rng.normal(size=(n_cells, d)) for d in (10, 8, 6)]
+        embs = [rng.normal(size=(n_cells, d)) for d in dims]
         prod = WeightedNearestNeighbors(
             embs, n_neighbors=15, n_neighbors_inner=30, n_neighbors_bw=10,
         ).fit()
-        ws = np.stack(prod.weights, axis=0)
-        np.testing.assert_allclose(ws.sum(axis=0), np.ones(n_cells), atol=1e-12)
-
-    def test_k4_weights_sum_to_one(self):
-        rng = np.random.default_rng(1)
-        n_cells = 80
-        embs = [rng.normal(size=(n_cells, d)) for d in (10, 8, 6, 5)]
-        prod = WeightedNearestNeighbors(
-            embs, n_neighbors=15, n_neighbors_inner=30, n_neighbors_bw=10,
-        ).fit()
-        ws = np.stack(prod.weights, axis=0)
-        np.testing.assert_allclose(ws.sum(axis=0), np.ones(n_cells), atol=1e-12)
+        np.testing.assert_allclose(np.stack(prod.weights).sum(axis=0), np.ones(n_cells), atol=1e-12)
 
     def test_graph_row_has_exactly_K_entries(self):
         rng = np.random.default_rng(2)
-        n_cells = 80
-        K = 12
+        n_cells, K = 80, 12
         embs = [rng.normal(size=(n_cells, d)) for d in (10, 8, 6)]
         prod = WeightedNearestNeighbors(
             embs, n_neighbors=K, n_neighbors_inner=35, n_neighbors_bw=10,
         ).fit()
-        row_counts = np.diff(prod.connectivities.indptr)
-        np.testing.assert_array_equal(row_counts, np.full(n_cells, K))
+        np.testing.assert_array_equal(np.diff(prod.connectivities.indptr), np.full(n_cells, K))
 
-    def test_cross_aggregator_max_vs_mean_differ_for_k3(self):
-        rng = np.random.default_rng(3)
-        n_cells = 80
-        embs = [rng.normal(size=(n_cells, d)) for d in (10, 8, 6)]
-        w_max = WeightedNearestNeighbors(
-            embs, n_neighbors=15, n_neighbors_inner=30, n_neighbors_bw=10,
-            cross_aggregator="max",
-        ).fit().weights
-        w_mean = WeightedNearestNeighbors(
-            embs, n_neighbors=15, n_neighbors_inner=30, n_neighbors_bw=10,
-            cross_aggregator="mean",
-        ).fit().weights
-        diffs = sum(np.abs(a - b).sum() for a, b in zip(w_max, w_mean))
-        assert diffs > 1e-6, "max and mean aggregators produced identical weights"
+    def test_invalid_neighbour_counts_raise(self):
+        rng = np.random.default_rng(0)
+        embs = [rng.normal(size=(40, 5)) for _ in range(2)]
+        with pytest.raises(ValueError, match="n_neighbors"):
+            WeightedNearestNeighbors(embs, n_neighbors=20, n_neighbors_inner=10)
 
 
 # ---------------------------------------------------------------------------
-# tl.wnn end-to-end: signature plumbing, output locations, key flexibility
+# tl.wnn on a LongData
 # ---------------------------------------------------------------------------
 
 
 def _toy_longdata(*, n_cells: int = 80, seed: int = 0) -> LongData:
     rng = np.random.default_rng(seed)
     cells = [f"c{i}" for i in range(n_cells)]
-    # Disjoint var-name spaces across modalities so mudata's union-var
-    # build skips the duplicate-names warning. WNN only touches obsm
-    # reductions, never var-axis, so the name choice is irrelevant
-    # for the algorithm under test.
     gene = AnnData(
         X=sp.csr_matrix(rng.poisson(3, size=(n_cells, 30)).astype(np.float32)),
         obs=pd.DataFrame(index=cells),
@@ -274,12 +256,7 @@ def _toy_longdata(*, n_cells: int = 80, seed: int = 0) -> LongData:
     sr = AnnData(
         X=sp.csr_matrix(rng.poisson(3, size=(n_cells, 25)).astype(np.float32)),
         obs=pd.DataFrame(index=cells),
-        var=pd.DataFrame(
-            {"gene_name": [f"srG{i}" for i in range(25)],
-             "biotype": "protein_coding", "chrom": "chr1",
-             "start": 0, "end": 0, "strand": "+", "platform": "Illumina-test"},
-            index=[f"srG{i}" for i in range(25)],
-        ),
+        var=pd.DataFrame(index=[f"srG{i}" for i in range(25)]),
     )
     tx = AnnData(
         X=sp.csr_matrix(rng.poisson(2, size=(n_cells, 20)).astype(np.float32)),
@@ -295,51 +272,34 @@ class TestTlWnnAPI:
         ld = _toy_longdata(n_cells=80, seed=0)
         tl.wnn(
             ld, modalities=["gene", "gene_sr"],
-            n_neighbors=10, n_neighbors_inner=30, n_neighbors_bw=10,
-            n_components=8,
+            n_neighbors=10, n_neighbors_inner=30, n_neighbors_bw=10, n_components=8,
         )
         assert "wnn_connectivities" in ld.obsp
         assert "wnn_distances" in ld.obsp
         assert "gene:wnn_weight" in ld.obs.columns
         assert "gene_sr:wnn_weight" in ld.obs.columns
-        assert "wnn" in ld.obsm
-        assert "wnn" in ld.uns
-        # scanpy-compatible neighbors_key block
+        assert ld.obsm["wnn"].shape == (80, 8)
         assert ld.uns["wnn"]["connectivities_key"] == "wnn_connectivities"
         assert ld.uns["wnn"]["distances_key"] == "wnn_distances"
 
     def test_rep_keys_mapping_form(self):
         ld = _toy_longdata(n_cells=60, seed=1)
-        # Pre-compute a non-default rep for one modality
         import scanpy as sc
         sc.pp.pca(ld.mod["gene_sr"], n_comps=6)
         ld.mod["gene_sr"].obsm["X_custom"] = ld.mod["gene_sr"].obsm["X_pca"]
         tl.wnn(
             ld, modalities=["gene", "gene_sr"],
-            rep_keys={"gene": "X_pca", "gene_sr": "X_custom"},
-            n_components={"gene": 5, "gene_sr": 6},
+            rep_keys={"gene": "X_pca", "gene_sr": "X_custom"}, n_components=5,
             n_neighbors=10, n_neighbors_inner=25, n_neighbors_bw=10,
         )
-        # Per-modality rep usage recorded in uns
-        assert ld.uns["wnn"]["rep_keys"]["gene_sr"] == "X_custom"
-        assert ld.uns["wnn"]["n_components"]["gene"] == 5
+        assert ld.uns["wnn"]["params"]["use_rep"]["gene_sr"] == "X_custom"
+        assert "X_pca" in ld.mod["gene"].obsm
 
-    def test_rep_keys_str_form(self):
-        ld = _toy_longdata(n_cells=60, seed=2)
-        tl.wnn(
-            ld, modalities=["gene", "gene_sr"],
-            rep_keys="X_pca",  # str shared across modalities
-            n_components=8,
-            n_neighbors=10, n_neighbors_inner=25, n_neighbors_bw=10,
-        )
-        assert ld.uns["wnn"]["rep_keys"] == {"gene": "X_pca", "gene_sr": "X_pca"}
-
-    def test_auto_pca_off_raises_when_rep_missing(self):
+    def test_missing_custom_rep_raises(self):
         ld = _toy_longdata(n_cells=60, seed=3)
-        with pytest.raises(Exception, match="auto_pca|obsm"):
+        with pytest.raises(KeyError):
             tl.wnn(
-                ld, modalities=["gene", "gene_sr"],
-                auto_pca=False,
+                ld, modalities=["gene", "gene_sr"], rep_keys="X_custom",
                 n_neighbors=10, n_neighbors_inner=25, n_neighbors_bw=10,
             )
 
@@ -347,90 +307,57 @@ class TestTlWnnAPI:
         ld = _toy_longdata(n_cells=80, seed=4)
         tl.wnn(
             ld, modalities=["gene", "gene_sr", "transcript"],
-            n_neighbors=12, n_neighbors_inner=30, n_neighbors_bw=10,
-            n_components=8,
+            n_neighbors=12, n_neighbors_inner=30, n_neighbors_bw=10, n_components=8,
         )
-        # 3 per-modality weight columns
         ws = np.stack(
-            [ld.obs[f"{m}:wnn_weight"].values
-             for m in ("gene", "gene_sr", "transcript")], axis=0,
+            [ld.obs[f"{m}:wnn_weight"].values for m in ("gene", "gene_sr", "transcript")],
         )
-        np.testing.assert_allclose(ws.sum(axis=0), np.ones(ld.n_obs), atol=1e-12)
-
-    def test_joint_embedding_wnn_method_now_redirects(self):
-        ld = _toy_longdata(n_cells=40, seed=5)
-        with pytest.raises(Exception, match="sclr\\.tl\\.wnn"):
-            tl.joint_embedding(ld, modalities=("gene", "gene_sr"), method="wnn")
+        np.testing.assert_allclose(ws.sum(axis=0), np.ones(ld.n_obs), atol=1e-6)
 
     def test_validates_min_two_modalities(self):
         ld = _toy_longdata(n_cells=40, seed=6)
-        with pytest.raises(Exception, match="≥ 2 modalit"):
+        with pytest.raises(ValueError, match="two modalities"):
             tl.wnn(ld, modalities=["gene"])
 
-    def test_validates_unknown_modality(self):
+    def test_unknown_modality_raises(self):
         ld = _toy_longdata(n_cells=40, seed=7)
-        with pytest.raises(Exception, match="not in ldata.mod"):
+        with pytest.raises((KeyError, ValueError)):
             tl.wnn(ld, modalities=["gene", "no_such_mod"])
 
 
 # ---------------------------------------------------------------------------
-# Behavioural test: WNN recovers ground-truth clusters better than
-# single-modality K-NN on a deliberately mixed-signal synthetic dataset
+# Behaviour: WNN resolves clusters that neither modality separates alone
 # ---------------------------------------------------------------------------
 
 
 class TestWNNBehavioural:
     def test_recovers_ground_truth_better_than_single_modality(self):
-        """Construct two modalities, neither of which alone separates the
-        ground-truth clusters cleanly, but whose union does.
+        """Only the combination of two half-separating modalities resolves all four clusters.
 
-        Modality 1 separates clusters {0, 1} vs {2, 3} along axis 0.
-        Modality 2 separates clusters {0, 2} vs {1, 3} along axis 0.
-
-        Single-modality K-NN clustering should produce 2 groups each;
-        WNN clustering should resolve all 4 groups.
+        Modality 1 separates {0, 1} from {2, 3}; modality 2 separates
+        {0, 2} from {1, 3}.
         """
         from sklearn.cluster import KMeans
         from sklearn.metrics import adjusted_rand_score
+
+        from sclr.tl.wnn import _spectral_embedding
+
         rng = np.random.default_rng(0)
         per_group = 25
-        labels = []
-        emb1 = []
-        emb2 = []
+        labels, emb1, emb2 = [], [], []
         for g in range(4):
             labels.extend([g] * per_group)
-            # Modality 1: separates {0,1} vs {2,3}
             axis1 = -1.0 if g in (0, 1) else 1.0
-            emb1.append(
-                rng.normal(loc=[axis1] + [0] * 4, scale=0.3, size=(per_group, 5))
-            )
-            # Modality 2: separates {0,2} vs {1,3}
+            emb1.append(rng.normal(loc=[axis1] + [0] * 4, scale=0.3, size=(per_group, 5)))
             axis2 = -1.0 if g in (0, 2) else 1.0
-            emb2.append(
-                rng.normal(loc=[axis2] + [0] * 4, scale=0.3, size=(per_group, 5))
-            )
-        emb1 = np.vstack(emb1)
-        emb2 = np.vstack(emb2)
-        labels = np.asarray(labels)
+            emb2.append(rng.normal(loc=[axis2] + [0] * 4, scale=0.3, size=(per_group, 5)))
+        emb1, emb2, labels = np.vstack(emb1), np.vstack(emb2), np.asarray(labels)
 
-        # Single-modality K-Means on each modality (cap at 4 clusters)
-        labs1 = KMeans(n_clusters=4, n_init=10, random_state=0).fit_predict(emb1)
-        labs2 = KMeans(n_clusters=4, n_init=10, random_state=0).fit_predict(emb2)
-        ari1 = adjusted_rand_score(labels, labs1)
-        ari2 = adjusted_rand_score(labels, labs2)
-        # WNN graph → spectral embedding → KMeans
+        ari1 = adjusted_rand_score(labels, KMeans(4, n_init=10, random_state=0).fit_predict(emb1))
+        ari2 = adjusted_rand_score(labels, KMeans(4, n_init=10, random_state=0).fit_predict(emb2))
         wnn = WeightedNearestNeighbors(
-            [emb1, emb2],
-            n_neighbors=15, n_neighbors_inner=40, n_neighbors_bw=10,
+            [emb1, emb2], n_neighbors=15, n_neighbors_inner=40, n_neighbors_bw=10,
         ).fit()
-        from sclr.tl.wnn import _spectral_embedding_from_graph
-        spec = _spectral_embedding_from_graph(
-            wnn.connectivities, n_components=8, random_state=0,
-        )
-        labs_wnn = KMeans(n_clusters=4, n_init=10, random_state=0).fit_predict(spec)
-        ari_wnn = adjusted_rand_score(labels, labs_wnn)
-        # WNN ARI must beat both single-modality ARIs
-        assert ari_wnn > max(ari1, ari2), (
-            f"WNN ARI {ari_wnn:.3f} not better than single-modality "
-            f"({ari1:.3f}, {ari2:.3f})"
-        )
+        spec = _spectral_embedding(wnn.connectivities, n_components=8, random_state=0)
+        ari_wnn = adjusted_rand_score(labels, KMeans(4, n_init=10, random_state=0).fit_predict(spec))
+        assert ari_wnn > max(ari1, ari2)

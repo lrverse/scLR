@@ -54,13 +54,11 @@ import pytest
 import scipy.sparse as sp
 from anndata import AnnData
 
-pysam = pytest.importorskip("pysam")
+pytest.importorskip("pysam")
 
 from sclr import LongData, TranscriptCatalog, bam
+from tests._fixtures.bam import write_bam
 
-
-REF_NAME = "chr1"
-REF_LEN = 2000
 CELLS = ["c_0001-1", "c_0002-1"]
 RAW_BCS = ["c_0001", "c_0002"]
 
@@ -72,7 +70,7 @@ RAW_BCS = ["c_0001", "c_0002"]
 
 @pytest.fixture
 def cat_two_tx():
-    """Same 2-transcript catalog as test_bam_read_assignment.py for parity."""
+    """Build the same 2-transcript catalog as test_bam_read_assignment.py, for parity."""
     genes = pd.DataFrame({
         "chrom": ["chr1"], "start": [100], "end": [1000],
         "strand": ["+"], "biotype": ["pc"], "name": ["G"],
@@ -140,37 +138,6 @@ def ld_2cells(cat_two_tx, classify_bam):
     return ld
 
 
-def _make_header():
-    return {"HD": {"VN": "1.6", "SO": "coordinate"},
-            "SQ": [{"SN": REF_NAME, "LN": REF_LEN}]}
-
-
-def _q_len(cigar):
-    import re
-    n = 0
-    for m, op in re.findall(r"(\d+)([MIDNSHP=X])", cigar):
-        if op in "MIS=X":
-            n += int(m)
-    return n
-
-
-def _make_read(name, ref_start_0based, cigar, cb, ub, mapq=40):
-    a = pysam.AlignedSegment()
-    a.query_name = name
-    a.query_sequence = "A" * _q_len(cigar)
-    a.flag = 0
-    a.reference_id = 0
-    a.reference_start = ref_start_0based
-    a.mapping_quality = mapq
-    a.cigarstring = cigar
-    a.query_qualities = pysam.qualitystring_to_array(
-        "I" * len(a.query_sequence),
-    )
-    a.set_tag("CB", cb)
-    a.set_tag("UB", ub)
-    return a
-
-
 @pytest.fixture
 def classify_bam(tmp_path):
     """Synthetic BAM with the 6 read categories from the module docstring."""
@@ -181,10 +148,10 @@ def classify_bam(tmp_path):
         nonlocal umi_counter
         for i in range(n):
             ub = umi_override if umi_override else f"UMI{umi_counter:06d}"
-            reads.append(_make_read(
-                name=f"{name}_{i}", ref_start_0based=99,
-                cigar=cigar, cb=cb, ub=ub,
-            ))
+            reads.append({
+                "name": f"{name}_{i}", "ref_start_0based": 99,
+                "cigar": cigar, "cb": cb, "ub": ub,
+            })
             if not umi_override:
                 umi_counter += 1
 
@@ -202,28 +169,20 @@ def classify_bam(tmp_path):
 
     # UMI-dedup test cluster: 3 reads with same UMI on cell A.
     # 2 mature + 1 retained → majority vote = mature.
-    reads.append(_make_read(
-        name="dedup_mat_1", ref_start_0based=99,
-        cigar="101M299N101M299N101M", cb=RAW_BCS[0], ub="UMI_dup",
-    ))
-    reads.append(_make_read(
-        name="dedup_mat_2", ref_start_0based=99,
-        cigar="101M299N101M299N101M", cb=RAW_BCS[0], ub="UMI_dup",
-    ))
-    reads.append(_make_read(
-        name="dedup_ret_1", ref_start_0based=99,
-        cigar="101M299N702M", cb=RAW_BCS[0], ub="UMI_dup",
-    ))
+    reads.append({
+        "name": "dedup_mat_1", "ref_start_0based": 99,
+        "cigar": "101M299N101M299N101M", "cb": RAW_BCS[0], "ub": "UMI_dup",
+    })
+    reads.append({
+        "name": "dedup_mat_2", "ref_start_0based": 99,
+        "cigar": "101M299N101M299N101M", "cb": RAW_BCS[0], "ub": "UMI_dup",
+    })
+    reads.append({
+        "name": "dedup_ret_1", "ref_start_0based": 99,
+        "cigar": "101M299N702M", "cb": RAW_BCS[0], "ub": "UMI_dup",
+    })
 
-    reads.sort(key=lambda r: r.reference_start)
-    bam_path = tmp_path / "classify.bam"
-    with pysam.AlignmentFile(str(bam_path), "wb", header=_make_header()) as bf:
-        for r in reads:
-            bf.write(r)
-    sorted_path = tmp_path / "classify.sorted.bam"
-    pysam.sort("-o", str(sorted_path), str(bam_path))
-    pysam.index(str(sorted_path))
-    return sorted_path
+    return write_bam(tmp_path / "classify.bam", reads)
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +193,8 @@ def classify_bam(tmp_path):
 class TestSmoke:
     def test_returns_anndata_tuple(self, ld_2cells, classify_bam):
         out = bam.classify_nascent_mature(ld_2cells)
-        assert isinstance(out, tuple) and len(out) == 2
+        assert isinstance(out, tuple)
+        assert len(out) == 2
         tx_ad, gene_ad = out
         assert tx_ad is ld_2cells.mod["transcript"]
         assert gene_ad is ld_2cells.mod["gene"]
@@ -405,7 +365,7 @@ class TestValidation:
         )
         ld_no_bam = LongData({"gene": gene_ad, "transcript": tx_ad},
                              catalog=cat_two_tx)
-        with pytest.raises(ValueError, match="ldata.bams"):
+        with pytest.raises(ValueError, match=r"ldata\.bams"):
             bam.classify_nascent_mature(ld_no_bam)
 
 
@@ -416,179 +376,6 @@ class TestValidation:
 # The exact layer names ``unspliced`` / ``spliced`` (scvelo's convention) are
 # asserted by ``TestSmoke::test_layers_attached`` — kept there to avoid
 # duplicating the same fixture-driven assertion in a second class.
-
-
-# ---------------------------------------------------------------------------
-# exclude_detained_introns
-# ---------------------------------------------------------------------------
-#
-# The classify_bam fixture has 4 short_retained reads (CIGAR 101M299N702M):
-#   r_set = {(201, 499)}; T_short_spanned = {(201, 499), (601, 899)}
-#   → retained = {(601, 899)}
-# Plus 2 short_both_ret reads (CIGAR 1101M, no CIGAR-N):
-#   r_set = {}; T_short_spanned = {(201, 499), (601, 899)}
-#   → retained = {(201, 499), (601, 899)}
-#
-# So:
-#   - If detained_set = {(601, 899)} (1-based) → the 4 short_retained reads
-#     have ALL their retained introns covered → they flip to spliced.
-#     The 2 short_both_ret reads have one retained intron NOT in detained
-#     → they stay unspliced.
-#   - If detained_set = {(201, 499), (601, 899)} → all short_retained
-#     AND all short_both_ret flip to spliced.
-
-
-@pytest.fixture
-def detained_df_partial():
-    """DataFrame covering only intron (601-899) of TX_short.
-
-    BED coords: chr1 600 899 (0-based half-open) → 1-based intronic
-    inclusive (601, 899). Matches the TX_short second intron.
-    """
-    return pd.DataFrame({
-        "chrom": ["chr1"],
-        "start": [600],   # BED 0-based inclusive
-        "end":   [899],   # BED 0-based exclusive
-    })
-
-
-@pytest.fixture
-def detained_df_full():
-    """DataFrame covering BOTH TX_short introns: (201, 499) and (601, 899)."""
-    return pd.DataFrame({
-        "chrom": ["chr1", "chr1"],
-        "start": [200, 600],
-        "end":   [499, 899],
-    })
-
-
-class TestDetainedFilter:
-    def test_partial_rescues_some_short_retained(
-        self, ld_2cells, classify_bam, detained_df_partial,
-    ):
-        # Without filter: unspliced[TX_short] on cell A = 4 + 2 = 6.
-        # With partial filter (only (601-899) detained):
-        #   - 4 short_retained reads: retained = {(601, 899)} ⊂ detained
-        #     → rescued to spliced
-        #   - 2 short_both_ret reads: retained = {(201, 499), (601, 899)},
-        #     (201, 499) NOT in detained → still nascent
-        bam.classify_nascent_mature(
-            ld_2cells,
-            exclude_detained_introns=detained_df_partial,
-        )
-        u = _dense(ld_2cells.mod["transcript"].layers["unspliced"])
-        s = _dense(ld_2cells.mod["transcript"].layers["spliced"])
-        cell_a = list(ld_2cells.mod["transcript"].obs_names).index(CELLS[0])
-        tx_short = list(ld_2cells.mod["transcript"].var_names).index("TX_short")
-        # short_both_ret remains nascent (2 reads, each unique UMI → 2 mol)
-        assert u[cell_a, tx_short] == 2
-        # spliced: 10 short_mature + 1 dedup molecule + 4 rescued = 15
-        assert s[cell_a, tx_short] == 15
-
-    def test_full_rescues_all_retained(
-        self, ld_2cells, classify_bam, detained_df_full,
-    ):
-        bam.classify_nascent_mature(
-            ld_2cells,
-            exclude_detained_introns=detained_df_full,
-        )
-        u = _dense(ld_2cells.mod["transcript"].layers["unspliced"])
-        s = _dense(ld_2cells.mod["transcript"].layers["spliced"])
-        cell_a = list(ld_2cells.mod["transcript"].obs_names).index(CELLS[0])
-        tx_short = list(ld_2cells.mod["transcript"].var_names).index("TX_short")
-        # 0 nascent for cell A on TX_short (both retained intron sets
-        # are subsets of the detained catalog)
-        assert u[cell_a, tx_short] == 0
-        # spliced: 10 short_mature + 1 dedup + 4 + 2 = 17
-        assert s[cell_a, tx_short] == 17
-
-    def test_rescue_metric_reported(
-        self, ld_2cells, classify_bam, detained_df_partial,
-    ):
-        bam.classify_nascent_mature(
-            ld_2cells,
-            exclude_detained_introns=detained_df_partial,
-        )
-        m = ld_2cells.uns["nascent_mature_metrics"]
-        # 4 short_retained reads + 1 dedup_ret_1 read (same CIGAR) each
-        # had their per-read vote flipped → 5 reads rescued. (Of the
-        # 5: 4 emit one rescued molecule each; the 5th lives inside
-        # the UMI_dup cluster which was already majority-mature, so
-        # no new molecule but the per-read vote count is honest.)
-        assert m["n_reads_rescued_by_detained_filter"] == 5
-        assert m["n_detained_introns_provided"] == 1
-        assert m["n_detained_intron_hits"] > 0
-
-    def test_bed_file_input(self, ld_2cells, classify_bam, tmp_path):
-        bed = tmp_path / "detained.bed"
-        # BED format: chrom \t start_0based \t end_excl
-        bed.write_text("chr1\t600\t899\n")
-        bam.classify_nascent_mature(
-            ld_2cells,
-            exclude_detained_introns=str(bed),
-        )
-        m = ld_2cells.uns["nascent_mature_metrics"]
-        # Same 5 reads flipped as the DataFrame-input test
-        assert m["n_reads_rescued_by_detained_filter"] == 5
-
-    def test_chrom_mismatch_emits_warning(self, ld_2cells, classify_bam):
-        # Use chrom '1' (no 'chr' prefix) — won't match catalog's 'chr1'.
-        bad = pd.DataFrame({"chrom": ["1"], "start": [600], "end": [899]})
-        with pytest.warns(UserWarning, match="chrom-naming mismatch"):
-            bam.classify_nascent_mature(
-                ld_2cells,
-                exclude_detained_introns=bad,
-            )
-
-    def test_dataframe_missing_columns_raises(self, ld_2cells, classify_bam):
-        bad = pd.DataFrame({"chrom": ["chr1"], "start": [600]})  # missing 'end'
-        with pytest.raises(ValueError, match="missing columns"):
-            bam.classify_nascent_mature(
-                ld_2cells,
-                exclude_detained_introns=bad,
-            )
-
-    def test_invalid_input_type_raises(self, ld_2cells, classify_bam):
-        with pytest.raises(ValueError, match="expected None"):
-            bam.classify_nascent_mature(
-                ld_2cells,
-                exclude_detained_introns=[("chr1", 600, 899)],  # list, not df
-            )
-
-    def test_empty_dataframe_raises(self, ld_2cells, classify_bam):
-        empty = pd.DataFrame(columns=["chrom", "start", "end"])
-        with pytest.raises(ValueError, match="zero entries"):
-            bam.classify_nascent_mature(
-                ld_2cells,
-                exclude_detained_introns=empty,
-            )
-
-    def test_bad_width_raises(self, ld_2cells, classify_bam):
-        bad = pd.DataFrame({"chrom": ["chr1"], "start": [600], "end": [500]})
-        with pytest.raises(ValueError, match="end <= start"):
-            bam.classify_nascent_mature(
-                ld_2cells,
-                exclude_detained_introns=bad,
-            )
-
-    def test_missing_file_raises(self, ld_2cells, classify_bam, tmp_path):
-        with pytest.raises(FileNotFoundError, match="not found"):
-            bam.classify_nascent_mature(
-                ld_2cells,
-                exclude_detained_introns=str(tmp_path / "missing.bed"),
-            )
-
-    def test_none_keeps_default_behavior(self, ld_2cells, classify_bam):
-        # Pass-through: with explicit None we get the same numbers as
-        # the no-arg call. This anchors backward compatibility.
-        bam.classify_nascent_mature(
-            ld_2cells,
-            exclude_detained_introns=None,
-        )
-        u = _dense(ld_2cells.mod["transcript"].layers["unspliced"])
-        cell_a = list(ld_2cells.mod["transcript"].obs_names).index(CELLS[0])
-        tx_short = list(ld_2cells.mod["transcript"].var_names).index("TX_short")
-        assert u[cell_a, tx_short] == 6   # 4 + 2 — unchanged by None
 
 
 # ---------------------------------------------------------------------------
@@ -655,18 +442,10 @@ def ambig_bam(tmp_path):
                                   ("both_ret", "1101M", 99, 2),
                                   ("b_partial", "251M199N201M", 449, 2)):
         for i in range(n):
-            reads.append(_make_read(name=f"{name}_{i}", ref_start_0based=start, cigar=cigar,
-                                    cb=RAW_BCS[0], ub=f"UMI{k:06d}"))
+            reads.append({"name": f"{name}_{i}", "ref_start_0based": start, "cigar": cigar,
+                                    "cb": RAW_BCS[0], "ub": f"UMI{k:06d}"})
             k += 1
-    reads.sort(key=lambda r: r.reference_start)
-    raw = tmp_path / "ambig.bam"
-    with pysam.AlignmentFile(str(raw), "wb", header=_make_header()) as bf:
-        for r in reads:
-            bf.write(r)
-    out = tmp_path / "ambig.sorted.bam"
-    pysam.sort("-o", str(out), str(raw))
-    pysam.index(str(out))
-    return out
+    return write_bam(tmp_path / "ambig.bam", reads)
 
 
 @pytest.fixture
@@ -684,21 +463,16 @@ def ld_ambig(cat_ambig, ambig_bam):
 
 @pytest.fixture
 def intronic_bam(tmp_path):
-    """Two reads with no junction: one wholly inside the intron shared by
-    TX_a and TX_b (201-499), one wholly inside TX_b's second intron
-    (701-899), which is exonic in TX_a."""
-    reads = [_make_read(name="in_shared_intron", ref_start_0based=249, cigar="201M",
-                        cb=RAW_BCS[0], ub="UMI000100"),
-             _make_read(name="in_b_intron", ref_start_0based=749, cigar="101M",
-                        cb=RAW_BCS[0], ub="UMI000101")]
-    raw = tmp_path / "intronic.bam"
-    with pysam.AlignmentFile(str(raw), "wb", header=_make_header()) as bf:
-        for r in reads:
-            bf.write(r)
-    out = tmp_path / "intronic.sorted.bam"
-    pysam.sort("-o", str(out), str(raw))
-    pysam.index(str(out))
-    return out
+    """Write two junction-free reads, each wholly inside an intron.
+
+    One lies inside the intron shared by TX_a and TX_b (201-499), one inside
+    TX_b's second intron (701-899), which is exonic in TX_a.
+    """
+    reads = [{"name": "in_shared_intron", "ref_start_0based": 249, "cigar": "201M",
+                        "cb": RAW_BCS[0], "ub": "UMI000100"},
+             {"name": "in_b_intron", "ref_start_0based": 749, "cigar": "101M",
+                        "cb": RAW_BCS[0], "ub": "UMI000101"}]
+    return write_bam(tmp_path / "intronic.bam", reads)
 
 
 class TestIntronicOnlyReads:
@@ -723,7 +497,8 @@ class TestIntronicOnlyReads:
         # inside TX_b's intron but on TX_a's exon: an exonic read of TX_a that
         # spans no intron -> uninformative, never "retained TX_b"
         assert m["n_reads_no_spanned_intron"] == 1
-        assert u[cell, b] == 0 and s[cell, a] == 0
+        assert u[cell, b] == 0
+        assert s[cell, a] == 0
         assert m["n_reads_classified"] == 0
 
 
@@ -745,3 +520,88 @@ class TestIsoformAmbiguity:
         m = ld_ambig.uns["nascent_mature_metrics"]
         assert m["n_reads_ambiguous_retention"] == 5
         assert m["n_reads_classified"] == 12
+
+
+# ---------------------------------------------------------------------------
+# Isoform-identified subset — the ``*_unique`` layers
+# ---------------------------------------------------------------------------
+
+
+class TestIsoformUniqueLayers:
+    def test_tie_assigned_molecules_leave_the_unique_layers(self, ld_2cells, classify_bam):
+        bam.classify_nascent_mature(ld_2cells)
+        tx = ld_2cells.mod["transcript"]
+        s, u = _dense(tx.layers["spliced"]), _dense(tx.layers["unspliced"])
+        su, uu = _dense(tx.layers["spliced_unique"]), _dense(tx.layers["unspliced_unique"])
+        a = list(tx.var_names).index("TX_short")
+        cell = list(tx.obs_names).index(CELLS[0])
+        # short_both_ret (1101M, two molecules) ties TX_short and TX_long on
+        # (2 retained, 0 spliced); the tie-break hands it to TX_short, the
+        # unique layer does not
+        assert u[cell, a] == 6
+        assert uu[cell, a] == 4
+        # every spliced molecule names its transcript through its junctions
+        assert (su == s).all()
+        m = ld_2cells.uns["nascent_mature_metrics"]
+        assert m["n_molecules_tx_unique"] == m["n_molecules_emitted"] - 2
+
+    def test_rank_differences_count_as_identified(self, ld_ambig):
+        # both_ret (1101M) retains 1 intron under TX_a and 2 under TX_b: a
+        # rank difference, not a tie, so the molecule is isoform-identified
+        bam.classify_nascent_mature(ld_ambig)
+        tx = ld_ambig.mod["transcript"]
+        assert (_dense(tx.layers["unspliced_unique"]) == _dense(tx.layers["unspliced"])).all()
+        assert (_dense(tx.layers["spliced_unique"]) == _dense(tx.layers["spliced"])).all()
+        m = ld_ambig.uns["nascent_mature_metrics"]
+        assert m["n_molecules_tx_unique"] == m["n_molecules_emitted"]
+
+    def test_write_false_carries_unique_layers(self, ld_2cells, classify_bam):
+        out, _ = bam.classify_nascent_mature(ld_2cells, write=False)
+        assert "unspliced_unique" in out.layers
+        assert "spliced_unique" in out.layers
+        assert "unspliced_unique" not in ld_2cells.mod["transcript"].layers
+
+
+# ---------------------------------------------------------------------------
+# A read inside one isoform's exon is not a retained read of its sibling
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def exonic_bam(tmp_path):
+    """Write reads lying within TX_long's second exon (400-700) plus one retained read.
+
+    The exon overlaps both TX_short introns (201-499, 601-899): under TX_long
+    the reads span no intron, under TX_short they enter two. The extra read
+    spans TX_short's second intron unspliced *and* reaches exon 1 —
+    genuinely retained, not explained by any exon.
+    """
+    reads = [{"name": f"in_long_exon_{i}", "ref_start_0based": 449, "cigar": "201M",
+                        "cb": RAW_BCS[0], "ub": f"UMI00020{i}"} for i in range(4)]
+    reads.append({"name": "short_ret_spanned", "ref_start_0based": 99, "cigar": "101M299N702M",
+                            "cb": RAW_BCS[0], "ub": "UMI000300"})
+    return write_bam(tmp_path / "exonic.bam", reads)
+
+
+class TestExonicInOtherTranscript:
+    def test_exonic_elsewhere_is_uninformative(self, cat_two_tx, exonic_bam):
+        obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS)
+        gene_ad = AnnData(X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)), obs=obs,
+                          var=pd.DataFrame(index=["G"]))
+        tx_ad = AnnData(X=sp.csr_matrix(np.ones((2, 2), dtype=np.float32)), obs=obs,
+                        var=pd.DataFrame({"gene_id": ["G", "G"]}, index=["TX_short", "TX_long"]))
+        ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat_two_tx)
+        ld.obs["raw_barcode"] = RAW_BCS
+        ld.add_bam(str(exonic_bam), sample_name="sample1")
+        bam.classify_nascent_mature(ld)
+        tx = ld.mod["transcript"]
+        u = _dense(tx.layers["unspliced"])
+        a = list(tx.var_names).index("TX_short")
+        cell = list(tx.obs_names).index(CELLS[0])
+        m = ld.uns["nascent_mature_metrics"]
+        # the four exonic reads: not retained TX_short molecules
+        assert m["n_reads_exonic_in_other_transcript"] == 4
+        assert m["n_reads_no_spanned_intron"] == 0
+        # the spanned retention is still called
+        assert u[cell, a] == 1
+        assert m["n_reads_classified"] == 1

@@ -1,4 +1,4 @@
-"""Tests for ``sclr.pp.backup_counts`` — the scanpy-style raw-counts backup."""
+"""Tests for ``sclr.pp.backup_counts``."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class TestBackupCountsLongData:
 
     def test_unknown_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ValueError, match="not in ldata.mod"):
+        with pytest.raises(ValueError, match="modality 'bogus' not present"):
             pp.backup_counts(ld, modality="bogus")
 
     def test_collision_without_overwrite_raises(self, gene_adata, tx_adata):
@@ -69,6 +69,7 @@ class TestBackupCountsLongData:
     def test_copy_true_returns_new(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         out = pp.backup_counts(ld, copy=True)
-        assert isinstance(out, LongData) and out is not ld
+        assert isinstance(out, LongData)
+        assert out is not ld
         assert "counts" in out.mod["gene"].layers
         assert "counts" not in ld.mod["gene"].layers

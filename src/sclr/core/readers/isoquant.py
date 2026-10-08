@@ -1,15 +1,50 @@
-"""``sclr.read_*`` reader — isoquant."""
+"""``sclr.read_isoquant``."""
 
 from __future__ import annotations
+
 from pathlib import Path
-from typing import Any, Mapping
+
+import pandas as pd
 from anndata import AnnData
 from lrdata import LongData, TranscriptCatalog
+
 from sclr.core._reader_utils import (
-    _autodetect_isoquant_prefix,
     _build_long_data,
-    _load_isoquant_kind,
+    _find,
+    _find_triplet,
+    _gz,
+    _long_to_anndata,
 )
+
+
+def _autodetect_prefix(path: Path) -> str:
+    prefixes = sorted({
+        p.name.split(".gene_grouped_counts.")[0]
+        for p in path.glob("*.gene_grouped_counts.*")
+    })
+    if not prefixes:
+        msg = f"no *.gene_grouped_counts.* files under {path}"
+        raise FileNotFoundError(msg)
+    if len(prefixes) > 1:
+        msg = f"multiple IsoQuant prefixes under {path}: {prefixes!r}; pass prefix="
+        raise ValueError(msg)
+    return prefixes[0]
+
+
+def _load_kind(path: Path, prefix: str, kind: str) -> AnnData:
+    """One grouped-counts table: linear TSV when present, else the MTX triplet."""
+    base = f"{prefix}.{kind}_grouped_counts"
+    tsv = _find(path, *_gz(f"{base}.linear.tsv"))
+    if tsv is not None:
+        df = pd.read_csv(tsv, sep="\t")
+        df.columns = ["feature_id", "group_id", "count"]
+        return _long_to_anndata(
+            df, cell_col="group_id", feature_col="feature_id", count_col="count",
+        )
+    return _find_triplet(
+        path, _gz(f"{base}.matrix.mtx"), _gz(f"{base}.barcodes.tsv"),
+        _gz(f"{base}.features.tsv"), what=f"IsoQuant {kind}",
+    )
 
 
 def read_isoquant(
@@ -18,70 +53,35 @@ def read_isoquant(
     prefix: str | None = None,
     gtf: str | Path | None = None,
     build_catalog: bool = False,
-    catalog: "TranscriptCatalog | None" = None,
-    bam_path: "str | Path | None" = None,
-    sample_name: "str | None" = None,
+    catalog: TranscriptCatalog | None = None,
+    bam_path: str | Path | None = None,
+    sample_name: str | None = None,
     sample_col: str = "sample_name",
-    sample_meta: "Mapping[str, Any] | None" = None,
 ) -> LongData:
-    """Read IsoQuant single-cell output (linear TSV OR MTX triplet).
+    """Read IsoQuant single-cell output (linear TSV or MTX triplet).
 
-    Expected layouts (under ``path``)::
-
-        # Default (≤ 100 groups): 3-column linear TSV
-        <prefix>.gene_grouped_counts.linear.tsv[.gz]
-        <prefix>.transcript_grouped_counts.linear.tsv[.gz]
-
-        # Optional MTX triplet (when --counts_format mtx is used, or
-        # when more than 100 groups force MTX):
-        <prefix>.gene_grouped_counts.matrix.mtx[.gz]
-        <prefix>.gene_grouped_counts.features.tsv[.gz]
-        <prefix>.gene_grouped_counts.barcodes.tsv[.gz]
-        <prefix>.transcript_grouped_counts.matrix.mtx[.gz]
-        <prefix>.transcript_grouped_counts.features.tsv[.gz]
-        <prefix>.transcript_grouped_counts.barcodes.tsv[.gz]
-
-    The reader **prefers** linear TSV when present (IsoQuant's default
-    output), and **falls back** to MTX automatically. Both formats
-    survive auto-detection of the sample prefix.
+    Expects ``<prefix>.{gene,transcript}_grouped_counts.linear.tsv[.gz]``
+    or the matching ``.matrix.mtx`` / ``.features.tsv`` / ``.barcodes.tsv``
+    triplets under ``path``.
 
     Parameters
     ----------
     path
         IsoQuant output directory.
     prefix
-        Sample prefix. If None, auto-detected by looking at either
-        ``*.gene_grouped_counts.linear.tsv[.gz]`` or
-        ``*.gene_grouped_counts.matrix.mtx[.gz]``.
-    gtf, build_catalog
-        See :func:`read_flames`. IsoQuant does not ship a GTF in the
-        output directory; pass it explicitly via ``gtf=``.
-    catalog, bam_path, sample_name, sample_col, sample_meta
-        Forwarded to :class:`~lrdata.LongData` per the scLR Reader
-        Contract; see :func:`read_flames` for full semantics.
+        Sample prefix; auto-detected when exactly one is present.
+    gtf, build_catalog, catalog, bam_path, sample_name, sample_col
+        See :func:`sclr.read_flames`.
+
+    Returns
+    -------
+    LongData with ``gene`` and ``transcript`` modalities.
     """
     path = Path(path)
-    if not path.is_dir():
-        raise FileNotFoundError(f"IsoQuant output directory not found: {path}")
-
-    if prefix is None:
-        prefix = _autodetect_isoquant_prefix(path)
-
-    gene_ad = _load_isoquant_kind(path, prefix, "gene")
-    mods: dict[str, AnnData] = {"gene": gene_ad}
-    tx_ad = _load_isoquant_kind(path, prefix, "transcript")
-    mods["transcript"] = tx_ad
-
-    gtf_resolved = Path(gtf) if gtf is not None else None
-
+    prefix = prefix or _autodetect_prefix(path)
     return _build_long_data(
-        mods,
-        catalog=catalog,
-        build_catalog=build_catalog,
-        gtf=gtf_resolved,
-        bam_path=bam_path,
-        sample_name=sample_name,
-        sample_col=sample_col,
-        sample_meta=sample_meta,
-        reader_name="read_isoquant",
+        {"gene": _load_kind(path, prefix, "gene"),
+         "transcript": _load_kind(path, prefix, "transcript")},
+        catalog=catalog, build_catalog=build_catalog, gtf=gtf,
+        bam_path=bam_path, sample_name=sample_name, sample_col=sample_col,
     )

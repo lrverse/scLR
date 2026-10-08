@@ -1,87 +1,14 @@
-"""Cross-modality alignment and obs propagation."""
+"""Cross-modality cell-order repair."""
 
 from __future__ import annotations
 
-from typing import Iterable, Optional
-
-
 from lrdata import LongData
-from sclr._resolvers import gene_modality
 
 
-def sync(
-    ldata: LongData,
-    *,
-    obs_keys: Optional[Iterable[str]] = None,
-    var_align: bool = False,
-) -> None:
-    """Force re-alignment of all modalities to ``ldata.mod["gene"].obs_names``.
+def sync(ldata: LongData) -> None:
+    """Reorder every modality to ``mod["gene"]``'s cell order, in place.
 
-    After filtering operations (especially when an external workflow has
-    mutated a single modality), modalities can fall out of cell-order
-    sync. ``sync`` brings everyone back to ``gene.obs_names`` (the
-    canonical cell index for a :class:`LongData`).
-
-    Parameters
-    ----------
-    ldata
-        Target container. ``mod['gene']`` is the reference every other
-        modality is aligned to.
-    obs_keys
-        If given, also copy these columns from ``gene.obs`` to every
-        other modality's ``obs``. Typical use: propagate cluster labels
-        (e.g. ``["leiden"]``) so downstream isoform-level plots can color
-        by cluster.
-
-        Missing keys are silently skipped; pre-existing columns on the
-        target modality are overwritten. Column dtype is preserved, so a
-        categorical ``leiden`` stays categorical on every modality.
-    var_align
-        If ``True``, drop transcripts / junctions whose ``var['gene_id']``
-        is no longer in ``ldata.mod["gene"].var_names`` (e.g. after filtering
-        out empty genes). Default ``False`` (leave var alone).
-
-    Notes
-    -----
-    Mutates in place; no ``copy=`` parameter — sync is the alignment
-    primitive other ``pp`` functions can call when they need a clean
-    state, and creating a new container at every call would be wasteful.
-
-    Reordering is delegated to :meth:`LongData.align_to` — the
-    container's own repair primitive, which works below the assignment
-    invariant and re-establishes it on the way out. ``sync`` adds the
-    scLR conveniences on top: gene as the fixed reference, obs-column
-    propagation, and gene-set var alignment.
-
-    Raises
-    ------
-    ValueError
-        Some modality has cell barcodes that don't exist on ``gene``;
-        this is a genuine data problem (not just an ordering issue) and
-        we can't fix it silently.
+    Raises ``ValueError`` when a modality holds cells absent from ``gene``.
     """
-    gene = gene_modality(ldata)
     ldata.align_to("gene")
-
-    if obs_keys is not None:
-        for key in obs_keys:
-            if key not in gene.obs.columns:
-                continue
-            col = gene.obs[key]
-            for name, ad in ldata.mod.items():
-                if name == "gene":
-                    continue
-                ad.obs[key] = col.reindex(ad.obs_names)
-
-    if var_align:
-        gene_set = set(gene.var_names)
-        for name, ad in list(ldata.mod.items()):
-            if name == "gene":
-                continue
-            if "gene_id" not in ad.var.columns:
-                continue
-            keep = ad.var["gene_id"].isin(gene_set).to_numpy()
-            if not keep.all():
-                ad._inplace_subset_var(keep)
-
     ldata.update()

@@ -19,20 +19,17 @@ Synthesise reads:
 
 from __future__ import annotations
 
-
 import numpy as np
 import pandas as pd
 import pytest
 import scipy.sparse as sp
 from anndata import AnnData
 
-pysam = pytest.importorskip("pysam")
+pytest.importorskip("pysam")
 
 from sclr import LongData, TranscriptCatalog, bam
+from tests._fixtures.bam import write_bam
 
-
-REF_NAME = "chr1"
-REF_LEN = 2000
 CELLS = ["c_0001-1", "c_0002-1"]
 RAW_BCS = ["c_0001", "c_0002"]
 
@@ -117,37 +114,6 @@ def ld_2cells(cat_two_tx, assignment_bam):
     return ld
 
 
-def _make_header():
-    return {"HD": {"VN": "1.6", "SO": "coordinate"},
-            "SQ": [{"SN": REF_NAME, "LN": REF_LEN}]}
-
-
-def _q_len(cigar):
-    import re
-    n = 0
-    for m, op in re.findall(r"(\d+)([MIDNSHP=X])", cigar):
-        if op in "MIS=X":
-            n += int(m)
-    return n
-
-
-def _make_read(name, ref_start_0based, cigar, cb, ub, mapq=40):
-    a = pysam.AlignedSegment()
-    a.query_name = name
-    a.query_sequence = "A" * _q_len(cigar)
-    a.flag = 0
-    a.reference_id = 0
-    a.reference_start = ref_start_0based
-    a.mapping_quality = mapq
-    a.cigarstring = cigar
-    a.query_qualities = pysam.qualitystring_to_array(
-        "I" * len(a.query_sequence),
-    )
-    a.set_tag("CB", cb)
-    a.set_tag("UB", ub)
-    return a
-
-
 @pytest.fixture
 def assignment_bam(tmp_path):
     """Synthetic BAM with reads in 4 categories."""
@@ -167,10 +133,10 @@ def assignment_bam(tmp_path):
         nonlocal umi
         for i in range(n):
             cb_raw = RAW_BCS[i % 2]
-            reads.append(_make_read(
-                name=f"{state}_{i}", ref_start_0based=99,
-                cigar=cigar, cb=cb_raw, ub=f"UMI{umi:06d}",
-            ))
+            reads.append({
+                "name": f"{state}_{i}", "ref_start_0based": 99,
+                "cigar": cigar, "cb": cb_raw, "ub": f"UMI{umi:06d}",
+            })
             umi += 1
 
     add("TX_short",   "101M299N101M299N101M", 20)
@@ -186,15 +152,7 @@ def assignment_bam(tmp_path):
     #   2 novel introns. Best match would be TX_long (201-399 in common =
     #   Jaccard 1/4), but the novel introns trigger is_novel.
 
-    reads.sort(key=lambda r: r.reference_start)
-    bam_path = tmp_path / "assign.bam"
-    with pysam.AlignmentFile(str(bam_path), "wb", header=_make_header()) as bf:
-        for r in reads:
-            bf.write(r)
-    sorted_path = tmp_path / "assign.sorted.bam"
-    pysam.sort("-o", str(sorted_path), str(bam_path))
-    pysam.index(str(sorted_path))
-    return sorted_path
+    return write_bam(tmp_path / "assign.bam", reads)
 
 
 # ===========================================================================

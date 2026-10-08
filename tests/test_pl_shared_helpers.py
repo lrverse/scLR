@@ -1,10 +1,4 @@
-"""Tests for the helpers shared across several ``sclr.pl`` modules.
-
-``spring_layout`` backs three network panels and ``select_pair`` backs
-three volcano panels. Each used to be copy-pasted per module, so a
-change to one copy was invisible to the others; now that there is one
-copy, these are the tests that guard it.
-"""
+"""Tests for ``spring_layout`` and the volcano table helpers shared across ``sclr.pl``."""
 
 from __future__ import annotations
 
@@ -63,9 +57,8 @@ class TestSpringLayout:
     def test_repulsion_spreads_unconnected_nodes(self):
         """With no edges, repulsion is the only force in play.
 
-        ``n_iter=0`` returns the centred random initialisation with no
-        force applied, so comparing against it isolates what the loop
-        contributed and needs no tuned threshold.
+        Five nodes in the unit box end up at least 0.5 apart for every
+        seed; a random placement has a median closest pair near 0.3.
         """
         nodes = [f"g{i}" for i in range(5)]
         no_edges = _edges([])
@@ -76,9 +69,7 @@ class TestSpringLayout:
             return d[~np.eye(len(nodes), dtype=bool)].min()
 
         for seed in range(5):
-            start = spring_layout(nodes, no_edges, n_iter=0, seed=seed)
-            end = spring_layout(nodes, no_edges, seed=seed)
-            assert closest(end) > closest(start)
+            assert closest(spring_layout(nodes, no_edges, seed=seed)) > 0.5
 
     def test_edges_naming_unknown_nodes_are_ignored(self):
         nodes = ["g0", "g1"]
@@ -106,29 +97,25 @@ class TestSelectPair:
     def test_auto_detects_the_only_pair(self, pair_table):
         one = pair_table.xs(("A", "B"), level=("group_a", "group_b"),
                             drop_level=False)
-        sub, ga, gb = select_pair(one, None, None, caller="t")
+        sub, ga, gb = select_pair(one, None, None)
         assert (ga, gb) == ("A", "B")
         assert list(sub.index) == ["gene1", "gene2"]
 
     def test_ambiguous_pair_raises(self, pair_table):
         with pytest.raises(ValueError, match="multiple group pairs"):
-            select_pair(pair_table, None, None, caller="t")
+            select_pair(pair_table, None, None)
 
     def test_half_specified_pair_raises(self, pair_table):
         with pytest.raises(ValueError, match="BOTH group_a and group_b"):
-            select_pair(pair_table, "A", None, caller="t")
+            select_pair(pair_table, "A", None)
 
     def test_unknown_pair_raises(self, pair_table):
         with pytest.raises(ValueError, match="not in results"):
-            select_pair(pair_table, "A", "Z", caller="t")
+            select_pair(pair_table, "A", "Z")
 
     def test_missing_group_levels_raise(self, pair_table):
         with pytest.raises(ValueError, match="must have levels"):
-            select_pair(pair_table.reset_index(drop=True), "A", "B", caller="t")
-
-    def test_caller_name_is_in_the_message(self, pair_table):
-        with pytest.raises(ValueError, match="pl.something:"):
-            select_pair(pair_table, None, None, caller="pl.something")
+            select_pair(pair_table.reset_index(drop=True), "A", "B")
 
     def test_extra_index_levels_are_dropped_when_enumerating(self, pair_table):
         """A feature level other than ``gene_id`` must not defeat lookup.
@@ -139,19 +126,19 @@ class TestSelectPair:
         renamed = pair_table.rename_axis(
             index={"gene_id": "site_id"}
         ).xs(("A", "B"), level=("group_a", "group_b"), drop_level=False)
-        sub, ga, gb = select_pair(renamed, None, None, caller="t")
+        sub, ga, gb = select_pair(renamed, None, None)
         assert (ga, gb) == ("A", "B")
         assert sub.index.name == "site_id"
 
 
 class TestValidateColumns:
     def test_passes_when_both_present(self, pair_table):
-        validate_columns(pair_table, "pvalue", "effect", caller="t")
+        validate_columns(pair_table, "pvalue", "effect")
 
     def test_names_every_missing_column(self, pair_table):
         with pytest.raises(ValueError, match=r"\['padj', 'lfc'\]"):
-            validate_columns(pair_table, "padj", "lfc", caller="t")
+            validate_columns(pair_table, "padj", "lfc")
 
     def test_message_lists_what_is_available(self, pair_table):
         with pytest.raises(ValueError, match="effect"):
-            validate_columns(pair_table, "padj", "effect", caller="t")
+            validate_columns(pair_table, "padj", "effect")

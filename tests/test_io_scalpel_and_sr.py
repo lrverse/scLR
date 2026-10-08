@@ -1,5 +1,6 @@
-"""Tests for the new readers: ``read_scalpel`` (APA) and ``read_visium_sr``
-+ ``attach_gene_sr`` (short-read companion modality).
+"""Tests for ``read_scalpel`` (APA), ``read_visium_sr`` and ``attach_gene_sr``.
+
+``read_visium_sr`` and ``attach_gene_sr`` build the short-read companion modality.
 
 The APADGE.txt format is faithfully reproduced from
 ``SCALPEL/src/merge_DGE_PRED.R`` (row index = ``<gene>***<tx>``, columns
@@ -18,9 +19,8 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr import LongData, attach_gene_sr, read_scalpel, read_visium_sr
-from sclr.core.readers import VAR_GENE_SR_COLS
 from sclr.bam.apa import VAR_APA_COLS
-
+from sclr.core.readers import VAR_GENE_SR_COLS
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -193,7 +193,7 @@ def _write_mex(dir_path: Path, gene_ids, gene_names, barcodes, matrix):
         fh.write("\n".join(barcodes) + "\n")
     # features.tsv.gz (gene_id, gene_name, feature_type)
     with gzip.open(dir_path / "features.tsv.gz", "wt") as fh:
-        for gid, gn in zip(gene_ids, gene_names):
+        for gid, gn in zip(gene_ids, gene_names, strict=False):
             fh.write(f"{gid}\t{gn}\tGene Expression\n")
     # matrix.mtx.gz (features × cells, 1-based MM)
     n_feat, n_cell = len(gene_ids), len(barcodes)
@@ -242,7 +242,7 @@ class TestReadVisiumSr:
         # Only raw_ exists.
         raw = outs / "raw_feature_bc_matrix"
         _write_mex(raw, ["ENSG_A"], ["A"], ["c1"], np.array([[1]]))
-        with pytest.raises(FileNotFoundError, match="raw_feature_bc_matrix"):
+        with pytest.raises(FileNotFoundError, match="use_filtered"):
             read_visium_sr(outs, use_filtered=True)
 
 

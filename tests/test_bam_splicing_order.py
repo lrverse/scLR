@@ -1,5 +1,4 @@
-"""Tests for ``sclr.bam.splicing_order`` and the companion
-``sclr.pl.splicing_order_arrows`` plot.
+"""Tests for ``sclr.bam.splicing_order`` and ``sclr.pl.splicing_order_arrows``.
 
 Design
 ------
@@ -32,8 +31,8 @@ highly significant against p=0.5.
 
 from __future__ import annotations
 
-
 import matplotlib
+
 matplotlib.use("Agg")
 
 import numpy as np
@@ -42,13 +41,11 @@ import pytest
 import scipy.sparse as sp
 from anndata import AnnData
 
-pysam = pytest.importorskip("pysam")
+pytest.importorskip("pysam")
 
 from sclr import LongData, TranscriptCatalog, bam, pl
+from tests._fixtures.bam import write_bam
 
-
-REF_NAME = "chr1"
-REF_LEN = 2000
 CELLS = ["c_0001-1", "c_0002-1"]
 RAW_BCS = ["c_0001", "c_0002"]
 
@@ -113,37 +110,6 @@ def ld_2cells(cat_gene_2_introns, order_bam):
     return ld
 
 
-def _make_header():
-    return {"HD": {"VN": "1.6", "SO": "coordinate"},
-            "SQ": [{"SN": REF_NAME, "LN": REF_LEN}]}
-
-
-def _q_len(cigar):
-    import re
-    n = 0
-    for m, op in re.findall(r"(\d+)([MIDNSHP=X])", cigar):
-        if op in "MIS=X":
-            n += int(m)
-    return n
-
-
-def _make_read(name, ref_start_0based, cigar, cb, ub, mapq=40):
-    a = pysam.AlignedSegment()
-    a.query_name = name
-    a.query_sequence = "A" * _q_len(cigar)
-    a.flag = 0
-    a.reference_id = 0
-    a.reference_start = ref_start_0based
-    a.mapping_quality = mapq
-    a.cigarstring = cigar
-    a.query_qualities = pysam.qualitystring_to_array(
-        "I" * len(a.query_sequence),
-    )
-    a.set_tag("CB", cb)
-    a.set_tag("UB", ub)
-    return a
-
-
 @pytest.fixture
 def order_bam(tmp_path):
     """Synthesize the four splicing-state populations."""
@@ -167,20 +133,12 @@ def order_bam(tmp_path):
         for i in range(n):
             # alternate cells (irrelevant to the kinetic test)
             cb_raw = RAW_BCS[i % 2]
-            reads.append(_make_read(
-                name=f"{state}_{i}", ref_start_0based=99,
-                cigar=cigar, cb=cb_raw, ub=f"UMI{umi:06d}",
-            ))
+            reads.append({
+                "name": f"{state}_{i}", "ref_start_0based": 99,
+                "cigar": cigar, "cb": cb_raw, "ub": f"UMI{umi:06d}",
+            })
             umi += 1
-    reads.sort(key=lambda r: r.reference_start)
-    bam_path = tmp_path / "order.bam"
-    with pysam.AlignmentFile(str(bam_path), "wb", header=_make_header()) as bf:
-        for r in reads:
-            bf.write(r)
-    sorted_path = tmp_path / "order.sorted.bam"
-    pysam.sort("-o", str(sorted_path), str(bam_path))
-    pysam.index(str(sorted_path))
-    return sorted_path
+    return write_bam(tmp_path / "order.bam", reads)
 
 
 # ===========================================================================
@@ -197,7 +155,7 @@ class TestSplicingOrder:
         assert isinstance(df, pd.DataFrame)
         assert "splicing_order" in ld_2cells.uns
         payload = ld_2cells.uns["splicing_order"]
-        assert payload["feature_axis"] == "intron_pair"
+        assert payload["summary"]["n_pairs_tested"] == 1
         assert "results" in payload["tables"]
 
     def test_asymmetry_matches_designed_direction(self, ld_2cells, order_bam):
@@ -258,8 +216,7 @@ class TestSplicingOrder:
     def test_strand_minus_reverses_intron_order(
         self, ld_2cells, order_bam,
     ):
-        """Flip the gene strand → intron order labels should flip but the
-        count buckets should map symmetrically."""
+        """Flipping the gene strand flips the intron order labels but maps the buckets symmetrically."""
         ld_2cells.catalog.genes.loc["G", "strand"] = "-"
         df = bam.splicing_order(
             ld_2cells,
@@ -312,6 +269,61 @@ class TestArrowsPlot:
         p = pl.splicing_order_arrows(
             ld_2cells, "G",
             show_insignificant=True,
-            annotate_pvals=True,
         )
         assert isinstance(p, GGPlot)
+
+
+# ===========================================================================
+# Catalog introns the aligner can never open
+# ===========================================================================
+
+
+@pytest.fixture
+def cat_with_tiny_intron(cat_gene_2_introns):
+    """Add a 2-bp gap between two exon records to the gene's junction table.
+
+    GENCODE carries such records: no read ever splices it, so it would be
+    'retained' on every molecule.
+    """
+    j = cat_gene_2_introns.junctions.copy()
+    tiny = pd.DataFrame({
+        "chrom": ["chr1"], "start": [541], "end": [542], "strand": ["+"],
+        "motif": ["NN-NN"], "canonical": [False], "novel": [False],
+        "gene_id": ["G"], "gene_ids_all": [["G"]],
+        "donor_site": [541], "acceptor_site": [542],
+    }, index=pd.Index(["chr1:541-542:+"], name="junction_id"))
+    junctions = pd.concat([j, tiny])
+    tx2j = sp.csr_matrix(np.array([[True, True, True]]), dtype=bool)
+    return TranscriptCatalog(
+        genes=cat_gene_2_introns.genes, transcripts=cat_gene_2_introns.transcripts,
+        exons=cat_gene_2_introns.exons, junctions=junctions, tx2junctions=tx2j,
+    )
+
+
+@pytest.fixture
+def ld_tiny(cat_with_tiny_intron, order_bam):
+    obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS)
+    gene_ad = AnnData(X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
+                      obs=obs, var=pd.DataFrame(index=["G"]))
+    tx_ad = AnnData(X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
+                    obs=obs, var=pd.DataFrame({"gene_id": ["G"]}, index=["TX1"]))
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat_with_tiny_intron)
+    ld.obs["raw_barcode"] = RAW_BCS
+    ld.add_bam(str(order_bam), sample_name="sample1")
+    return ld
+
+
+class TestTinyCatalogIntron:
+    def test_shorter_than_min_intron_size_is_left_out(self, ld_tiny, order_bam):
+        df = bam.splicing_order(ld_tiny, min_reads_per_pair=10, min_informative_per_pair=5, write=False)
+        introns = set(df.index.get_level_values("intron_i")) | set(df.index.get_level_values("intron_j"))
+        assert "chr1:541-542:+" not in introns
+        assert len(df) == 1                      # the two real introns, one pair
+        assert df["intron_j_order"].iloc[0] == 1  # ranks are over the kept introns
+
+    def test_min_intron_size_one_keeps_it_and_pins_the_asymmetry(self, ld_tiny, order_bam):
+        df = bam.splicing_order(ld_tiny, min_reads_per_pair=10, min_informative_per_pair=5,
+                                min_intron_size=1, write=False)
+        tiny = df[df.index.get_level_values("intron_j") == "chr1:541-542:+"]
+        assert len(tiny) == 1
+        assert tiny["order_asymmetry"].iloc[0] == 1.0   # retained on every molecule

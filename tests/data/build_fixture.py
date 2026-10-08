@@ -52,18 +52,22 @@ def _resolve_flames_out(cli_path: str | None) -> Path:
     else:
         env = os.environ.get("SCLR_FLAMES_DAY55")
         if not env:
-            raise SystemExit(
+            msg = (
                 "FLAMES Day 55 path not provided. Pass --flames-out PATH or "
                 "set SCLR_FLAMES_DAY55=PATH. The directory must contain a "
                 "FLAMESv2 output: gene_count.csv.gz, oarfish.count.mtx.gz, "
                 "oarfish.barcodes.txt, oarfish.features.txt, "
                 "isoform_annotated.gtf.gz."
             )
+            raise SystemExit(
+                msg
+            )
         source = ("SCLR_FLAMES_DAY55", env)
     p = Path(source[1])
     if not p.is_dir():
+        msg = f"FLAMES_out directory not found at {p} (from {source[0]})."
         raise SystemExit(
-            f"FLAMES_out directory not found at {p} (from {source[0]})."
+            msg
         )
     return p
 

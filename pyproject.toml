@@ -83,5 +83,47 @@ packages = ["src/sclr"]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 
+[tool.ruff]
+target-version = "py311"
+line-length = 110
+
+[tool.ruff.lint]
+select = [
+    "B",    # likely bugs and design issues
+    "C4",   # comprehensions
+    "D",    # docstring style
+    "E",    # pycodestyle errors
+    "EM",   # traceback-friendly error messages
+    "F",    # pyflakes
+    "FBT",  # no positional boolean parameters
+    "I",    # import sorting
+    "ISC",  # implicit string concatenation
+    "PIE",  # syntax simplifications
+    "PL",   # pylint
+    "PT",   # pytest style
+    "RUF",  # ruff-only lints
+    "SIM",  # simplify control flow
+    "UP",   # modern syntax
+    "W",    # pycodestyle warnings
+]
+ignore = [
+    "D105",    # magic methods need no docstring
+    "E501",    # long lines are accepted in docstrings and messages
+    "E741",    # i, j, k, l as index names
+    "PLC0415", # imports inside functions defer optional dependencies
+    "PLR0911", # return / branch / statement counts
+    "PLR0912",
+    "PLR0915",
+    "PLR2004", # numbers like 2 are not magic
+]
+allowed-confusables = ["×", "−", "–", "′", "α", "ρ", "∖"]
+
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["E402"]  # imports after pytest.importorskip(...)
+"tests/*" = ["D100", "D101", "D102", "D103", "D104", "E402", "FBT", "PLR0913"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.pylint]
+max-args = 10
+max-positional-args = 5

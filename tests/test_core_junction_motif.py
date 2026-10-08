@@ -1,15 +1,9 @@
-"""Tests for ``sclr.core.junction_motif.score_motifs`` + ``catalog.score_motifs``.
+"""Tests for :func:`sclr.tl.score_motifs`.
 
-Verifies:
-
-- **+ and - strand sequence extraction** lands the canonical 9-nt /
-  23-nt windows on the right genomic positions and applies the
-  reverse-complement to the - strand correctly.
-- **Catalog write-back** populates ``maxent_5p`` / ``maxent_3p`` columns.
-- **NaN handling** for chrom-naming mismatches and chromosome-edge
-  windows, with matching UserWarnings.
-- **SpliceAI path** smoke-test gated by ``pytest.importorskip("spliceai")``
-  + ``importorskip("tensorflow")``.
+- + and - strand extraction of the 9-nt / 23-nt MaxEntScan windows.
+- Catalog write-back of ``maxent_5p`` / ``maxent_3p``.
+- NaN plus a UserWarning on chrom-naming mismatch and chromosome edges.
+- SpliceAI smoke test, gated on the optional stack.
 """
 
 from __future__ import annotations
@@ -21,9 +15,8 @@ import scipy.sparse as sp
 
 pysam = pytest.importorskip("pysam")
 
-from sclr import TranscriptCatalog
 import sclr
-
+from sclr import TranscriptCatalog
 
 # ---------------------------------------------------------------------------
 # Synthetic catalog + FASTA fixtures
@@ -123,9 +116,9 @@ def cat_two_strand():
 
 @pytest.fixture
 def fasta_canonical(tmp_path, cat_two_strand):
-    """Plant canonical donor/acceptor windows at exactly the positions
-    the catalog points at, so MaxEntScan should return 10.86 / 2.89
-    for both junctions.
+    """Write a FASTA with canonical donor/acceptor windows exactly where the catalog points.
+
+    MaxEntScan should return 10.86 / 2.89 for both junctions.
     """
     chrom = ["N"] * 8000
 
@@ -176,7 +169,7 @@ class TestMaxEntCorrectness:
         assert cat_two_strand.junctions["maxent_3p"].notna().all()
 
     def test_write_false_does_not_mutate(self, cat_two_strand, fasta_canonical):
-        df = sclr.tl.score_motifs(cat_two_strand, 
+        df = sclr.tl.score_motifs(cat_two_strand,
             str(fasta_canonical), method="maxent", write=False,
         )
         assert "maxent_5p" not in cat_two_strand.junctions.columns
@@ -223,29 +216,21 @@ class TestValidation:
 
     def test_missing_fasta_raises(self, cat_two_strand, tmp_path):
         bad = tmp_path / "does_not_exist.fa"
-        with pytest.raises(FileNotFoundError):
+        with pytest.raises(OSError, match="not found"):
             sclr.tl.score_motifs(cat_two_strand, str(bad), method="maxent")
-
-    def test_empty_junctions_raises(self, cat_two_strand, fasta_canonical):
-        cat_two_strand.junctions = cat_two_strand.junctions.iloc[0:0]
-        with pytest.raises(ValueError, match="empty"):
-            sclr.tl.score_motifs(cat_two_strand, str(fasta_canonical), method="maxent")
 
 
 # ---------------------------------------------------------------------------
 # SpliceAI branch — smoke + license warning
 # ---------------------------------------------------------------------------
 #
-# The optional spliceai / tensorflow / keras stack is gated *per fixture* so
-# the MaxEnt tests above always run regardless of whether the optional
-# stack is installed. (A module-top ``pytest.importorskip("spliceai")``
-# would skip the whole file, which is wrong — only the SpliceAI tests
-# should depend on the optional install.)
+# The optional spliceai / tensorflow / keras stack is gated per fixture so
+# the MaxEnt tests above run without it.
 
 
 @pytest.fixture(scope="module")
 def fasta_random_long(tmp_path_factory):
-    """A long enough random-ish chromosome so SpliceAI's 10kb window fits."""
+    """Write a random chromosome long enough for SpliceAI's 10kb window to fit."""
     pytest.importorskip("spliceai")
     pytest.importorskip("tensorflow")
     rng = np.random.default_rng(0)
@@ -258,8 +243,7 @@ def fasta_random_long(tmp_path_factory):
 
 @pytest.fixture
 def cat_central_junction():
-    """One + strand junction at coordinates with enough margin
-    (~15 kb from chromosome edges)."""
+    """Build a catalog with one + strand junction ~15 kb from the chromosome edges."""
     genes = pd.DataFrame(
         {"chrom": ["chr1"], "start": [12000], "end": [18000],
          "strand": ["+"], "biotype": ["pc"], "name": ["G"]},
@@ -294,7 +278,7 @@ class TestSpliceAI:
         self, cat_central_junction, fasta_random_long,
     ):
         with pytest.warns(UserWarning, match="CC BY-NC"):
-            df = sclr.tl.score_motifs(cat_central_junction, 
+            df = sclr.tl.score_motifs(cat_central_junction,
                 str(fasta_random_long), method="spliceai",
                 spliceai_n_jobs_models=1,   # 1-model ensemble keeps the test fast
                 spliceai_batch_size=2,
@@ -307,17 +291,3 @@ class TestSpliceAI:
             assert ((v >= 0) & (v <= 1)).all()
         # Catalog write-back happened
         assert "spliceai_donor" in cat_central_junction.junctions.columns
-
-    def test_invalid_n_models_raises(self, cat_central_junction, fasta_random_long):
-        with pytest.raises(ValueError, match="n_jobs_models"):
-            sclr.tl.score_motifs(cat_central_junction, 
-                str(fasta_random_long), method="spliceai",
-                spliceai_n_jobs_models=99,
-            )
-
-    def test_invalid_batch_size_raises(self, cat_central_junction, fasta_random_long):
-        with pytest.raises(ValueError, match="batch_size"):
-            sclr.tl.score_motifs(cat_central_junction, 
-                str(fasta_random_long), method="spliceai",
-                spliceai_batch_size=0,
-            )

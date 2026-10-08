@@ -6,9 +6,8 @@ Contract under test:
   ``sc.pp.log1p``).
 - Single ``layer=`` kwarg switches both read and write to that layer;
   ``.X`` is untouched in that mode.
-- ``Union[AnnData, LongData]`` dispatch: passing an AnnData directly
-  works (and is scanpy-equivalent); passing a LongData routes through
-  ``mod[modality]``.
+- Dispatch: an ``AnnData`` is normalized directly; a ``LongData`` routes
+  through ``mod[modality]``.
 - ``copy=True`` returns a new object; default mutates in place.
 """
 
@@ -18,8 +17,7 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-import sclr.pp as pp
-from sclr import LongData
+from sclr import LongData, pp
 
 
 @pytest.fixture
@@ -80,18 +78,13 @@ class TestNormalizeTotal:
     def test_missing_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         del ld.mod["transcript"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="modality 'transcript' not present"):
             pp.normalize_total(ld, modality="transcript")
-
-    def test_zero_cells_with_none_target_raises(self, ldata):
-        gene = ldata.mod["gene"]
-        gene.X = sp.csr_matrix(np.zeros(gene.shape, dtype=np.float32))
-        with pytest.raises(ValueError, match="zero total counts"):
-            pp.normalize_total(ldata, target_sum=None)
 
     def test_copy_true_returns_new(self, ldata):
         out = pp.normalize_total(ldata, copy=True)
-        assert isinstance(out, LongData) and out is not ldata
+        assert isinstance(out, LongData)
+        assert out is not ldata
         # original's X is untouched
         assert "normalized" not in ldata.mod["gene"].layers
         # neither — original gene.X stays put under default behavior we're
@@ -145,11 +138,12 @@ class TestLog1p:
     def test_missing_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         del ld.mod["transcript"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="modality 'transcript' not present"):
             pp.log1p(ld, modality="transcript")
 
     def test_copy_true_returns_new(self, ldata):
         out = pp.log1p(ldata, copy=True)
-        assert isinstance(out, LongData) and out is not ldata
+        assert isinstance(out, LongData)
+        assert out is not ldata
         assert "log1p" in out.mod["gene"].uns
         assert "log1p" not in ldata.mod["gene"].uns

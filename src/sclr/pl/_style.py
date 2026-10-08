@@ -1,34 +1,19 @@
-"""Shared publication style for the matplotlib/seaborn ``sclr.pl`` figures.
+"""Publication matplotlib style applied to every matplotlib ``sclr.pl`` export.
 
-The grammar (ggplot) track figures carry their own ``theme_tracks`` typography.
-The historical matplotlib/seaborn ``pl.*`` functions instead each hardcoded
-fonts and figure sizes, with no shared style — so defaults inherited
-matplotlib's 10-pt fonts and oversized figures, not publication sizes.
-
-:func:`pub_style` wraps such a function so it renders inside a matplotlib
-``rc_context`` tuned for publication: ~7–8 pt fonts, thin axis lines, and a
-300-dpi ``savefig`` default. It is applied to every non-grammar ``pl.*``
-export in :mod:`sclr.pl`'s ``__init__``. Per-function ``figsize`` and any
-explicit ``fontsize=`` still override these defaults (those are tuned
-per-function), so the rc_context only governs the *unset* properties — which
-is exactly the long tail of tick labels, axis titles, legends and suptitles
-that were previously left at matplotlib defaults.
-
-Layout/clipping on the **save** path is handled separately by
-``_finalize_ax``/``_finalize_fig`` (``savefig(bbox_inches="tight")``).
+:func:`pub_style` wraps a plotting function so it renders inside a
+``rc_context`` with ~7–8 pt fonts, thin axis lines and 300-dpi ``savefig``
+defaults; explicit ``figsize`` / ``fontsize`` arguments still override.
 """
 
 from __future__ import annotations
 
 import functools
-from typing import Callable
+from collections.abc import Callable
 
 import matplotlib as mpl
 
 __all__ = ["PUB_RCPARAMS", "pub_style"]
 
-#: Publication rcParams for the matplotlib pl.* figures. Font sizes target
-#: ~7–8 pt body / 6.5 pt ticks & legends (matplotlib default is 10 pt).
 PUB_RCPARAMS: dict = {
     "font.size": 7.5,
     "axes.titlesize": 8,

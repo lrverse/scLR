@@ -1,307 +1,126 @@
-"""PSI (ψ) heatmap for splicing events.
+"""ψ heatmap of the most variable splicing events of ``mod['event']``.
 
-Top-N highly-variable events of a given event type, plotted as either
-a per-cell heatmap or a per-group mean heatmap. Grouped plots choose
-an event-by-group layout when that keeps the long event labels off the
-x-axis. Uses seaborn for NaN-aware rendering of under-covered events.
+Drawn per cell or as per-group means.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal, Optional, Union
+from typing import Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
-from matplotlib.axes import Axes
-from matplotlib.colors import Colormap, LinearSegmentedColormap
-import scipy.sparse as sp
-
 from lrdata import LongData
-from sclr.pl._palettes import resolve_cmap
-from sclr.pl._utils import _finalize_ax, get_groupby_values, ordered_categories
+from matplotlib.axes import Axes
+from matplotlib.colors import LinearSegmentedColormap
 
+from sclr._resolvers import dense_subframe, gene_modality
+from sclr.pl._utils import _finalize, ordered_categories
 
 _PSI_CMAP = LinearSegmentedColormap.from_list(
-    "sclr_psi",
-    ["#1F577B", "#F7F7F2", "#C85A42"],
-    N=256,
+    "sclr_psi", ["#1F577B", "#F7F7F2", "#C85A42"], N=256,
 )
+_PSI_CMAP.set_bad("#eeeeee")
 
 
-def _as_dense_float(x) -> np.ndarray:
-    if sp.issparse(x):
-        arr = x.toarray()
-    else:
-        arr = np.asarray(x)
-    return np.asarray(arr, dtype=np.float64)
-
-
-def _nanvar_axis0(x: np.ndarray) -> np.ndarray:
-    finite = np.isfinite(x)
-    n = finite.sum(axis=0)
-    sums = np.where(finite, x, 0.0).sum(axis=0)
-    means = np.divide(
-        sums,
-        n,
-        out=np.full(x.shape[1], np.nan, dtype=np.float64),
-        where=n > 0,
-    )
-    centered = np.where(finite, x - means, 0.0)
-    ss = np.square(centered).sum(axis=0)
-    return np.divide(
-        ss,
-        n,
-        out=np.full(x.shape[1], -np.inf, dtype=np.float64),
-        where=n > 0,
-    )
-
-
-def _nanmean_axis0(x: np.ndarray) -> np.ndarray:
-    finite = np.isfinite(x)
-    n = finite.sum(axis=0)
-    sums = np.where(finite, x, 0.0).sum(axis=0)
-    return np.divide(
-        sums,
-        n,
-        out=np.full(x.shape[1], np.nan, dtype=np.float64),
-        where=n > 0,
-    )
-
-
-def _resolve_heatmap_cmap(cmap: Union[str, Colormap], na_color: str) -> Colormap:
-    resolved = _PSI_CMAP.copy() if cmap == "sclr_psi" else resolve_cmap(cmap).copy()
-    resolved.set_bad(na_color)
-    return resolved
-
-
-def _event_labels(
-    var: pd.DataFrame,
-    *,
-    mode: Literal["short", "full", "none"],
-) -> list[str] | bool:
-    if mode == "none":
-        return False
-    if mode == "full":
-        return [str(v) for v in var.index]
-    if mode == "short":
-        return [
-            f"{t}:{c}:{s}-{e}"
-            for t, c, s, e in var[["event_type", "chrom", "alt_start", "alt_end"]].itertuples(index=False)
-        ]
-    raise ValueError(
-        f"pl.psi_matrix: event_labels={mode!r}; expected 'short', 'full', or 'none'."
-    )
-
-
-def _auto_figsize(
-    n_rows: int,
-    n_cols: int,
-    *,
-    row_kind: str,
-    col_kind: str,
-) -> tuple[float, float]:
-    row_unit = 0.24 if row_kind == "event" else 0.055
-    col_unit = 0.42 if col_kind == "event" else 0.75
-    width = min(max(3.2, 1.0 + col_unit * n_cols), 9.0)
-    height = min(max(2.6, 0.9 + row_unit * n_rows), 9.0)
-    return (width, height)
+def _event_labels(var: pd.DataFrame) -> list[str]:
+    """``TYPE:chrom:alt_start-alt_end`` per event."""
+    cols = var[["event_type", "chrom", "alt_start", "alt_end"]].astype(str)
+    return (cols["event_type"] + ":" + cols["chrom"] + ":" + cols["alt_start"]
+            + "-" + cols["alt_end"]).tolist()
 
 
 def psi_matrix(
     ldata: LongData,
     *,
-    event_type: Optional[str] = "SE",
-    group_by: Optional[str] = None,
+    event_type: str | None = "SE",
+    groupby: str | None = None,
     n_top: int = 50,
-    cmap: Union[str, Colormap] = "sclr_psi",
+    min_cells: int = 10,
     orientation: Literal["events_by_groups", "groups_by_events"] = "events_by_groups",
-    event_labels: Literal["short", "full", "none"] = "short",
-    na_color: str = "#eeeeee",
-    figsize: Optional[tuple[float, float]] = None,
-    ax: Optional[Axes] = None,
+    figsize: tuple[float, float] | None = None,
+    ax: Axes | None = None,
     show: bool = True,
-    save: Union[str, Path, None] = None,
-) -> Optional[Axes]:
-    """Heatmap of ψ for the top variable events.
+    save: str | Path | None = None,
+    **kwargs,
+) -> Axes | None:
+    """Heatmap of ψ for the ``n_top`` most variable events.
 
     Parameters
     ----------
     ldata
-        Container with an ``event`` modality from
-        :func:`sclr.pp.compute_psi`; ψ is read from its ``.X``.
+        Container with an ``event`` modality from :func:`sclr.pp.compute_psi`.
     event_type
-        Filter ``var['event_type']`` to this type before ranking. ``None``
-        keeps all event types. Default ``"SE"``.
-    group_by
-        ``None`` (default) — rows = cells, columns = top-N events.
-        Otherwise — plot per-group mean ψ, laid out per ``orientation``.
+        Keep only events of this ``var['event_type']``; ``None`` keeps all.
+    groupby
+        ``mod['gene'].obs`` column; when given, cells are averaged per group.
     n_top
-        How many events to keep (ranked by per-event variance across
-        cells, ignoring NaN). Default 50.
-    cmap
-        Continuous colormap. Default ``"sclr_psi"`` is a blue-white-rust
-        PSI palette centered visually around 0.5.
+        Number of events kept, ranked by ψ variance across cells.
+    min_cells
+        Events with a finite ψ in fewer cells are dropped before ranking.
     orientation
-        Layout of the grouped view (ignored when ``group_by=None``):
-        ``"events_by_groups"`` (default) puts events on the y-axis,
+        Grouped layout: ``"events_by_groups"`` puts events on the y-axis,
         ``"groups_by_events"`` on the x-axis.
-    event_labels
-        ``"short"`` labels events as ``TYPE:chrom:alt_start-alt_end``
-        from the typed event columns, ``"full"`` uses the SUPPA event id,
-        and ``"none"`` hides event tick labels.
-    na_color
-        Background color for under-covered / NaN PSI cells.
-    figsize
-        Figure size when a new figure is created. ``None`` derives size
-        from the plotted matrix dimensions.
-    ax, show, save
-        Standard overrides — ``ax=None`` creates a figure, ``save``
-        writes it to that path.
+    figsize, ax, show, save
+        Matplotlib finalisers.
+    kwargs
+        Forwarded to :func:`seaborn.heatmap`.
 
     Returns
     -------
-    matplotlib.axes.Axes or None
-        ``None`` when ``show=True`` (the default); pass ``show=False``
-        to keep it and go on working on the figure.
-
-    Raises
-    ------
-    ValueError
-        Event modality not present.
-    ValueError
-        ``event_type`` does not match any rows;
-        ``group_by`` is not a column of ``gene.obs``.
+    :class:`~matplotlib.axes.Axes` or None
+        ``None`` when ``show=True``.
     """
-    if "event" not in ldata.mod:
-
-        raise ValueError("pl.psi_matrix" + f" requires modality {'event'!r}.")
-    ev = ldata.mod["event"]
-
+    ev = ldata.require("event")
     if n_top < 1:
-        raise ValueError(f"pl.psi_matrix: n_top must be >= 1, got {n_top}.")
-
-    # cells × events, NaN-tolerant.
-    psi = _as_dense_float(ev.X)
+        msg = f"n_top must be >= 1, got {n_top}."
+        raise ValueError(msg)
     var = ev.var
-
     if event_type is not None:
-        if "event_type" not in var.columns:
-            raise ValueError(
-                "pl.psi_matrix: event modality lacks var['event_type']."
-            )
-        keep = (var["event_type"] == event_type).to_numpy()
-        if not keep.any():
-            raise ValueError(
-                f"pl.psi_matrix: no events of type {event_type!r}."
-            )
-        psi = psi[:, keep]
-        var = var.loc[keep]
+        var = var[var["event_type"] == event_type]
+        if var.empty:
+            msg = f"no events of type {event_type!r} in mod['event']."
+            raise ValueError(msg)
+    psi = dense_subframe(ev, ev.X, var.index)
+    psi = psi.loc[:, np.isfinite(psi.to_numpy()).sum(axis=0) >= max(int(min_cells), 1)]
+    if psi.shape[1] == 0:
+        msg = f"no event has a finite ψ in >= {min_cells} cells."
+        raise ValueError(msg)
+    top = psi.var(axis=0, ddof=0).nlargest(min(n_top, psi.shape[1])).index
+    psi = psi[top]
+    labels = _event_labels(var.loc[top])
 
-    variances = _nanvar_axis0(psi)
-    if not np.isfinite(variances).any():
-        raise ValueError(
-            "pl.psi_matrix: selected events have no finite PSI values to plot."
-        )
-    n_top = min(n_top, psi.shape[1])
-    if n_top < 1:
-        raise ValueError("pl.psi_matrix: no events to plot.")
-    top_idx = np.argsort(variances)[::-1][:n_top]
-    psi = psi[:, top_idx]
-    var = var.iloc[top_idx]
-
-    row_kind = "cell"
-    col_kind = "event"
-    if group_by is not None:
-        groups = get_groupby_values(ldata, group_by)
-        group_values = ordered_categories(groups)
-        if not group_values:
-            raise ValueError(
-                f"pl.psi_matrix: group_by={group_by!r} has no non-missing groups."
-            )
-        group_labels = [str(g) for g in group_values]
-        matrix = np.full((len(group_labels), psi.shape[1]), np.nan, dtype=np.float64)
-        for i, g in enumerate(group_values):
-            mask = (groups == g).to_numpy()
-            if mask.any():
-                matrix[i] = _nanmean_axis0(psi[mask])
-
-        if orientation not in ("events_by_groups", "groups_by_events"):
-            raise ValueError(
-                "pl.psi_matrix: orientation must be 'events_by_groups' or "
-                f"'groups_by_events'; got {orientation!r}."
-            )
-        labels = _event_labels(var, mode=event_labels)
+    if groupby is not None:
+        groups = gene_modality(ldata).obs[groupby]
+        cats = pd.Categorical(groups.astype(str).to_numpy(),
+                              categories=[str(c) for c in ordered_categories(groups)])
+        df = psi.groupby(cats, observed=True).mean()
+        df.columns = labels
         if orientation == "events_by_groups":
-            event_index = labels if labels is not False else [str(v) for v in var.index]
-            df = pd.DataFrame(matrix.T, index=event_index, columns=group_labels)
-            row_kind, col_kind = "event", "group"
-            xlabel, ylabel = group_by, "event"
-            xticklabels = True
-            yticklabels = labels is not False
+            df = df.T
+            xlabel, ylabel = groupby, "event"
+        elif orientation == "groups_by_events":
+            xlabel, ylabel = "event", groupby
         else:
-            event_columns = labels if labels is not False else [str(v) for v in var.index]
-            df = pd.DataFrame(matrix, index=group_labels, columns=event_columns)
-            row_kind, col_kind = "group", "event"
-            xlabel, ylabel = "event", group_by
-            xticklabels = labels is not False and psi.shape[1] <= 35
-            yticklabels = True
+            msg = f"orientation={orientation!r}; expected 'events_by_groups' or 'groups_by_events'."
+            raise ValueError(msg)
     else:
-        labels = _event_labels(var, mode=event_labels)
-        event_columns = labels if labels is not False else [str(v) for v in var.index]
-        df = pd.DataFrame(psi, index=ev.obs_names, columns=event_columns)
+        df = psi.set_axis(labels, axis=1)
         xlabel, ylabel = "event", "cell"
-        xticklabels = labels is not False and psi.shape[1] <= 60
-        yticklabels = psi.shape[0] <= 60
 
     if ax is None:
-        if figsize is None:
-            figsize = _auto_figsize(
-                df.shape[0],
-                df.shape[1],
-                row_kind=row_kind,
-                col_kind=col_kind,
-            )
-        _, ax = plt.subplots(figsize=figsize)
-    elif figsize is not None:
-        ax.figure.set_size_inches(figsize)
-
-    resolved_cmap = _resolve_heatmap_cmap(cmap, na_color)
-    ax.set_facecolor(na_color)
-    linewidths = 0.18 if df.size <= 600 else 0.0
-    sns.heatmap(
-        df,
-        ax=ax,
-        cmap=resolved_cmap,
-        vmin=0.0,
-        vmax=1.0,
-        mask=df.isna(),
-        cbar_kws={"label": "PSI (ψ)", "ticks": [0.0, 0.5, 1.0], "shrink": 0.5},
-        xticklabels=xticklabels,
-        yticklabels=yticklabels,
-        linewidths=linewidths,
-        linecolor="#ffffff",
-    )
-    x_label_lengths = [len(str(c)) for c in df.columns]
-    rotate_x = (
-        col_kind == "event"
-        or df.shape[1] > 8
-        or (max(x_label_lengths) if x_label_lengths else 0) > 8
-    )
-    for label in ax.get_xticklabels():
-        label.set_rotation(35 if rotate_x else 0)
-        label.set_ha("right" if rotate_x else "center")
-        label.set_rotation_mode("anchor")
-    ax.tick_params(axis="y", labelrotation=0)
+        _, ax = plt.subplots(figsize=figsize or (
+            min(max(3.2, 1.0 + 0.3 * df.shape[1]), 9.0),
+            min(max(2.6, 0.9 + 0.15 * df.shape[0]), 9.0),
+        ))
+    kw = {"cmap": _PSI_CMAP, "vmin": 0.0, "vmax": 1.0,
+              "cbar_kws": {"label": "ψ", "ticks": [0.0, 0.5, 1.0], "shrink": 0.5},
+              "xticklabels": df.shape[1] <= 60, "yticklabels": df.shape[0] <= 60}
+    kw.update(kwargs)
+    sns.heatmap(df, ax=ax, **kw)
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
-    ax.set_title(
-        f"top {n_top}"
-        + (f" {event_type}" if event_type else "")
-        + " events by variance"
-        + (f", grouped by {group_by}" if group_by else ""),
-        pad=8,
-    )
-    return _finalize_ax(ax, show=show, save=save)
+    ax.set_title(f"top {len(top)} {event_type or ''} events by ψ variance".replace("  ", " "))
+    return _finalize(ax, show=show, save=save)

@@ -1,29 +1,23 @@
-"""Protein-domain bars in AA coordinates.
-
-Draws one horizontal track per transcript with the protein-domain
-annotations as colored bars. Uses the catalog's CDS table to derive
-the CDS length per transcript, and the caller-supplied ``domains``
-DataFrame to position domains within the AA range
-``[1, cds_length / 3]``.
-
-This module deliberately does NOT fetch from Ensembl / InterPro on its
-own — pulling from a network during plotting violates the "no hidden
-I/O" principle.
-"""
+"""Protein-domain bars in amino-acid coordinates, one row per transcript."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
-
-import pandas as pd
 
 import ggplot2_py as gg
-
+import numpy as np
+import pandas as pd
+from ggtracks import (
+    PUB_BASE_SIZE,
+    base_x_scale,
+    finalize_gg,
+    geom_range,
+    natural_height,
+    theme_tracks,
+    track_palettes,
+)
 from lrdata import LongData
-from sclr.pl._utils import require_catalog
-from ggtracks import geom_range, track_palettes, theme_tracks, PUB_BASE_SIZE
-from ggtracks import finalize_gg, natural_height
 
 
 def protein_domains(
@@ -31,143 +25,75 @@ def protein_domains(
     transcripts: Sequence[str],
     domains: pd.DataFrame,
     *,
-    domain_col: str = "name",
-    start_aa_col: str = "start_aa",
-    end_aa_col: str = "end_aa",
-    tx_id_col: str = "tx_id",
-    max_domains: int = 12,
-    show_aa_ticks: bool = True,
     palette: str = "ggtracks",
     base_size: float = PUB_BASE_SIZE,
     save: str | Path | None = None,
 ):
-    """Protein-domain track in amino-acid coordinates (Biobabel grammar).
-
-    One row per transcript: a thin backbone (``geom_segment`` from AA 1 to
-    the CDS length) overlaid with domain boxes (:func:`geom_range`) spanning
-    ``start_aa``→``end_aa``, filled by domain. Demonstrates that
-    ``GeomRange`` is coordinate-generic — here the x axis is amino-acid
-    position, not genomic. Returns a composable ``ggplot``.
+    """Domain boxes over a CDS-length backbone per transcript.
 
     Parameters
     ----------
     ldata
-        Container with a catalog carrying a ``cds`` table — backbone
-        lengths come from it, so a catalog without CDS raises.
+        Container whose catalog carries a ``cds`` table (backbone lengths).
     transcripts
-        Transcripts to draw, one row each, in this order. Must be
-        non-empty.
+        Transcripts to draw, top to bottom.
     domains
-        Domain annotation table. scLR does not predict domains; supply
-        them from InterPro, Pfam or similar.
-    domain_col, start_aa_col, end_aa_col, tx_id_col
-        Column names in ``domains`` for the domain label, its
-        amino-acid start and end, and the transcript it belongs to —
-        renameable so an upstream table can be passed unmodified.
-    max_domains
-        Keep at most this many distinct domain types; the rest are
-        dropped so the fill palette stays readable.
-    show_aa_ticks
-        Draw the amino-acid position axis.
+        Table with columns ``tx_id``, ``name``, ``start_aa``, ``end_aa``
+        (1-based inclusive amino-acid positions), e.g. from InterPro / Pfam.
     palette
         ggtracks palette for the domain fills.
     base_size
         ggtracks base font size.
     save
-        Write the figure to this path; sizing matches what the
-        notebook renders. There is no ``show=``: the ``ggplot`` is
-        always returned and renders itself once as the cell result.
+        Write the figure to this path.
 
     Returns
     -------
-    GGPlot
+    ggplot2_py.ggplot
     """
-    require_catalog(ldata, "protein_domains")
     cat = ldata.catalog
-    if not transcripts:
-        raise ValueError("pl.protein_domains: `transcripts` is empty.")
-    if cat.cds is None or cat.cds.empty:
-        raise ValueError(
-            "pl.protein_domains: catalog has no CDS table — cannot determine "
-            "AA spans. Pass a GTF with CDS features to TranscriptCatalog.from_gtf."
-        )
-    for col in (tx_id_col, domain_col, start_aa_col, end_aa_col):
-        if col not in domains.columns:
-            raise ValueError(
-                f"pl.protein_domains: domains is missing column {col!r}; "
-                f"saw {list(domains.columns)!r}."
-            )
+    if cat is None or cat.cds is None or cat.cds.empty:
+        msg = "the catalog has no CDS table; amino-acid spans need one."
+        raise ValueError(msg)
+    tx = [str(t) for t in transcripts]
+    cds = cat.cds[cat.cds["tx_id"].astype(str).isin(tx)]
+    aa_len = ((cds["end"] - cds["start"] + 1).groupby(cds["tx_id"].astype(str)).sum() // 3).clip(lower=1)
+    missing = [t for t in tx if t not in aa_len.index]
+    if missing:
+        msg = f"no CDS rows in catalog.cds for {missing!r}."
+        raise ValueError(msg)
+    aa_len = aa_len.reindex(tx)
 
-    aa_lengths = _cds_aa_lengths(cat, transcripts)
-    domain_names = list(domains[domain_col].astype(str).unique())
-    if len(domain_names) > max_domains:
-        kept = set(domain_names[:max_domains])
-        levels = list(domain_names[:max_domains]) + ["_other"]
-    else:
-        kept = set(domain_names)
-        levels = domain_names
-
-    y_levels = list(reversed([str(t) for t in transcripts]))  # first tx on top
-    backbone, dom = [], []
-    for tx in transcripts:
-        aa_len = aa_lengths.get(tx)
-        if aa_len is None:
-            raise ValueError(
-                f"pl.protein_domains: transcript {tx!r} has no CDS rows in catalog.cds."
-            )
-        backbone.append({"x": 1, "xend": int(aa_len), "y": str(tx)})
-        rows = domains[domains[tx_id_col].astype(str) == str(tx)]
-        for _, r in rows.iterrows():
-            s, e = int(r[start_aa_col]), int(r[end_aa_col])
-            if s <= 0 or e <= 0 or e < s:
-                continue
-            s = max(1, min(s, aa_len))
-            e = max(1, min(e, aa_len))
-            name = str(r[domain_col])
-            dom.append({"xstart": s, "xend": e + 1, "y": str(tx),
-                        "domain": name if name in kept else "_other"})
-    bb, dd = pd.DataFrame(backbone), pd.DataFrame(dom)
+    dom = domains[domains["tx_id"].astype(str).isin(tx)]
+    lim = aa_len.reindex(dom["tx_id"].astype(str)).to_numpy()
+    s = dom["start_aa"].astype(int).to_numpy()
+    e = dom["end_aa"].astype(int).to_numpy()
+    ok = (s > 0) & (e >= s)
+    dd = pd.DataFrame({
+        "xstart": np.clip(s[ok], 1, lim[ok]),
+        "xend": np.clip(e[ok], 1, lim[ok]) + 1,
+        "y": dom["tx_id"].astype(str).to_numpy()[ok],
+        "domain": dom["name"].astype(str).to_numpy()[ok],
+    })
+    bb = pd.DataFrame({"x": 1, "xend": aa_len.to_numpy() + 1, "y": tx})
     for d in (bb, dd):
-        if not d.empty:
-            d["y"] = pd.Categorical(d["y"], categories=y_levels, ordered=True)
+        d["y"] = pd.Categorical(d["y"], categories=tx[::-1], ordered=True)
+    levels = list(dict.fromkeys(dd["domain"]))
 
-    # GeomRange uses xstart/xend; extend the (plain, AA) x scale instance to
-    # recognise xstart so the range trains/positions correctly.
-    sx = gg.scale_x_continuous(name="Amino acid position")
-    if "xstart" not in sx.aesthetics:
-        sx.aesthetics = list(sx.aesthetics) + ["xstart"]
-    fill_vals = dict(zip(levels, track_palettes(palette, n=len(levels))))
-
-    p = gg.ggplot()
-    if not bb.empty:
-        p = p + gg.geom_segment(gg.aes(x="x", xend="xend", y="y", yend="y"),
-                                data=bb, colour="lightgray", linewidth=0.6)
-    if not dd.empty:
+    p = (
+        gg.ggplot()
+        + gg.geom_segment(gg.aes(x="x", xend="xend", y="y", yend="y"), data=bb,
+                          colour="lightgray", linewidth=0.6)
+    )
+    if len(dd):
         p = p + geom_range(gg.aes(xstart="xstart", xend="xend", y="y", fill="domain"),
                            data=dd, height=0.6)
     p = (
         p
-        + sx
-        + gg.scale_fill_manual(values=fill_vals, name=domain_col)
+        + base_x_scale()
+        + gg.scale_fill_manual(values=dict(zip(levels, track_palettes(palette, n=len(levels)), strict=False)),
+                               name="domain")
         + gg.labs(title="Protein domains", x="Amino acid position", y="")
         + theme_tracks(base_size)
     )
-    if not show_aa_ticks:
-        p = p + gg.theme(axis_text_x=gg.element_blank(), axis_ticks_x=gg.element_blank())
-    return finalize_gg(p, save=save, height=natural_height(p) + 0.26 * len(transcripts))
-
-
-def _cds_aa_lengths(catalog, transcripts: Sequence[str]) -> dict[str, int]:
-    """Sum CDS nucleotide spans per tx → divide by 3 → AA length."""
-    out: dict[str, int] = {}
-    by_tx = {
-        str(k): v for k, v in catalog.cds.groupby("tx_id", sort=False)
-    }
-    for tx in transcripts:
-        df = by_tx.get(tx)
-        if df is None:
-            continue
-        # GTF CDS coords are 1-based inclusive on both ends.
-        nt = int((df["end"] - df["start"] + 1).sum())
-        out[tx] = max(nt // 3, 1)
-    return out
+    return finalize_gg(p, save=save, height=natural_height(p) + 0.26 * len(tx))

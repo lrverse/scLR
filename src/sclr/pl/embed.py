@@ -1,16 +1,12 @@
-"""Embedding plot wrappers (UMAP, PCA, etc.).
-
-Thin scanpy delegates. scanpy is a hard dependency of scLR (we're
-explicitly scanpy-compatible), so no lazy-import dance.
-"""
+"""UMAP of one modality via :func:`scanpy.pl.umap`."""
 
 from __future__ import annotations
 
 from typing import Any
 
 import scanpy as sc
-
 from lrdata import LongData
+
 from sclr.pl._palettes import SCLR_28
 
 
@@ -21,31 +17,24 @@ def umap(
     modality: str = "gene",
     **kwargs: Any,
 ) -> Any:
-    """Plot a UMAP for one modality. Thin wrapper over :func:`scanpy.pl.umap`.
+    """UMAP of ``mod[modality]`` (``obsm['X_umap']`` from ``sc.tl.umap``).
 
     Parameters
     ----------
     ldata
-        :class:`LongData` whose ``mod[modality].obsm["X_umap"]`` exists
-        (run ``sc.tl.umap`` first).
+        Container whose ``mod[modality].obsm['X_umap']`` exists.
     color
-        Forwarded to :func:`scanpy.pl.umap`. Usually an obs column name
-        (e.g. ``"leiden"``) or a gene symbol.
+        ``obs`` column or feature name, forwarded to :func:`scanpy.pl.umap`.
     modality
-        Which modality's AnnData to read the UMAP coords from.
-        Default ``"gene"``.
-    **kwargs
+        Modality holding the embedding.
+    kwargs
         Forwarded to :func:`scanpy.pl.umap`.
 
-    Raises
-    ------
-    ValueError
-        ``modality`` not in ``ldata.mod``.
+    Returns
+    -------
+    Whatever :func:`scanpy.pl.umap` returns.
     """
-    if modality not in ldata.mod:
-
-        raise ValueError("pl.umap" + f" requires modality {modality!r}.")
     kwargs.setdefault("frameon", False)
     kwargs.setdefault("legend_loc", "right margin")
     kwargs.setdefault("palette", list(SCLR_28))
-    return sc.pl.umap(ldata.mod[modality], color=color, **kwargs)
+    return sc.pl.umap(ldata.require(modality), color=color, **kwargs)

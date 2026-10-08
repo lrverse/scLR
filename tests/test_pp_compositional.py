@@ -2,8 +2,8 @@
 
 Contract under test:
 
-- ``normalize_clr`` follows the muon convention: default writes ``.X``;
-  ``layer=`` switches both read and write.
+- ``normalize_clr`` centres each cell: default writes ``.X``; ``layer=``
+  switches both read and write.
 - ``normalize_proportion`` is the **intentional deviation**: writes to
   ``layers[to_layer]`` and leaves ``.X`` untouched (raw counts preserved
   for downstream DTU).
@@ -16,8 +16,7 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-import sclr.pp as pp
-from sclr import LongData
+from sclr import LongData, pp
 
 
 @pytest.fixture
@@ -38,8 +37,8 @@ class TestNormalizeCLR:
         assert not np.array_equal(before, after)
         assert "clr" not in ldata.mod["gene"].layers
 
-    def test_row_sums_to_zero_when_axis_1(self, ldata):
-        pp.normalize_clr(ldata, modality="gene", axis=1)
+    def test_row_sums_to_zero(self, ldata):
+        pp.normalize_clr(ldata, modality="gene")
         clr = np.asarray(ldata.mod["gene"].X)
         np.testing.assert_allclose(clr.sum(axis=1), 0.0, atol=1e-3)
 
@@ -60,13 +59,10 @@ class TestNormalizeCLR:
         with pytest.raises(ValueError, match="non-positive"):
             pp.normalize_clr(ldata, modality="gene", pseudocount=0.0)
 
-    def test_invalid_axis_raises(self, ldata):
-        with pytest.raises(ValueError, match="axis"):
-            pp.normalize_clr(ldata, modality="gene", axis=2)
-
     def test_copy_true_returns_new(self, ldata):
         out = pp.normalize_clr(ldata, modality="gene", copy=True)
-        assert isinstance(out, LongData) and out is not ldata
+        assert isinstance(out, LongData)
+        assert out is not ldata
 
 
 # ===========================================================================
@@ -130,17 +126,18 @@ class TestNormalizeProportion:
     def test_missing_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         del ld.mod["transcript"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="modality 'transcript' not present"):
             pp.normalize_proportion(ld)
 
     def test_no_gene_id_no_catalog_longdata_raises(self, gene_adata, tx_adata):
         tx_adata.var = tx_adata.var.drop(columns=["gene_id"])
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ValueError, match="cannot map transcripts"):
+        with pytest.raises(ValueError, match="cannot map transcripts to genes"):
             pp.normalize_proportion(ld)
 
     def test_copy_true_returns_new(self, ldata):
         out = pp.normalize_proportion(ldata, copy=True)
-        assert isinstance(out, LongData) and out is not ldata
+        assert isinstance(out, LongData)
+        assert out is not ldata
         assert "proportion" in out.mod["transcript"].layers
         assert "proportion" not in ldata.mod["transcript"].layers

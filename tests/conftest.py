@@ -1,17 +1,25 @@
 """Shared pytest fixtures for the scLR test suite.
 
-Fixtures build small, deterministic AnnData objects that cover the modality
-shapes used by ``LongData``. Cell barcodes are identical across modalities
-by construction; tests that need misalignment mutate inside the test body.
+Small deterministic ``AnnData`` fixtures for the modality shapes a
+``LongData`` holds (cell barcodes identical across modalities), plus one
+session-scoped ``LongData`` with the whole variability / coordination
+line already run (``coordination_ldata``; ``coordination_ld`` is a
+per-test copy of it). Builders for new tests live
+in ``tests/_fixtures`` (``make_ldata``, ``make_catalog``, ``write_bam``).
 """
 
 from __future__ import annotations
 
+import sys
+
+import matplotlib
 import numpy as np
 import pandas as pd
 import pytest
 import scipy.sparse as sp
 from anndata import AnnData
+
+matplotlib.use("Agg")
 
 N_CELLS = 50
 N_GENES = 100
@@ -87,7 +95,7 @@ def jc_adata(cell_names) -> AnnData:
 
 @pytest.fixture
 def event_adata(cell_names) -> AnnData:
-    """An event modality with dense float32 ψ matrix containing NaN."""
+    """Build an event modality with a dense float32 ψ matrix containing NaN."""
     rng = np.random.default_rng(45)
     psi = rng.uniform(0, 1, size=(N_CELLS, N_EVENTS)).astype(np.float32)
     # mark ~30% as NaN to mimic under-coverage
@@ -121,7 +129,7 @@ def event_adata(cell_names) -> AnnData:
 
 @pytest.fixture
 def minimal_catalog(gene_adata, tx_adata, jc_adata):
-    """A small but valid TranscriptCatalog wired to the gene/tx/jc fixtures."""
+    """Build a small but valid TranscriptCatalog wired to the gene/tx/jc fixtures."""
     from sclr import TranscriptCatalog
 
     genes = pd.DataFrame(
@@ -203,3 +211,60 @@ def ldata_with_qc(gene_adata, tx_adata, jc_adata, event_adata, minimal_catalog):
     obs['total_counts_transcript'] = rng.integers(500, 10000, len(ld)).astype(np.float64)
     return ld
 
+
+@pytest.fixture(autouse=True)
+def _close_figures():
+    yield
+    if "matplotlib.pyplot" in sys.modules:
+        sys.modules["matplotlib.pyplot"].close("all")
+
+
+COORD_N_PERMS = 1000
+
+
+@pytest.fixture(scope="session")
+def coordination_ldata():
+    """600 cells × 40 genes with the variability / coordination line run once.
+
+    Seed 42 plants a strong enough signal that ``coordinated_splicing``
+    yields non-empty edges, modules and module_activity. Tests must not
+    mutate it; copy what you change.
+    """
+    import sclr
+    from tests._fixtures.synthetic_longdata import make_synthetic_longdata
+
+    ld = make_synthetic_longdata(n_cells=600, n_genes=40, seed=42)
+    sclr.pp.normalize_proportion(ld, modality="transcript")
+    sclr.pp.normalize_total(ld, modality="gene_sr")
+    sclr.pp.log1p(ld, modality="gene_sr")
+    sclr.pp.isoform_state(ld)
+    sclr.tl.dtu(ld, groupby="cell_type", method="chi2")
+    sclr.tl.die(ld, groupby="cell_type", top_k_isoforms=3)
+    sclr.tl.switch(ld, along="cell_type")
+    sclr.tl.splicing_variability(ld, groupby="cell_type")
+    sclr.tl.coordinated_splicing(
+        ld, groupby="cell_type", n_perms=COORD_N_PERMS, detect_modules=True,
+        random_state=0,
+    )
+    sclr.tl.differential_variability(
+        ld, condition="condition", group_a="A", group_b="B",
+        n_perms=50, random_state=0,
+    )
+    sclr.tl.differential_coordination(
+        ld, condition="condition", group_a="A", group_b="B",
+        sub_groupby="cell_type", n_perms=200, random_state=0,
+        detect_modules=True,
+    )
+    sclr.tl.rbp_association(
+        ld, target="feature",
+        target_features=["Gene32", "Gene33", "Gene34", "Gene35"],
+        expression_modality="gene_sr", expression_layer=None,
+        rbp_list=["RBP0", "RBP1", "RBP2", "RBP3"], groupby="cell_type",
+    )
+    return ld
+
+
+@pytest.fixture
+def coordination_ld(coordination_ldata):
+    """Return a private copy of ``coordination_ldata`` for tests that write to it."""
+    return coordination_ldata.copy()

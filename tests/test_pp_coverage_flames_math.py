@@ -62,13 +62,15 @@ class TestBinPositionsMatchFLAMES:
     def test_positions_are_nondecreasing_and_in_range(self):
         for length, n_bins in ((5, 5), (7, 4), (1000, 100), (101, 100)):
             pos = _sclr_sample_positions(length, n_bins)
-            assert pos.min() >= 0 and pos.max() <= length - 1
+            assert pos.min() >= 0
+            assert pos.max() <= length - 1
             assert (np.diff(pos) >= 0).all()
             assert pos.size == n_bins
 
     def test_half_way_ties_round_to_even_like_r(self):
         """The one case where a naive round() would diverge from R."""
-        assert np.round(0.5) == 0.0 and np.round(1.5) == 2.0
+        assert np.round(0.5) == 0.0
+        assert np.round(1.5) == 2.0
         # length=3, n_bins=2 -> R seq(1,3,length.out=2) = [1, 3]
         np.testing.assert_array_equal(_sclr_sample_positions(3, 2), [0, 2])
 

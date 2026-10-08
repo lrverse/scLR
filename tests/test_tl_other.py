@@ -1,5 +1,4 @@
-"""Tests for ``tl.dsplice``, ``tl.intron_retention``, ``tl.switch``,
-``tl.markers``, ``tl.joint_embedding``."""
+"""Tests for ``tl.dsplice``, ``tl.switch``, ``tl.markers``, ``tl.joint_embedding``."""
 
 from __future__ import annotations
 
@@ -9,10 +8,7 @@ import pytest
 import scipy.sparse as sp
 from anndata import AnnData
 
-import sclr.pp as pp
-import sclr.tl as tl
-from sclr import LongData, TranscriptCatalog
-
+from sclr import LongData, TranscriptCatalog, pp, tl
 
 _SE_GTF = """\
 chr1\tt\ttranscript\t100\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_A";
@@ -26,16 +22,11 @@ chr1\tt\texon\t800\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_B"; exon_numb
 
 
 def _attach_synthetic_junctions(ld: LongData) -> None:
-    """Build cells × junctions from ``tx_X @ catalog.tx2junctions`` and
-    attach directly. For the SE fixture (no novel transcripts, every read
-    fully spans its transcript's intron chain) this matches a sicelore-
-    native or BAM-derived matrix.
-    """
+    """Cells × junctions = tx_X @ catalog.tx2junctions (every read spans its chain)."""
     import mudata
 
-    tx_X = ld.mod["transcript"].X if sp.issparse(ld.mod["transcript"].X) else sp.csr_matrix(ld.mod["transcript"].X)
-    tx2j = ld.catalog.tx2junctions.astype(np.float32)
-    JC = sp.csr_matrix(tx_X @ tx2j)
+    tx_X = sp.csr_matrix(ld.mod["transcript"].X)
+    JC = sp.csr_matrix(tx_X @ ld.catalog.tx2junctions.astype(np.float32))
     jc_ad = AnnData(
         X=JC,
         obs=pd.DataFrame(index=ld.mod["transcript"].obs_names.copy()),
@@ -48,7 +39,7 @@ def _attach_synthetic_junctions(ld: LongData) -> None:
 
 @pytest.fixture
 def ldata_event(tmp_path):
-    """LongData with junction + event modalities + 2 clusters."""
+    """LongData with junction + event modalities and 2 clusters."""
     gtf = tmp_path / "se.gtf"
     gtf.write_text(_SE_GTF)
     cat = TranscriptCatalog.from_gtf(gtf)
@@ -57,28 +48,21 @@ def ldata_event(tmp_path):
     rng = np.random.default_rng(7)
     n_cells = 30
     cells = [f"c_{i}" for i in range(n_cells)]
-    tx_ids = list(cat.transcripts.index)
     cluster = ["A"] * 15 + ["B"] * 15
-
-    # tx counts — A leans on TX_A, B leans on TX_B
     X = np.zeros((n_cells, 2), dtype=np.float32)
-    for i in range(15):
-        X[i, 0] = rng.poisson(40)
-        X[i, 1] = rng.poisson(4)
-    for i in range(15, 30):
-        X[i, 0] = rng.poisson(4)
-        X[i, 1] = rng.poisson(40)
+    X[:15, 0] = rng.poisson(40, 15)
+    X[:15, 1] = rng.poisson(4, 15)
+    X[15:, 0] = rng.poisson(4, 15)
+    X[15:, 1] = rng.poisson(40, 15)
 
-    gene_X = sp.csr_matrix(np.zeros((n_cells, 1), dtype=np.float32))
+    obs = pd.DataFrame({"cluster": cluster}, index=cells)
     gene_ad = AnnData(
-        X=gene_X,
-        obs=pd.DataFrame({"cluster": cluster}, index=cells),
-        var=pd.DataFrame(index=["G1"]),
+        X=sp.csr_matrix(np.zeros((n_cells, 1), dtype=np.float32)),
+        obs=obs.copy(), var=pd.DataFrame(index=["G1"]),
     )
     tx_ad = AnnData(
-        X=sp.csr_matrix(X),
-        obs=pd.DataFrame({"cluster": cluster}, index=cells),
-        var=pd.DataFrame({"gene_id": ["G1", "G1"]}, index=tx_ids),
+        X=sp.csr_matrix(X), obs=obs.copy(),
+        var=pd.DataFrame({"gene_id": ["G1", "G1"]}, index=list(cat.transcripts.index)),
     )
     ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat)
     _attach_synthetic_junctions(ld)
@@ -86,71 +70,36 @@ def ldata_event(tmp_path):
     return ld
 
 
-# ===========================================================================
-# dsplice
-# ===========================================================================
-
-
 class TestDsplice:
-    def test_t_test_method(self, ldata_event):
+    @pytest.mark.parametrize("method", ["t_test", "wilcoxon", "beta_binomial"])
+    def test_methods_write_results(self, ldata_event, method):
         tl.dsplice(
-            ldata_event, groupby="cluster", method="t_test",
+            ldata_event, groupby="cluster", method=method,
             min_coverage=0, min_cells_per_group=3,
         )
         res = ldata_event.mod["event"].uns["dsplice"]["tables"]["results"]
         assert len(res) >= 1
-
-    def test_wilcoxon_method(self, ldata_event):
-        tl.dsplice(
-            ldata_event, groupby="cluster", method="wilcoxon",
-            min_coverage=0, min_cells_per_group=3,
-        )
-        res = ldata_event.mod["event"].uns["dsplice"]["tables"]["results"]
         assert "statistic" in res.columns
+        assert (res["p_value"] < 0.05).any()
 
-    def test_beta_binomial_method(self, ldata_event):
+    def test_event_types_filter_yields_empty_without_ri(self, ldata_event):
         tl.dsplice(
-            ldata_event, groupby="cluster", method="beta_binomial",
+            ldata_event, groupby="cluster", event_types=["RI"],
             min_coverage=0, min_cells_per_group=3,
         )
-        res = ldata_event.mod["event"].uns["dsplice"]["tables"]["results"]
-        assert len(res) >= 1
+        assert len(ldata_event.mod["event"].uns["dsplice"]["tables"]["results"]) == 0
 
-    def test_payload_has_no_tx_derived_flag(self, ldata_event):
+    def test_unmeasured_count_covers_selected_types_only(self, ldata_event):
         tl.dsplice(
-            ldata_event, groupby="cluster", method="t_test",
+            ldata_event, groupby="cluster", event_types=["SE"],
             min_coverage=0, min_cells_per_group=3,
         )
-        params = ldata_event.mod["event"].uns["dsplice"]["params"]
-        assert "tx_derived_warning" not in params
+        assert ldata_event.mod["event"].uns["dsplice"]["summary"]["n_events_unmeasured"] == 0
 
     def test_no_event_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="modality 'event' not present"):
             tl.dsplice(ld, groupby="cluster")
-
-
-# ===========================================================================
-# intron_retention (RI-filtered dsplice; the SE-only fixture yields 0)
-# ===========================================================================
-
-
-class TestIntronRetention:
-    def test_runs_with_no_ri_events(self, ldata_event):
-        # SE fixture has no RI events — function should still produce a
-        # result table (empty).
-        tl.intron_retention(
-            ldata_event, groupby="cluster",
-            min_coverage=0, min_cells_per_group=3,
-        )
-        res = ldata_event.mod["event"].uns["intron_retention"]["tables"]["results"]
-        # 0 events passed the RI filter
-        assert len(res) == 0
-
-
-# ===========================================================================
-# switch
-# ===========================================================================
 
 
 class TestSwitch:
@@ -161,37 +110,19 @@ class TestSwitch:
             ref_state="A", alt_state="B", min_delta_pi=0.1,
         )
         res = ldata_event.mod["gene"].uns["switch"]["tables"]["results"]
-        # G1 should appear (strong switch between A and B)
-        assert "G1" in res.index
+        assert "G1" in res.index.get_level_values("gene_id")
+        assert bool(res.iloc[0]["is_switched"])
 
     def test_numeric_along_raises_pointing_to_traj_switch(self, ldata_event):
-        # tl.switch is categorical-only since v0.2; numeric along must be
-        # rejected with a hint pointing at tl.traj_switch.
         pp.normalize_proportion(ldata_event)
         ldata_event.mod["gene"].obs["pt"] = np.linspace(0, 1, ldata_event.n_obs)
         with pytest.raises(ValueError, match="traj_switch"):
             tl.switch(ldata_event, along="pt", min_delta_pi=0.1)
 
-    def test_n_bins_kwarg_removed(self, ldata_event):
-        # n_bins was the qcut bin count for the numeric path. It's gone
-        # along with that path; passing it should now be a TypeError.
-        pp.normalize_proportion(ldata_event)
-        with pytest.raises(TypeError):
-            tl.switch(
-                ldata_event, along="cluster",
-                ref_state="A", alt_state="B",
-                n_bins=5,  # type: ignore[call-arg]
-            )
-
     def test_missing_along_raises(self, ldata_event):
         pp.normalize_proportion(ldata_event)
-        with pytest.raises(ValueError, match="along"):
+        with pytest.raises(KeyError, match="not_a_col"):
             tl.switch(ldata_event, along="not_a_col")
-
-
-# ===========================================================================
-# markers
-# ===========================================================================
 
 
 class TestMarkers:
@@ -200,13 +131,8 @@ class TestMarkers:
         assert "markers" in ldata_event.mod["transcript"].uns
 
     def test_missing_groupby_raises(self, ldata_event):
-        with pytest.raises(ValueError, match="groupby"):
+        with pytest.raises(KeyError, match="not_a_col"):
             tl.markers(ldata_event, groupby="not_a_col", modality="transcript")
-
-
-# ===========================================================================
-# joint_embedding
-# ===========================================================================
 
 
 class TestJointEmbedding:
@@ -219,30 +145,20 @@ class TestJointEmbedding:
         assert ldata_event.obsm["X_joint"].shape[1] <= 5
 
     def test_missing_modality_raises(self, ldata_event):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="modality 'transcript_imputed' not present"):
             tl.joint_embedding(
                 ldata_event, modalities=("gene", "transcript_imputed"),
                 method="concat_pca",
             )
 
-    def test_mofa_without_mofapy2_raises_pointing_at_extras(
-        self, ldata_event,
-    ):
-        """When mofapy2 is not installed, ``method='mofa'`` must raise
-        a clear ImportError pointing at the ``[mofa]`` extras (not a
-        cryptic ModuleNotFoundError). The happy-path behaviour is
-        covered exhaustively in ``tests/test_joint_embedding_mofa.py``,
-        which auto-skips when mofapy2 is absent."""
+    def test_mofa_without_mofapy2_raises_pointing_at_extras(self, ldata_event):
         try:
             import mofapy2  # noqa: F401
         except ImportError:
             pass
         else:
-            pytest.skip(
-                "mofapy2 is installed; the ImportError path cannot fire."
-            )
+            pytest.skip("mofapy2 is installed; the ImportError path cannot fire.")
         with pytest.raises(ImportError, match=r"sclr\[mofa\]"):
             tl.joint_embedding(
-                ldata_event, modalities=("gene", "transcript"),
-                method="mofa",
+                ldata_event, modalities=("gene", "transcript"), method="mofa",
             )

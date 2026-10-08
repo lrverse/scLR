@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-import sclr.pp as pp
-from sclr import LongData
+from sclr import LongData, pp
 
 
 @pytest.fixture
@@ -26,12 +25,6 @@ class TestHVI:
         pp.highly_variable_isoforms(ldata_with_prop, n_top=20, min_mean_gene_count=0)
         assert int(ldata_with_prop.mod["transcript"].var["highly_variable"].sum()) == 20
 
-    def test_dispersion_method(self, ldata_with_prop):
-        pp.highly_variable_isoforms(
-            ldata_with_prop, method="dispersion", n_top=10, min_mean_gene_count=0
-        )
-        assert ldata_with_prop.mod["transcript"].var["highly_variable"].sum() == 10
-
     def test_min_mean_gene_count_filters(self, ldata_with_prop):
         # Set a very high threshold → no transcript eligible
         pp.highly_variable_isoforms(
@@ -44,9 +37,3 @@ class TestHVI:
         # no normalize_proportion run
         with pytest.raises(ValueError, match="layer"):
             pp.highly_variable_isoforms(ld, min_mean_gene_count=0)
-
-    def test_unknown_method_raises(self, ldata_with_prop):
-        with pytest.raises(ValueError, match="method"):
-            pp.highly_variable_isoforms(
-                ldata_with_prop, method="bogus", min_mean_gene_count=0
-            )

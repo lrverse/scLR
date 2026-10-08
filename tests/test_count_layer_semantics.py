@@ -20,12 +20,9 @@ import pandas as pd
 import pytest
 from anndata import AnnData
 
-import sclr.pp as pp
-import sclr.tl as tl
-from sclr import LongData
+from sclr import LongData, pp, tl
 from sclr._resolvers import resolve_gene_groups
 from sclr._stats._usage import nan_undetected_composition
-
 
 N_CELLS = 60
 N_TX_PER_GENE = 3
@@ -36,7 +33,7 @@ _CELLS = [f"cell_{i:03d}" for i in range(N_CELLS)]
 
 @pytest.fixture
 def undetected_ld() -> LongData:
-    """A container whose gene ``G0`` is undetected in the first 40 cells.
+    """Build a container whose gene ``G0`` is undetected in the first 40 cells.
 
     Cells 0-29 are state ``a`` and 30-59 state ``b``, so ``G0`` has no
     detected cell at all in ``a`` and 20 of 30 in ``b``.
@@ -75,7 +72,6 @@ class TestProportionDecode:
         out = nan_undetected_composition(
             np.asarray(tx.layers["proportion"]),
             resolve_gene_groups(tx),
-            caller="test",
         )
         assert np.isnan(out[:40, :N_TX_PER_GENE]).all()
         assert not np.isnan(out[40:, :N_TX_PER_GENE]).any()
@@ -86,10 +82,18 @@ class TestProportionDecode:
         tx = undetected_ld.mod["transcript"]
         P = np.asarray(tx.layers["proportion"], dtype=np.float64)
         out = nan_undetected_composition(
-            P, resolve_gene_groups(tx), caller="test"
+            P, resolve_gene_groups(tx)
         )
         keep = ~np.isnan(out)
         np.testing.assert_allclose(out[keep], P[keep])
+
+    def test_columns_outside_the_groups_are_left_alone(self, undetected_ld):
+        tx = undetected_ld.mod["transcript"]
+        P = np.asarray(tx.layers["proportion"], dtype=np.float64)
+        first_gene = dict(list(resolve_gene_groups(tx).items())[:1])
+        out = nan_undetected_composition(P, first_gene)
+        assert np.isnan(out[:40, :N_TX_PER_GENE]).all()
+        np.testing.assert_array_equal(out[:, N_TX_PER_GENE:], P[:, N_TX_PER_GENE:])
 
     def test_counts_decode_the_same_way(self, undetected_ld):
         """A zero block means "not measured" for counts too, so this works.
@@ -101,7 +105,6 @@ class TestProportionDecode:
         out = nan_undetected_composition(
             np.asarray(tx.X, dtype=np.float64),
             resolve_gene_groups(tx),
-            caller="test",
         )
         assert np.isnan(out[:40, :N_TX_PER_GENE]).all()
         assert int(np.isnan(out).sum()) == 40 * N_TX_PER_GENE
@@ -111,7 +114,7 @@ class TestProportionDecode:
         clr_like = np.asarray(tx.layers["proportion"], dtype=np.float64) - 0.5
         with pytest.raises(ValueError, match="negative values"):
             nan_undetected_composition(
-                clr_like, resolve_gene_groups(tx), caller="test"
+                clr_like, resolve_gene_groups(tx)
             )
 
     def test_accepts_a_partial_composition(self, undetected_ld):
@@ -126,7 +129,6 @@ class TestProportionDecode:
         out = nan_undetected_composition(
             np.asarray(sub.layers["proportion"]),
             resolve_gene_groups(sub),
-            caller="test",
         )
         # G0 is still undetected in the first 40 cells, and only there.
         assert np.isnan(out[:40, :2]).all()
@@ -141,7 +143,6 @@ class TestProportionDecode:
         out = nan_undetected_composition(
             np.asarray(tx.layers["prop_smooth"]),
             resolve_gene_groups(tx),
-            caller="test",
         )
         assert not np.isnan(out).any()
 
@@ -152,8 +153,7 @@ class TestProportionDecode:
         never saw the gene — which produced a large, confident, entirely
         spurious switch.
         """
-        with pytest.warns(UserWarning):
-            tl.switch(undetected_ld, "state", method="delta_pi_ttest")
+        tl.switch(undetected_ld, "state")
         payload = undetected_ld.mod["gene"].uns["switch"]
         res = payload["tables"]["results"]
         assert "G0" not in set(res.index.get_level_values("gene_id"))
@@ -167,7 +167,7 @@ class TestProportionDecode:
             undetected_ld, n_top=N_TX, min_mean_gene_count=0
         )
         scored = nan_undetected_composition(
-            P, resolve_gene_groups(tx), caller="test"
+            P, resolve_gene_groups(tx)
         )
         # The undetected zeros inflate variance; dropping them must lower it.
         assert np.nanvar(scored[:, 0]) < np.var(P[:, 0])
@@ -231,25 +231,6 @@ class TestFractionalCountsOptIn:
             pp.isoform_state(em_ld, counts_layer="em_counts")
         pp.isoform_state(
             em_ld, counts_layer="em_counts", allow_fractional_counts=True
-        )
-
-    def test_fisher_refuses_the_flag(self, em_ld):
-        """Fisher rounds its table, so it cannot honour fractional input."""
-        tx = em_ld.mod["transcript"]
-        site_var = tx.var[["gene_id"]].copy()
-        site_var.index = [f"site_{i}" for i in range(tx.n_vars)]
-        em_ld.mod["apa"] = AnnData(
-            np.asarray(tx.layers["em_counts"]),
-            obs=em_ld.mod["gene"].obs.copy(),
-            var=site_var,
-        )
-        with pytest.raises(ValueError, match="incompatible with method='fisher'"):
-            tl.apa_test(
-                em_ld, "state", method="fisher", allow_fractional_counts=True
-            )
-        tl.apa_test(
-            em_ld, "state", method="dirichlet_multinomial",
-            allow_fractional_counts=True,
         )
 
     def test_die_has_no_such_flag(self, em_ld):

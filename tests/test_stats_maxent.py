@@ -34,7 +34,6 @@ from sclr._stats._maxent import (
     score5_batch,
 )
 
-
 # ---------------------------------------------------------------------------
 # Canonical doctest values (from kepbod/maxentpy, MIT-licensed)
 # ---------------------------------------------------------------------------
@@ -54,11 +53,11 @@ _SCORE3_GOLDEN: list[tuple[str, float]] = [
 
 
 class TestCanonicalScores:
-    @pytest.mark.parametrize("seq, expected", _SCORE5_GOLDEN)
+    @pytest.mark.parametrize(("seq", "expected"), _SCORE5_GOLDEN)
     def test_score5(self, seq, expected):
         assert round(score5(seq), 2) == expected
 
-    @pytest.mark.parametrize("seq, expected", _SCORE3_GOLDEN)
+    @pytest.mark.parametrize(("seq", "expected"), _SCORE3_GOLDEN)
     def test_score3(self, seq, expected):
         assert round(score3(seq), 2) == expected
 

@@ -37,12 +37,8 @@ from sclr.core.spatial_io import (
     read_visium_lr,
 )
 
-#: Subpackages reachable as ``sclr.<name>``, imported on first access.
-#: Importing them eagerly pulled matplotlib, seaborn, ggtracks and scanpy
-#: into every ``import sclr`` — a batch job that only calls ``tl`` paid
-#: for the whole plotting stack. PEP 562 keeps ``sclr.pl.tracks(...)``
-#: and ``import sclr.pl`` working unchanged while deferring the cost to
-#: whoever actually needs it.
+#: Subpackages reachable as ``sclr.<name>``, imported on first access (PEP 562)
+#: so that ``import sclr`` does not pull the plotting stack.
 _SUBPACKAGES = ("bam", "ext", "pl", "pp", "resources", "tl")
 
 
@@ -53,7 +49,8 @@ def __getattr__(name: str):
         module = importlib.import_module(f"sclr.{name}")
         globals()[name] = module
         return module
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
 
 
 def __dir__() -> list[str]:
@@ -71,9 +68,6 @@ __all__ = [
     "pp",
     "read_flames",
     "read_h5lr",
-    "read_zarr",
-    "write_h5lr",
-    "write_zarr",
     "read_isoquant",
     "read_oarfish",
     "read_scalpel",
@@ -86,6 +80,9 @@ __all__ = [
     "read_visium_lr",
     "read_visium_sr",
     "read_wf_single_cell",
+    "read_zarr",
     "resources",
     "tl",
+    "write_h5lr",
+    "write_zarr",
 ]

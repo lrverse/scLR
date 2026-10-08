@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import matplotlib
+
 matplotlib.use("Agg")
 
 import numpy as np
@@ -13,7 +14,6 @@ from anndata import AnnData
 
 from sclr import LongData, TranscriptCatalog
 from sclr.pl.browser import browser
-
 
 CELLS = ["c_001-1", "c_002-1", "c_003-1", "c_004-1"]
 
@@ -142,14 +142,7 @@ def ld_full(cat):
 
 
 # ===========================================================================
-# Default panels
-# ===========================================================================
-
-
-
-# ===========================================================================
-# pl.browser — grammar rebuild: stacks tracks/sashimi/coverage panels into a
-# single faceted ggplot over a shared genomic x, with per-track legends.
+# pl.browser — tracks / sashimi / coverage panels in one faceted ggplot
 # ===========================================================================
 
 

@@ -17,18 +17,17 @@ The strand-handling test specifically checks that the - strand gene's
 
 from __future__ import annotations
 
-
 import numpy as np
 import pandas as pd
 import pytest
 import scipy.sparse as sp
 from anndata import AnnData
 
-pysam = pytest.importorskip("pysam")
+pytest.importorskip("pysam")
 
 from sclr import LongData, TranscriptCatalog, bam
 from sclr.bam.tss_tes import VAR_TSS_COLS
-
+from tests._fixtures.bam import write_bam
 
 REF_NAME = "chr1"
 REF_LEN = 3000
@@ -114,36 +113,6 @@ def ld_4cells(cat_2genes, synthetic_bam):
     return ld
 
 
-def _make_header():
-    return {"HD": {"VN": "1.6", "SO": "coordinate"},
-            "SQ": [{"SN": REF_NAME, "LN": REF_LEN}]}
-
-
-def _query_len(cigar: str) -> int:
-    import re
-    n = 0
-    for m, op in re.findall(r"(\d+)([MIDNSHP=X])", cigar):
-        if op in "MIS=X":
-            n += int(m)
-    return n
-
-
-def _make_read(*, name, ref_start_0based, cigar, cb, ub, is_reverse=False,
-               mapq=40):
-    a = pysam.AlignedSegment()
-    a.query_name = name
-    a.query_sequence = "A" * _query_len(cigar)
-    a.flag = 16 if is_reverse else 0
-    a.reference_id = 0
-    a.reference_start = ref_start_0based
-    a.mapping_quality = mapq
-    a.cigarstring = cigar
-    a.query_qualities = pysam.qualitystring_to_array("I" * len(a.query_sequence))
-    a.set_tag("CB", cb)
-    a.set_tag("UB", ub)
-    return a
-
-
 @pytest.fixture
 def synthetic_bam(tmp_path):
     """20 reads per gene per peak; 2 peaks per gene; ± strand genes."""
@@ -153,7 +122,7 @@ def synthetic_bam(tmp_path):
     #   peak1 @ position 150 (reads start at ref0 = 149 → 1-based start 150)
     #   peak2 @ position 700
     # Cluster A uses peak1 heavily; cluster B uses peak2.
-    for cell, cb_raw, peak_pos_for_cell in (
+    for _cell, cb_raw, peak_pos_for_cell in (
         (CELLS[0], RAW_BCS[0], 150),
         (CELLS[1], RAW_BCS[1], 150),
         (CELLS[2], RAW_BCS[2], 700),
@@ -162,11 +131,11 @@ def synthetic_bam(tmp_path):
         for i in range(20):
             ref_start = peak_pos_for_cell - 1 + (i % 3 - 1)  # ±1 bp jitter
             cigar = "400M"
-            reads.append(_make_read(
-                name=f"plus_{cb_raw}_{i}",
-                ref_start_0based=ref_start,
-                cigar=cigar, cb=cb_raw, ub=f"UMI{umi_counter:06d}",
-            ))
+            reads.append({
+                "name": f"plus_{cb_raw}_{i}",
+                "ref_start_0based": ref_start,
+                "cigar": cigar, "cb": cb_raw, "ub": f"UMI{umi_counter:06d}",
+            })
             umi_counter += 1
 
     # GENE_MINUS, - strand: 5' end = read.reference_end
@@ -174,7 +143,7 @@ def synthetic_bam(tmp_path):
     #   peak1 @ position 2350 (read aligns 1950..2349 → reference_end = 2350)
     #   peak2 @ position 1800
     # Cluster A uses peak1 (= position 2350); cluster B uses peak2.
-    for cell, cb_raw, peak_pos_for_cell in (
+    for _cell, cb_raw, peak_pos_for_cell in (
         (CELLS[0], RAW_BCS[0], 2350),
         (CELLS[1], RAW_BCS[1], 2350),
         (CELLS[2], RAW_BCS[2], 1800),
@@ -187,23 +156,15 @@ def synthetic_bam(tmp_path):
             jitter = i % 3 - 1
             cigar = "400M"
             ref_start = peak_pos_for_cell - 400 + jitter
-            reads.append(_make_read(
-                name=f"minus_{cb_raw}_{i}",
-                ref_start_0based=ref_start,
-                cigar=cigar, cb=cb_raw, ub=f"UMI{umi_counter:06d}",
-                is_reverse=True,
-            ))
+            reads.append({
+                "name": f"minus_{cb_raw}_{i}",
+                "ref_start_0based": ref_start,
+                "cigar": cigar, "cb": cb_raw, "ub": f"UMI{umi_counter:06d}",
+                "is_reverse": True,
+            })
             umi_counter += 1
 
-    reads.sort(key=lambda r: r.reference_start)
-    bam_path = tmp_path / "tss_tes.bam"
-    with pysam.AlignmentFile(str(bam_path), "wb", header=_make_header()) as bf:
-        for r in reads:
-            bf.write(r)
-    sorted_path = tmp_path / "tss_tes.sorted.bam"
-    pysam.sort("-o", str(sorted_path), str(bam_path))
-    pysam.index(str(sorted_path))
-    return sorted_path
+    return write_bam(tmp_path / "tss_tes.bam", reads, ref_len=REF_LEN)
 
 
 # ---------------------------------------------------------------------------
@@ -240,8 +201,7 @@ class TestRecovery:
         assert "proportion" in ld_4cells.mod["tss"].layers
 
     def test_peak_centres_match_design(self, ld_4cells, synthetic_bam):
-        """De-novo peak calling should find peaks at ~150 / ~700 (+ gene)
-        and ~2350 / ~1800 (- gene)."""
+        """De-novo peak calling finds peaks at ~150 / ~700 (+ gene) and ~2350 / ~1800 (- gene)."""
         bam.recover_tss_tes_from_bam(
             ld_4cells, end="5p",
             cluster_window=50, min_reads_per_peak=5,
@@ -262,9 +222,10 @@ class TestRecovery:
     def test_strand_handling_minus_gene_5p_is_rightmost(
         self, ld_4cells, synthetic_bam,
     ):
-        """For - strand gene, 5' end MUST be the genomic-rightmost position,
-        NOT the leftmost. Sanity-check by comparing 5p vs 3p recovery on
-        the minus gene."""
+        """On a - strand gene the 5' end is the genomic-rightmost position, not the leftmost.
+
+        Checked by comparing 5p vs 3p recovery on the minus gene.
+        """
         bam.recover_tss_tes_from_bam(
             ld_4cells, end="5p",
             cluster_window=50, min_reads_per_peak=5,
@@ -334,6 +295,20 @@ class TestAnnotatedMode:
 # ---------------------------------------------------------------------------
 
 
+class TestEndPosition:
+    def test_strand_and_end_pick_the_molecule_end(self):
+        from types import SimpleNamespace
+
+        from sclr.bam.tss_tes import _end_position
+
+        read = SimpleNamespace(reference_start=99, reference_end=200)
+        assert _end_position(read, strand="+", end="5p") == 100
+        assert _end_position(read, strand="-", end="5p") == 200
+        assert _end_position(read, strand="+", end="3p") == 200
+        assert _end_position(read, strand="-", end="3p") == 100
+        assert _end_position(read, strand=".", end="3p") == 200
+
+
 class TestValidation:
     def test_bad_end_raises(self, ld_4cells, synthetic_bam):
         with pytest.raises(ValueError, match="end="):
@@ -356,10 +331,37 @@ class TestValidation:
             )
 
     def test_min_reads_per_peak_floor(self, ld_4cells, synthetic_bam):
-        """With min_reads_per_peak=100 (above any cluster's support),
-        no peaks should survive → empty AnnData."""
+        """A min_reads_per_peak above any cluster's support leaves no peaks: an empty AnnData."""
         ad = bam.recover_tss_tes_from_bam(
             ld_4cells, end="5p",
             cluster_window=50, min_reads_per_peak=100,
         )
         assert ad.n_vars == 0
+
+
+class TestAnnotatedCatalogMode:
+    def test_sites_annotated_builds_the_table_from_the_catalog(self, ld_4cells, synthetic_bam):
+        bam.recover_tss_tes_from_bam(
+            ld_4cells, end="5p", sites="annotated", cluster_window=120, min_reads_per_peak=1,
+        )
+        ad = ld_4cells.mod["tss"]
+        # one annotated start per gene; the de novo peaks at 700 / 1800 are
+        # 5' ends that no transcript starts at and are dropped
+        assert ad.n_vars == 2
+        assert set(ad.var["tss_position"].astype(int)) == {100, 2400}
+        assert (ad.var["distance_to_annotated_tss"] == 0).all()
+        assert int(ad.X.sum()) == 80
+        assert ad.uns["recover_metrics"]["molecule_outside_peaks"] == 80
+
+    def test_table_mode_keeps_only_listed_sites(self, ld_4cells, synthetic_bam):
+        sites = pd.DataFrame({"gene_id": ["GENE_PLUS"], "chrom": ["chr1"],
+                              "position": [150], "strand": ["+"]})
+        bam.recover_tss_tes_from_bam(ld_4cells, end="5p", sites=sites, cluster_window=20,
+                                     min_reads_per_peak=1)
+        ad = ld_4cells.mod["tss"]
+        assert list(ad.var["tss_position"].astype(int)) == [150]
+        assert ad.uns["recover_metrics"]["molecule_outside_peaks"] > 0
+
+    def test_unknown_sites_string_raises(self, ld_4cells, synthetic_bam):
+        with pytest.raises(ValueError, match="sites="):
+            bam.recover_tss_tes_from_bam(ld_4cells, end="5p", sites="catalog")

@@ -1,7 +1,7 @@
-"""Parity tests for :func:`sclr.pp.knn_impute_psi` and
-:func:`sclr.tl.cluster_by_splicing` against the SCASL canonical
-algorithm (Xiang & Yang, *Nat Commun* 2024;
-``github.com/xryanglab/SCASL``).
+"""Parity tests for ``pp.knn_impute_psi`` and ``tl.cluster_by_splicing`` against SCASL.
+
+The canonical algorithm is Xiang & Yang, *Nat Commun* 2024
+(``github.com/xryanglab/SCASL``).
 
 Like ``test_die_parity``, this file carries an *independent*
 line-by-line Python port of the reference algorithm (here
@@ -26,25 +26,21 @@ import pytest
 import scipy.sparse as sp
 from anndata import AnnData
 
-import sclr.pp as pp
-import sclr.tl as tl
-from sclr import LongData
+from sclr import LongData, pp, tl
 from sclr.pp.knn_impute_psi import (
     _knn_impute_one_iter_scasl,
     _row_mean_prefill,
 )
 
-
 # ---------------------------------------------------------------------------
-# Oracle: deliberately literal port of SCASL's normalize.py
+# Oracle: literal port of SCASL's normalize.py
 # ---------------------------------------------------------------------------
 
 
 def _scasl_fill_na_oracle(
     psi: np.ndarray, *, rng: np.random.Generator, noise_std: float = 0.01,
 ) -> np.ndarray:
-    """Line-by-line port of SCASL's ``normalize.fill_na`` operating
-    in the scLR (cells × sites) layout.
+    """Port SCASL's ``normalize.fill_na`` line by line, in the scLR (cells × sites) layout.
 
     Reference R::
 
@@ -69,10 +65,7 @@ def _scasl_fill_na_oracle(
     for j in range(n_sites):  # per site (per column in cells × sites)
         col = out[:, j]
         nan_mask = np.isnan(col)
-        if (~nan_mask).any():
-            mean = float(np.nanmean(col))
-        else:
-            mean = 0.5
+        mean = float(np.nanmean(col)) if (~nan_mask).any() else 0.5
         if np.isnan(mean):
             mean = 0.5
         new = np.where(nan_mask, mean, col)
@@ -85,9 +78,9 @@ def _scasl_fill_na_oracle(
 def _scasl_knn_impute_oracle(
     df_fillna: np.ndarray, original_nan_mask: np.ndarray, k: int,
 ) -> np.ndarray:
-    """Line-by-line port of ``normalize.knn_impute`` operating in
-    (cells × sites) layout (SCASL stores (sites × cells) and
-    transposes inside the function).
+    """Port SCASL's ``normalize.knn_impute`` line by line, in (cells × sites) layout.
+
+    SCASL stores (sites × cells) and transposes inside the function.
 
     Reference R::
 
@@ -117,11 +110,8 @@ def _scasl_knn_impute_oracle(
         knn[i] = np.argsort(d[i])[1:k + 1]
         knn_d[i] = np.sort(d[i])[1:k + 1]
     sd = float(knn_d.std())
-    if sd <= 0:
-        # Degenerate: uniform weights.
-        knn_d_inv = np.ones_like(knn_d)
-    else:
-        knn_d_inv = np.exp(-2 * knn_d / sd)
+    # Degenerate sd: uniform weights.
+    knn_d_inv = np.ones_like(knn_d) if sd <= 0 else np.exp(-2 * knn_d / sd)
     knn_weights = knn_d_inv / knn_d_inv.sum(axis=1, keepdims=True)
     knn_val = np.zeros_like(df_fillna)
     for i in range(m):
@@ -176,8 +166,7 @@ class TestKnnImputeOneIterParity:
 
     @pytest.mark.parametrize("k", [3, 5, 8])
     def test_preserves_observed_values(self, k):
-        """Iteration must not alter originally-observed positions
-        (SCASL contract)."""
+        """Iteration leaves originally-observed positions unaltered (SCASL contract)."""
         rng = np.random.default_rng(7)
         n_cells, n_sites = 30, 20
         psi = rng.uniform(0, 1, (n_cells, n_sites))
@@ -198,8 +187,10 @@ class TestKnnImputeOneIterParity:
         )
 
     def test_imputed_values_lie_in_unit_interval_for_psi_input(self):
-        """If the prefilled matrix is in [0, 1] (PSI-valued), the
-        weighted-average step keeps imputed values inside [0, 1]."""
+        """A prefilled matrix in [0, 1] (PSI-valued) keeps its imputed values inside [0, 1].
+
+        The weighted-average step cannot leave the range.
+        """
         rng = np.random.default_rng(0)
         n_cells, n_sites = 40, 15
         psi = rng.uniform(0, 1, (n_cells, n_sites))
@@ -290,9 +281,10 @@ def _build_psi_longdata(
 class TestKnnImputePsiEndToEndParity:
     @pytest.mark.parametrize("seed", [0, 1, 42])
     def test_full_pipeline_matches_oracle(self, seed):
-        """Compare the production :func:`pp.knn_impute_psi` to a
-        fresh full-pipeline oracle. Both consume the same seed so
-        prefill noise is identical."""
+        """Compare the production :func:`pp.knn_impute_psi` to a fresh full-pipeline oracle.
+
+        Both consume the same seed so prefill noise is identical.
+        """
         ld = _build_psi_longdata(seed=seed)
         psi_in = np.asarray(ld.mod["event"].X, dtype=np.float64)
         # Production
@@ -339,12 +331,11 @@ class TestKnnImputePsiEndToEndParity:
 
 class TestClusterBySplicingSCASLParity:
     def test_spectral_uses_affinity_nearest_neighbors(self, monkeypatch):
-        """Production must instantiate ``SpectralClustering`` with
-        ``affinity='nearest_neighbors'`` (the SCASL convention), not
-        with a precomputed graph. We monkeypatch ``sklearn.cluster``
-        at the module level — the production helper's call-time
-        ``from sklearn.cluster import SpectralClustering`` resolves
-        to the patched class."""
+        """``SpectralClustering`` is built with ``affinity='nearest_neighbors'``, not a precomputed graph.
+
+        That is the SCASL convention; ``sklearn.cluster`` is patched at
+        module level and production looks the class up at call time.
+        """
         from sklearn import cluster as sk_cluster
         captured: dict = {}
         real_cls = sk_cluster.SpectralClustering
@@ -356,6 +347,7 @@ class TestClusterBySplicingSCASLParity:
 
         monkeypatch.setattr(sk_cluster, "SpectralClustering", _Spy)
         ld = _build_psi_longdata(n_cells=40, n_events=12, seed=0)
+        pp.knn_impute_psi(ld, on="event", n_neighbors=5, n_iter=2, random_state=0)
         tl.cluster_by_splicing(
             ld, on="event", cluster="spectral", k=2,
             n_pca=4, random_state=7,
@@ -364,8 +356,7 @@ class TestClusterBySplicingSCASLParity:
         assert captured.get("random_state") == 7
 
     def test_indicator_features_default_on(self):
-        """SCASL feeds the indicator layer to PCA. Production must
-        default to ``use_indicator_features=True``."""
+        """SCASL feeds the missingness indicator to PCA alongside the imputed values."""
         ld = _build_psi_longdata(n_cells=40, n_events=10, seed=0)
         pp.knn_impute_psi(
             ld, on="event", n_neighbors=5, n_iter=2, random_state=0,
@@ -374,7 +365,7 @@ class TestClusterBySplicingSCASLParity:
 
         tl.cluster_by_splicing(
             ld, on="event", cluster="kmeans", k=2,
-            n_pca=n_pca_dim_default, kmeans_random_state=0,
+            n_pca=n_pca_dim_default, random_state=0,
         )
         # With indicator features, PCA input is (cells × 2·n_events).
         # Without it, PCA input is (cells × n_events). The PCA matrix
@@ -395,8 +386,7 @@ class TestClusterBySplicingSCASLParity:
         )
         tl.cluster_by_splicing(
             ld, on="event", cluster="kmeans", k=2,
-            n_pca=20, kmeans_random_state=0,
-            use_indicator_features=False,
+            n_pca=20, random_state=0, indicator_layer=None,
         )
         pca = ld.mod["event"].obsm["X_splicing_pca"]
         # Without indicator, n_features = n_events = 10 → PCA dim = 9.

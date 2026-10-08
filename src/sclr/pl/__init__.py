@@ -1,31 +1,14 @@
-"""Plotting utilities for :class:`~sclr.LongData`.
+"""Plotting for :class:`~sclr.LongData`.
 
-All plotting functions follow scanpy conventions:
-
-- Default ``show=True`` calls ``plt.show()``; pass ``show=False`` to
-  return the :class:`~matplotlib.axes.Axes` (or composite ``dict`` of
-  axes) without showing — useful for further customization or saving.
-- ``save="path.png"`` writes the figure to that path via
-  :meth:`~matplotlib.figure.Figure.savefig`.
-
-``matplotlib`` and ``seaborn`` are hard dependencies. Optional softer
-dependencies (lazy-imported): ``scanpy`` (for :func:`umap`),
-``squidpy`` (for the squidpy delegation path of :func:`spatial`),
-``adjustText`` (for non-overlapping labels in :func:`dtu_volcano`),
-``pysam`` (for BAM-driven plots: :func:`coverage`, :func:`read_stack`,
-:func:`gene_body_coverage`).
-
-Functions follow scanpy-style organization: one ``tl`` result type
-gets one ``pl`` companion (``tl.dtu`` → ``pl.dtu_volcano``,
-``tl.switch`` → ``pl.switch_plot``). The IGV-style multi-track view
-is :func:`browser`; the four atomic isoform-summary plots
-(:func:`isoform_heatmap`, :func:`isoform_dotplot`,
-:func:`isoform_stacked_bar`, :func:`isoform_violin`) cover the
-per-group composition use cases as single-Axes plots — compose them
-with :func:`tracks` via :mod:`matplotlib.gridspec` when a
-tracks-on-top layout is wanted.
+matplotlib exports take ``show=`` (``plt.show()`` and ``None`` by default;
+``show=False`` returns the Axes / Figure) and ``save=``. The ggtracks exports
+(``browser``, ``tracks``, ``coverage``, ``sashimi``, ``junction_arc``,
+``read_stack``, ``editing_track``, ``tss_arch``, ``protein_domains``,
+``gene_body_coverage``, ``splicing_order_arrows``) return a composable
+``ggplot`` and take only ``save=``.
 """
 
+from sclr.pl._coords import mapper_from_gene
 from sclr.pl.apa import apa_pie, apa_volcano
 from sclr.pl.browser import browser
 from sclr.pl.coordination import coordinated_splicing_network, module_activity
@@ -75,10 +58,10 @@ from sclr.pl.switch import switch_plot
 from sclr.pl.switch_grid import switch_grid
 from sclr.pl.tracks import tracks
 from sclr.pl.traj_switch import traj_switch_curves, traj_switch_heatmap
-from sclr.pl.velocity import velocity_phase, velocity_stream
 from sclr.pl.tss import tss_arch
 from sclr.pl.utr3 import utr3_distribution, utr3_volcano
 from sclr.pl.variability import splicing_variability_landscape, variability_heatmap
+from sclr.pl.velocity import velocity_phase, velocity_stream
 
 __all__ = [
     "apa_pie",
@@ -106,6 +89,7 @@ __all__ = [
     "isoform_stacked_bar",
     "isoform_violin",
     "junction_arc",
+    "mapper_from_gene",
     "module_activity",
     "protein_domains",
     "psi_matrix",
@@ -128,37 +112,29 @@ __all__ = [
     "tracks",
     "traj_switch_curves",
     "traj_switch_heatmap",
-    "velocity_phase",
-    "velocity_stream",
     "tss_arch",
     "umap",
     "utr3_distribution",
     "utr3_volcano",
     "variability_heatmap",
+    "velocity_phase",
+    "velocity_stream",
 ]
 
-# ---------------------------------------------------------------------------
-# Apply the shared publication matplotlib style to every non-grammar pl.*
-# function. The grammar (ggplot) track figures carry their own ``theme_tracks``
-# typography and return a ``GGPlot`` (no matplotlib), so they are left
-# untouched; every other export is a matplotlib/seaborn plot and is wrapped to
-# render inside the publication ``rc_context`` (see :mod:`sclr.pl._style`).
-# ---------------------------------------------------------------------------
-from sclr.pl._style import pub_style as _pub_style  # noqa: E402
+# Every matplotlib export renders inside the publication rc_context; the
+# ggtracks exports carry their own theme and the mapper is not a plot.
+from sclr.pl._style import pub_style as _pub_style
 
 _GRAMMAR_EXPORTS = frozenset({
     "tracks", "read_stack", "coverage", "sashimi", "junction_arc", "browser",
     "editing_track", "tss_arch", "protein_domains", "gene_body_coverage",
-    "splicing_order_arrows",
+    "splicing_order_arrows", "mapper_from_gene",
 })
 
 import sys as _sys  # noqa: E402
 
 _this = _sys.modules[__name__]
 for _name in __all__:
-    if _name in _GRAMMAR_EXPORTS:
-        continue
-    _obj = getattr(_this, _name, None)
-    if callable(_obj):
-        setattr(_this, _name, _pub_style(_obj))
-del _sys, _this, _name, _obj
+    if _name not in _GRAMMAR_EXPORTS:
+        setattr(_this, _name, _pub_style(getattr(_this, _name)))
+del _sys, _this, _name

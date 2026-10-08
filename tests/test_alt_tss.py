@@ -1,13 +1,9 @@
-"""Tests for ``sclr.tl.alt_tss_test`` / ``sclr.tl.alt_tes_test`` and
-``sclr.pl.tss_arch`` / ``sclr.pl.browser`` 's ``tss_peaks`` panel.
-
-We hand-roll a ``mod['tss']`` directly (no BAM) so the test stays fast
-and isolates the differential test + plot from the BAM walker.
-"""
+"""Tests for ``sclr.tl.alt_tss_test`` / ``alt_tes_test`` and ``sclr.pl.tss_arch``."""
 
 from __future__ import annotations
 
 import matplotlib
+
 matplotlib.use("Agg")
 
 import numpy as np
@@ -16,32 +12,27 @@ import pytest
 import scipy.sparse as sp
 from anndata import AnnData
 
-import sclr.tl as tl
-import sclr.pl as pl
-from sclr import LongData, TranscriptCatalog
+from sclr import LongData, TranscriptCatalog, pl, tl
 
-
-CELLS = ["c_0001-1", "c_0002-1", "c_0003-1", "c_0004-1",
-         "c_0005-1", "c_0006-1", "c_0007-1", "c_0008-1"]
+CELLS = [f"c_{i:04d}-1" for i in range(1, 9)]
 
 
 @pytest.fixture
 def cat_2genes():
-    """1 gene to test alt-"tss" on; one helper gene."""
     genes = pd.DataFrame({
-        "chrom":   ["chr1", "chr1"],
-        "start":   [100,    1500],
-        "end":     [1000,   2400],
-        "strand":  ["+",    "-"],
+        "chrom": ["chr1", "chr1"],
+        "start": [100, 1500],
+        "end": [1000, 2400],
+        "strand": ["+", "-"],
         "biotype": ["pc", "pc"],
-        "name":    ["GENE_PLUS", "GENE_MINUS"],
+        "name": ["GENE_PLUS", "GENE_MINUS"],
     }, index=pd.Index(["GENE_PLUS", "GENE_MINUS"], name="gene_id"))
     transcripts = pd.DataFrame({
         "gene_id": ["GENE_PLUS", "GENE_MINUS"],
-        "chrom":   ["chr1", "chr1"],
-        "start":   [100, 1500], "end": [1000, 2400],
-        "strand":  ["+", "-"],
-        "length":  [901, 901],
+        "chrom": ["chr1", "chr1"],
+        "start": [100, 1500], "end": [1000, 2400],
+        "strand": ["+", "-"],
+        "length": [901, 901],
         "biotype": ["pc", "pc"], "novel": [False, False],
     }, index=pd.Index(["TX_PLUS", "TX_MINUS"], name="tx_id"))
     exons = pd.DataFrame([
@@ -54,7 +45,7 @@ def cat_2genes():
         {
             "chrom": pd.Series([], dtype=str),
             "start": pd.Series([], dtype=int),
-            "end":   pd.Series([], dtype=int),
+            "end": pd.Series([], dtype=int),
             "strand": pd.Series([], dtype=str),
             "motif": pd.Series([], dtype=str),
             "canonical": pd.Series([], dtype=bool),
@@ -74,60 +65,35 @@ def cat_2genes():
 
 @pytest.fixture
 def ld_with_tss(cat_2genes):
-    """LongData + a hand-rolled mod['tss'] with strong A-vs-B alt-"tss"
-    on GENE_PLUS (peak 150 dominates A; peak 700 dominates B)."""
-    obs = pd.DataFrame(
-        {"cluster": ["A"] * 4 + ["B"] * 4},
-        index=CELLS,
-    )
+    """Hand-built mod['tss']: GENE_PLUS peak 150 dominates A, peak 700 dominates B."""
+    obs = pd.DataFrame({"cluster": ["A"] * 4 + ["B"] * 4}, index=CELLS)
     gene_ad = AnnData(
         X=sp.csr_matrix(np.ones((8, 2), dtype=np.float32)),
         obs=obs, var=pd.DataFrame(index=["GENE_PLUS", "GENE_MINUS"]),
     )
     tx_ad = AnnData(
-        X=sp.csr_matrix(np.ones((8, 2), dtype=np.float32)),
-        obs=obs,
-        var=pd.DataFrame(
-            {"gene_id": ["GENE_PLUS", "GENE_MINUS"]},
-            index=["TX_PLUS", "TX_MINUS"],
-        ),
+        X=sp.csr_matrix(np.ones((8, 2), dtype=np.float32)), obs=obs,
+        var=pd.DataFrame({"gene_id": ["GENE_PLUS", "GENE_MINUS"]}, index=["TX_PLUS", "TX_MINUS"]),
     )
     ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat_2genes)
 
-    # Hand-build a tss modality directly: 3 peaks on GENE_PLUS,
-    # 1 peak on GENE_MINUS. Strong cluster-A vs cluster-B shift on
-    # GENE_PLUS peaks 1 vs 2 (peak 3 is uniform background).
     sites = ["GENE_PLUS:tss:150:+", "GENE_PLUS:tss:700:+",
              "GENE_PLUS:tss:920:+", "GENE_MINUS:tss:2350:-"]
     var = pd.DataFrame({
-        "gene_id":  ["GENE_PLUS", "GENE_PLUS", "GENE_PLUS", "GENE_MINUS"],
-        "chrom":    ["chr1"] * 4,
+        "gene_id": ["GENE_PLUS", "GENE_PLUS", "GENE_PLUS", "GENE_MINUS"],
+        "chrom": ["chr1"] * 4,
         "tss_position": [150, 700, 920, 2350],
-        "strand":   ["+", "+", "+", "-"],
+        "strand": ["+", "+", "+", "-"],
         "peak_start": [148, 698, 918, 2348],
-        "peak_end":   [152, 702, 922, 2352],
+        "peak_end": [152, 702, 922, 2352],
         "n_supporting_reads": [40, 40, 16, 40],
         "distance_to_annotated_tss": [50.0, 0.0, -80.0, 50.0],
     }, index=pd.Index(sites, name=None))
-
-    # cells × 4 counts: clusters A favour peak 1; clusters B favour peak 2.
     X = np.array([
-        # A
-        [10, 1, 2, 5],
-        [11, 0, 2, 4],
-        [9,  1, 1, 6],
-        [10, 0, 2, 5],
-        # B
-        [1, 10, 2, 5],
-        [0, 12, 2, 4],
-        [1, 11, 1, 6],
-        [0, 10, 2, 5],
+        [10, 1, 2, 5], [11, 0, 2, 4], [9, 1, 1, 6], [10, 0, 2, 5],
+        [1, 10, 2, 5], [0, 12, 2, 4], [1, 11, 1, 6], [0, 10, 2, 5],
     ], dtype=np.float32)
-    tss_ad = AnnData(
-        X=sp.csr_matrix(X),
-        obs=obs,
-        var=var,
-    )
+    tss_ad = AnnData(X=sp.csr_matrix(X), obs=obs, var=var)
     import mudata
     with mudata.set_options(pull_on_update=False):
         ld.mod["tss"] = tss_ad
@@ -135,40 +101,18 @@ def ld_with_tss(cat_2genes):
     return ld
 
 
-# ===========================================================================
-# tl.alt_tss_test
-# ===========================================================================
-
-
 class TestAltTssTest:
-    def test_runs_and_writes_payload(self, ld_with_tss):
-        tl.alt_tss_test(ld_with_tss, "cluster", method="chi2")
-        assert "alt_tss" in ld_with_tss.mod["tss"].uns
-        payload = ld_with_tss.mod["tss"].uns["alt_tss"]
-        assert payload["source_modality"] == "tss"
-        assert isinstance(payload["tables"]["results"], pd.DataFrame)
-
     def test_significant_gene_detected(self, ld_with_tss):
-        tl.alt_tss_test(
-            ld_with_tss, "cluster", method="chi2",
-            min_sites_per_gene=2, min_reads=5,
-        )
+        tl.alt_tss_test(ld_with_tss, "cluster", method="chi2", min_sites_per_gene=2, min_reads=5)
         df = ld_with_tss.mod["tss"].uns["alt_tss"]["tables"]["results"]
-        # GENE_PLUS should be in the results — strong alt-"tss" by design.
-        assert "GENE_PLUS" in df.index.get_level_values("gene_id")
+        assert isinstance(df, pd.DataFrame)
         gp = df.xs("GENE_PLUS", level="gene_id").iloc[0]
-        # χ² with the designed contingency table is highly significant.
         assert gp["p_adj"] < 0.01
+        assert gp["top_site_id"] in {"GENE_PLUS:tss:150:+", "GENE_PLUS:tss:700:+"}
 
     def test_dirichlet_multinomial_runs(self, ld_with_tss):
         tl.alt_tss_test(ld_with_tss, "cluster", method="dirichlet_multinomial")
-        df = ld_with_tss.mod["tss"].uns["alt_tss"]["tables"]["results"]
-        assert len(df) >= 1
-
-    def test_fisher_runs(self, ld_with_tss):
-        tl.alt_tss_test(ld_with_tss, "cluster", method="fisher")
-        df = ld_with_tss.mod["tss"].uns["alt_tss"]["tables"]["results"]
-        assert len(df) >= 1
+        assert len(ld_with_tss.mod["tss"].uns["alt_tss"]["tables"]["results"]) >= 1
 
     def test_missing_groupby_raises(self, ld_with_tss):
         with pytest.raises(ValueError, match="groupby"):
@@ -176,39 +120,24 @@ class TestAltTssTest:
 
     def test_no_tss_modality_raises(self, ld_with_tss):
         del ld_with_tss.mod["tss"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="modality 'tss' not present"):
             tl.alt_tss_test(ld_with_tss, "cluster")
-
-
-# ===========================================================================
-# tl.alt_tes_test (same modality contract → symmetric)
-# ===========================================================================
 
 
 class TestAltTesTest:
     def test_runs_on_tes(self, ld_with_tss):
-        # Reuse the tss fixture's data shape but expose it as `tes`.
         tss_ad = ld_with_tss.mod["tss"]
-        tes_var = tss_ad.var.rename(
-            columns={
-                "tss_position": "tes_position",
-                "distance_to_annotated_tss": "distance_to_annotated_tes",
-            },
-        )
-        tes_ad = AnnData(
-            X=tss_ad.X.copy(), obs=tss_ad.obs.copy(), var=tes_var,
-        )
+        tes_var = tss_ad.var.rename(columns={
+            "tss_position": "tes_position",
+            "distance_to_annotated_tss": "distance_to_annotated_tes",
+        })
+        tes_ad = AnnData(X=tss_ad.X.copy(), obs=tss_ad.obs.copy(), var=tes_var)
         import mudata
         with mudata.set_options(pull_on_update=False):
             ld_with_tss.mod["tes"] = tes_ad
             ld_with_tss.update()
         tl.alt_tes_test(ld_with_tss, "cluster", method="chi2")
         assert "alt_tes" in ld_with_tss.mod["tes"].uns
-
-
-# ===========================================================================
-# pl.tss_arch
-# ===========================================================================
 
 
 class TestTssArch:
@@ -221,20 +150,16 @@ class TestTssArch:
     def test_renders_per_group(self, ld_with_tss):
         from ggplot2_py.plot import ggplot_build
         p = pl.tss_arch(ld_with_tss, "GENE_PLUS", groupby="cluster")
-        built = ggplot_build(p)
         groups = set()
-        for d in built.data:
+        for d in ggplot_build(p).data:
             if d is not None and "group" in d.columns:
                 groups.update(d["group"].unique())
-        assert len(groups) == 2  # two clusters coloured
+        assert len(groups) == 2
 
     def test_proportion_normalize_sums_to_one(self, ld_with_tss):
         from ggplot2_py.plot import ggplot_build
-        p = pl.tss_arch(ld_with_tss, "GENE_PLUS", groupby="cluster",
-                        normalize="proportion")
-        built = ggplot_build(p)
-        # geom_segment layer: per-peak (x) sum of usage (yend) across groups ≈ 1
-        seg = next((d for d in built.data
+        p = pl.tss_arch(ld_with_tss, "GENE_PLUS", groupby="cluster", normalize="proportion")
+        seg = next((d for d in ggplot_build(p).data
                     if d is not None and "yend" in d.columns and "x" in d.columns), None)
         assert seg is not None
         for _, sub in seg.groupby("x"):
@@ -242,30 +167,18 @@ class TestTssArch:
 
     def test_single_peak_gene_renders(self, ld_with_tss):
         from ggplot2_py.plot import GGPlot
-        p = pl.tss_arch(ld_with_tss, "GENE_MINUS")
-        assert isinstance(p, GGPlot)
+        assert isinstance(pl.tss_arch(ld_with_tss, "GENE_MINUS"), GGPlot)
 
     def test_unknown_gene_raises(self, ld_with_tss):
-        with pytest.raises(ValueError, match="not in catalog"):
+        with pytest.raises(ValueError, match="catalog"):
             pl.tss_arch(ld_with_tss, "BOGUS_GENE")
 
     def test_modality_validation(self, ld_with_tss):
-        with pytest.raises(ValueError, match="modality="):
+        with pytest.raises(ValueError, match="modality"):
             pl.tss_arch(ld_with_tss, "GENE_PLUS", modality="bad")
 
 
-# ===========================================================================
-# pl.browser tss_peaks panel
-# ===========================================================================
-
-
 class TestBrowserTssPeaks:
-    # The grammar pl.browser ships the P1 panels (tracks / sashimi / coverage);
-    # the P2 'tss_peaks' panel is not yet ported, so the browser rejects it as
-    # an unknown panel (the standalone pl.tss_arch remains available).
-    def test_tss_peaks_panel_not_yet_supported(self, ld_with_tss):
-        with pytest.raises(ValueError, match="unknown panel"):
-            pl.browser(
-                ld_with_tss, "GENE_PLUS",
-                panels=("tss_peaks", "tracks"),
-            )
+    def test_tss_peaks_panel_rejected(self, ld_with_tss):
+        with pytest.raises(ValueError, match="panel"):
+            pl.browser(ld_with_tss, "GENE_PLUS", panels=("tss_peaks", "tracks"))

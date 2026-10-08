@@ -1,513 +1,189 @@
-"""Network construction primitives for coordination and differential
-coordination tools.
-"""
+"""Pair scoring, network construction and module detection for the coordination tools."""
 
 from __future__ import annotations
 
-from typing import Optional, Sequence
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import pandas as pd
 
-from sclr._stats._association import pairwise_spearman_nan_aware
-from sclr._stats._testing import (
-    bh_fdr,
-    cell_shuffle_perm_null_cluster_aware,
-    multinomial_perm_null_cluster_aware,
-    perm_p_with_clopper_pearson_upper,
-)
-
+from sclr._stats._association import label_order, pairwise_spearman_nan_aware
+from sclr._stats._testing import bh_fdr, perm_z_p
 
 __all__ = [
-    "select_candidate_features",
-    "build_symmetric_pair_set",
-    "score_pair_set",
+    "EDGE_CLASS_COLS",
+    "SCORE_COLS",
     "build_network",
-    "detect_leiden_modules",
+    "build_symmetric_pair_set",
     "classify_edges_between_conditions",
+    "detect_leiden_modules",
+    "score_pair_set",
+    "select_candidate_features",
     "summarize_modules",
-    "jaccard_overlap_modules",
 ]
 
-
-DEFAULT_ACCEPTED_CLASSES = ("overdispersed_global", "overdispersed_contextual")
+SCORE_COLS = [
+    "feature1", "feature2", "r_obs", "n_shared_cells", "z_score", "p_value_perm",
+    "p_adj", "n_null_more_extreme", "n_null_valid", "significant",
+]
+EDGE_CLASS_COLS = [
+    "feature1", "feature2", "r_a", "z_a", "p_a", "sig_a",
+    "r_b", "z_b", "p_b", "sig_b", "classification",
+]
+ACCEPTED_CLASSES = ("overdispersed_global", "overdispersed_contextual")
 
 
 def select_candidate_features(
-    variability_classification: pd.DataFrame,
-    *,
-    feature_axis: pd.Index,
-    max_features: int = 500,
-    min_converged_groups: int = 1,
-    accepted_classes: Sequence[str] = DEFAULT_ACCEPTED_CLASSES,
-    rank_by: str = "rho_max",
+    classification: pd.DataFrame, *, var_names: pd.Index, max_features: int = 500,
 ) -> list[str]:
-    """Pick candidate features ranked by an over-dispersion score.
+    """Over-dispersed features of a ``tl.splicing_variability`` classification, ranked by ``rho_max``.
 
-    Features must (i) belong to one of the ``accepted_classes`` (default:
-    the canonical "overdispersed" labels), (ii) have at least
-    ``min_converged_groups`` converged tests (so the rank statistic is
-    reliable), and (iii) exist in ``feature_axis``. The top
-    ``max_features`` (by ``rank_by`` descending) are returned.
+    Keeps rows whose ``classification`` is in :data:`ACCEPTED_CLASSES`
+    with at least one converged group and an id in ``var_names``.
     """
-    gc = variability_classification
-    if "classification" not in gc.columns:
-        return []
-    mask = gc["classification"].isin(list(accepted_classes))
-    if "n_converged_groups" in gc.columns:
-        mask = mask & (gc["n_converged_groups"] >= min_converged_groups)
-    cands = gc[mask].sort_values(rank_by, ascending=False)
-    feature_set = set(feature_axis.astype(str))
-    return [str(g) for g in cands.index[:max_features] if str(g) in feature_set]
+    gc = classification
+    mask = gc["classification"].isin(ACCEPTED_CLASSES) & (gc["n_converged_groups"] >= 1)
+    ranked = gc[mask].sort_values("rho_max", ascending=False).index.astype(str)
+    known = set(var_names.astype(str))
+    return [g for g in ranked if g in known][:max_features]
 
 
 def build_symmetric_pair_set(
     feature_matrix: pd.DataFrame,
-    candidates: Sequence[str],
     cells_a: Sequence[str],
     cells_b: Sequence[str],
     *,
     min_shared: int = 30,
-) -> pd.DataFrame:
-    """Pairs qualifying (≥ ``min_shared`` non-NaN cells) in BOTH subsets."""
-    cells_a = list(feature_matrix.index.intersection(cells_a))
-    cells_b = list(feature_matrix.index.intersection(cells_b))
-    if not cells_a or not cells_b:
-        return pd.DataFrame(
-            columns=["feature1", "feature2", "n_shared_a", "n_shared_b"]
-        )
-    sub_a = feature_matrix.loc[cells_a, list(candidates)].to_numpy()
-    sub_b = feature_matrix.loc[cells_b, list(candidates)].to_numpy()
-    valid_a = ~np.isnan(sub_a)
-    valid_b = ~np.isnan(sub_b)
-    n = len(candidates)
-    rows = []
-    for i in range(n):
-        a_i = valid_a[:, i]
-        b_i = valid_b[:, i]
-        for j in range(i + 1, n):
-            n_a = int((a_i & valid_a[:, j]).sum())
-            n_b = int((b_i & valid_b[:, j]).sum())
-            if n_a >= min_shared and n_b >= min_shared:
-                rows.append({
-                    "feature1": candidates[i],
-                    "feature2": candidates[j],
-                    "n_shared_a": n_a,
-                    "n_shared_b": n_b,
-                })
-    return pd.DataFrame(
-        rows, columns=["feature1", "feature2", "n_shared_a", "n_shared_b"]
-    )
+) -> set[tuple[str, str]]:
+    """Column pairs ``(i < j)`` with at least ``min_shared`` non-NaN cells in both cell sets."""
+    cols = np.asarray(feature_matrix.columns, dtype=object)
 
+    def shared(cells):
+        valid = feature_matrix.loc[feature_matrix.index.intersection(cells)].notna()
+        valid = valid.to_numpy(dtype=np.int64)
+        return valid.T @ valid
 
-_EMPTY_SCORE_COLS = [
-    "feature1", "feature2", "r_obs", "n_shared_cells",
-    "z_score", "p_value_perm", "p_value_perm_upper", "p_adj",
-    "n_null_more_extreme", "n_null_valid", "significant",
-]
+    ok = (shared(cells_a) >= min_shared) & (shared(cells_b) >= min_shared)
+    i, j = np.nonzero(np.triu(ok, 1))
+    return set(zip(cols[i], cols[j], strict=False))
 
 
 def score_pair_set(
-    *,
-    counts_X,
-    gene_groups: dict[str, np.ndarray],
-    dominant_pos: dict[str, int],
     feature_matrix: pd.DataFrame,
-    candidates: Sequence[str],
-    cluster_labels: Optional[pd.Series],
-    n_perms: int,
-    rng: np.random.Generator,
+    *,
+    null: Callable[..., np.ndarray],
+    method: str = "spearman",
     z_threshold: float = 3.0,
     p_threshold: float = 0.01,
-    pair_set: Optional[pd.DataFrame] = None,
     min_shared: int = 30,
-    verbose: bool = False,
-    null_kind: str = "multinomial",
-    corr_method: str = "spearman",
-    n_jobs: int = 1,
+    pair_set: set[tuple[str, str]] | None = None,
 ) -> pd.DataFrame:
-    """Score each candidate pair: r_obs + permutation null + Z + CP-upper p.
+    """Observed correlation, permutation null, z, p, BH-adjusted p and the ``significant`` call per pair.
 
-    Parameters
-    ----------
-    counts_X
-        Cells × isoforms count matrix backing the dominant-fraction
-        feature matrix (used to regenerate per-permutation null draws).
-    gene_groups
-        gene_id → column indices into ``counts_X``.
-    dominant_pos
-        gene_id → integer position (within its ``gene_groups[gene_id]``
-        list) of the dominant transcript.
-    feature_matrix
-        Cells × candidate-features dominant-fraction matrix (NaN-tolerant).
-    candidates
-        Feature ids to score. Pairs are unordered (i<j) drawn from this list.
-    cluster_labels
-        Per-cell cluster label, indexed by ``feature_matrix.index``.
-        ``None`` ⇒ a single "global" cluster.
-    n_perms, rng, z_threshold, p_threshold, min_shared
-        See the public API ``tl.coordinated_splicing``.
-    pair_set
-        Optional restricted pair set (long-form DataFrame with
-        ``feature1, feature2`` columns) — passed by
-        :func:`sclr.tl.differential_coordination` to enforce a symmetric
-        pair set across conditions.
-    verbose
-        Forward to the cluster-aware-null fallback diagnostics.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Long-form score table; columns described in :data:`_EMPTY_SCORE_COLS`.
+    ``null(pair_keys=...)`` returns an ``(n_pairs, n_perms)`` draw matrix
+    for the pairs it is given. A pair is significant when ``|z_score| >
+    z_threshold`` and ``p_adj < p_threshold``; ``pair_set`` restricts the
+    scored pairs. Columns: :data:`SCORE_COLS`.
     """
-    if not candidates:
-        return pd.DataFrame(columns=_EMPTY_SCORE_COLS)
-
-    corr_all = pairwise_spearman_nan_aware(
-        feature_matrix[list(candidates)], list(candidates),
-        min_shared=min_shared,
+    corr = pairwise_spearman_nan_aware(
+        feature_matrix, feature_matrix.columns, min_shared=min_shared, method=method,
     )
-    if corr_all.empty:
-        return pd.DataFrame(columns=_EMPTY_SCORE_COLS)
-
-    if pair_set is not None and len(pair_set) > 0:
-        keys = set(zip(pair_set["feature1"], pair_set["feature2"]))
-        keep = [
-            (a, b) in keys for a, b in zip(corr_all["feature1"], corr_all["feature2"])
-        ]
-        corr = corr_all.loc[keep].reset_index(drop=True)
-    else:
-        corr = corr_all.reset_index(drop=True)
-
+    if pair_set is not None:
+        keep = [(a, b) in pair_set for a, b in zip(corr["feature1"], corr["feature2"], strict=False)]
+        corr = corr.loc[keep].reset_index(drop=True)
     if corr.empty:
-        return pd.DataFrame(columns=_EMPTY_SCORE_COLS)
-
-    pair_keys = list(zip(corr["feature1"], corr["feature2"]))
-    if null_kind == "multinomial":
-        null = multinomial_perm_null_cluster_aware(
-            counts_X,
-            gene_groups=gene_groups,
-            dominant_idx=dominant_pos,
-            candidates=list(candidates),
-            pair_keys=pair_keys,
-            cluster_labels=cluster_labels,
-            n_perms=n_perms,
-            rng=rng,
-            min_shared=min_shared,
-            verbose=verbose,
-            n_jobs=n_jobs,
-        )
-    elif null_kind == "cell_shuffle":
-        null = cell_shuffle_perm_null_cluster_aware(
-            feature_matrix[list(candidates)],
-            pair_keys=pair_keys,
-            cluster_labels=cluster_labels,
-            n_perms=n_perms,
-            rng=rng,
-            min_shared=min_shared,
-            corr_method=corr_method,
-            n_jobs=n_jobs,
-        )
-    else:
-        raise ValueError(
-            f"score_pair_set: unknown null_kind={null_kind!r}; "
-            "expected 'multinomial' or 'cell_shuffle'."
-        )
-
-    n = len(corr)
-    z = np.full(n, np.nan)
-    p_point = np.full(n, np.nan)
-    p_upper = np.full(n, np.nan)
-    k_arr = np.zeros(n, dtype=np.int64)
-    nv_arr = np.zeros(n, dtype=np.int64)
-    r_obs = corr["r_obs"].to_numpy(dtype=np.float64)
-    for i in range(n):
-        z_i, pp_i, pu_i, k_i, nv_i = perm_p_with_clopper_pearson_upper(
-            r_obs[i], null[i]
-        )
-        z[i], p_point[i], p_upper[i] = z_i, pp_i, pu_i
-        k_arr[i], nv_arr[i] = k_i, nv_i
-
-    out = corr.copy()
-    out["z_score"] = z
-    out["p_value_perm"] = p_point
-    out["p_value_perm_upper"] = p_upper
-    out["n_null_more_extreme"] = k_arr
-    out["n_null_valid"] = nv_arr
-    # BH-FDR across all pairs — coordination is O(n²) tests, so per-pair
-    # thresholds alone inflate false positives. Use point-estimate
-    # permutation p as BH input (CP upper bound is a confidence limit,
-    # not a p-value in the FDR sense).
-    p_adj = bh_fdr(p_point)
-    out["p_adj"] = p_adj
-    sig = (
-        ~np.isnan(z) & (np.abs(z) > z_threshold)
-        & ~np.isnan(p_adj) & (p_adj < p_threshold)
+        return pd.DataFrame(columns=SCORE_COLS)
+    pair_keys = list(zip(corr["feature1"], corr["feature2"], strict=False))
+    z, p, k, n_valid = perm_z_p(corr["r_obs"].to_numpy(), null(pair_keys=pair_keys))
+    p_adj = bh_fdr(p)
+    out = corr.assign(
+        z_score=z, p_value_perm=p, p_adj=p_adj, n_null_more_extreme=k, n_null_valid=n_valid,
+        significant=(np.abs(z) > z_threshold) & (p_adj < p_threshold),
     )
-    out["significant"] = sig
-    return out[_EMPTY_SCORE_COLS]
+    return out[SCORE_COLS]
 
 
-def build_network(scored_pairs: pd.DataFrame) -> dict:
-    """Significant rows → edges + adjacency + nodes.
-
-    The returned dict has:
-
-    - ``edges``: DataFrame of significant rows with extra ``weight`` =
-      ``|z_score|`` and ``sign`` = ``sign(r_obs)`` columns.
-    - ``adjacency``: dict[feature, list[(neighbor, weight, sign)]].
-    - ``nodes``: sorted feature ids in the edge set.
-    """
-    if scored_pairs.empty or "significant" not in scored_pairs.columns:
-        return {"edges": pd.DataFrame(), "adjacency": {}, "nodes": []}
-    sig = scored_pairs[scored_pairs["significant"]].copy()
-    if sig.empty:
-        return {"edges": sig, "adjacency": {}, "nodes": []}
-    sig["sign"] = np.sign(sig["r_obs"])
-    sig["weight"] = np.abs(sig["z_score"])
-    adj: dict[str, list] = {}
-    for f1, f2, w, sgn in zip(
-        sig["feature1"].to_numpy(),
-        sig["feature2"].to_numpy(),
-        sig["weight"].to_numpy(dtype=np.float64),
-        sig["sign"].to_numpy(dtype=np.int64),
-    ):
-        adj.setdefault(f1, []).append((f2, float(w), int(sgn)))
-        adj.setdefault(f2, []).append((f1, float(w), int(sgn)))
-    nodes = sorted(adj.keys())
-    return {"edges": sig, "adjacency": adj, "nodes": nodes}
+def build_network(scored: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    """``(edges, nodes)``: the significant rows with ``weight = |z_score|`` and ``sign = sign(r_obs)``."""
+    edges = scored[scored["significant"].astype(bool)].copy()
+    edges["sign"] = np.sign(edges["r_obs"].astype(float))
+    edges["weight"] = np.abs(edges["z_score"].astype(float))
+    return edges, sorted(set(edges["feature1"]) | set(edges["feature2"]))
 
 
 def detect_leiden_modules(
-    network: dict, *, resolution: float = 1.0, random_state: int = 0,
-) -> tuple[dict[int, list[str]], dict[str, int]]:
-    """Leiden community detection on a coordination network.
-
-    Requires ``igraph`` and ``leidenalg`` (install via
-    ``pip install sclr[coordination]``). Raises :class:`ImportError`
-    if either is missing — no silent fallback to an inferior algorithm.
-    """
+    edges: pd.DataFrame, nodes: Sequence[str], *, resolution: float = 1.0, random_state: int = 0,
+) -> dict[int, list[str]]:
+    """Leiden partition of the edge-weighted network; needs the ``[coordination]`` extra."""
     try:
         import igraph as ig
         import leidenalg
     except ImportError as exc:
-        raise ImportError(
-            "Leiden module detection requires the [coordination] extras. "
-            "Install: `pip install sclr[coordination]` "
-            f"(missing: {exc.name})."
-        ) from exc
-
-    nodes = list(network.get("nodes", []))
-    if not nodes:
-        return {}, {}
-    edges = network.get("edges", pd.DataFrame())
-    if edges.empty:
-        return {}, {g: -1 for g in nodes}
-    node_idx = {g: i for i, g in enumerate(nodes)}
-    graph = ig.Graph(n=len(nodes), directed=False)
-    el = []
-    wt = []
-    for f1, f2, w in zip(
-        edges["feature1"].to_numpy(),
-        edges["feature2"].to_numpy(),
-        edges["weight"].to_numpy(dtype=np.float64),
-    ):
-        i = node_idx.get(f1)
-        j = node_idx.get(f2)
-        if i is None or j is None:
-            continue
-        el.append((i, j))
-        wt.append(float(w))
-    graph.add_edges(el)
+        msg = (
+            "Leiden module detection needs the [coordination] extra: "
+            f"pip install sclr[coordination] (missing: {exc.name})."
+        )
+        raise ImportError(msg) from exc
+    if not nodes or edges.empty:
+        return {}
+    idx = pd.Index(nodes)
+    graph = ig.Graph(
+        n=len(nodes),
+        edges=list(zip(idx.get_indexer(edges["feature1"]), idx.get_indexer(edges["feature2"]), strict=False)),
+    )
     part = leidenalg.find_partition(
-        graph,
-        leidenalg.RBConfigurationVertexPartition,
-        weights=wt,
-        resolution_parameter=resolution,
-        seed=int(random_state),
+        graph, leidenalg.RBConfigurationVertexPartition,
+        weights=edges["weight"].to_numpy(dtype=float).tolist(),
+        resolution_parameter=resolution, seed=int(random_state),
     )
     modules: dict[int, list[str]] = {}
-    g2m: dict[str, int] = {}
-    for i, m in enumerate(part.membership):
-        g = nodes[i]
-        g2m[g] = int(m)
-        modules.setdefault(int(m), []).append(g)
-    return modules, g2m
+    for node, m in zip(nodes, part.membership, strict=False):
+        modules.setdefault(int(m), []).append(node)
+    return modules
 
 
 def classify_edges_between_conditions(
-    scored_a: pd.DataFrame,
-    scored_b: pd.DataFrame,
-    *,
-    group_a_name: str,
-    group_b_name: str,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Classify each pair tested in BOTH conditions.
+    scored_a: pd.DataFrame, scored_b: pd.DataFrame,
+) -> pd.DataFrame:
+    """Classify every pair scored in both conditions.
 
-    Classes: ``conserved`` (sig both, same sign), ``rewired`` (sig both,
-    opposite sign), ``lost`` (sig A only), ``gained`` (sig B only),
-    ``ns_in_both`` (neither). Pairs scored in only one condition are
-    NOT classified — they go into the ``untestable_pairs`` table so
-    they cannot be mistaken for gained/lost.
+    ``conserved`` (significant in both, same sign), ``rewired`` (both,
+    opposite sign), ``lost`` (A only), ``gained`` (B only) or
+    ``ns_in_both``. Columns: :data:`EDGE_CLASS_COLS`.
     """
-    cols = [
-        "feature1", "feature2", "r_obs", "z_score",
-        "p_value_perm", "p_value_perm_upper", "significant",
-    ]
-
-    def _index(df):
-        if df.empty:
-            return {}
-        return {
-            (f1, f2): row
-            for f1, f2, row in zip(df["feature1"], df["feature2"], df.to_dict("records"))
-        }
-
-    look_a = _index(scored_a[cols] if not scored_a.empty else scored_a)
-    look_b = _index(scored_b[cols] if not scored_b.empty else scored_b)
-    keys_a = set(look_a)
-    keys_b = set(look_b)
-    common = sorted(keys_a & keys_b)
-    only_a = sorted(keys_a - keys_b)
-    only_b = sorted(keys_b - keys_a)
-
-    rows = []
-    for pair in common:
-        a = look_a[pair]
-        b = look_b[pair]
-        sig_a, sig_b = bool(a["significant"]), bool(b["significant"])
-        if sig_a and sig_b:
-            cls = "conserved" if np.sign(a["r_obs"]) == np.sign(b["r_obs"]) else "rewired"
-        elif sig_a:
-            cls = "lost"
-        elif sig_b:
-            cls = "gained"
-        else:
-            cls = "ns_in_both"
-        rows.append({
-            "feature1": pair[0], "feature2": pair[1],
-            "r_a": a["r_obs"], "z_a": a["z_score"],
-            "p_a": a["p_value_perm"], "p_a_upper": a["p_value_perm_upper"],
-            "sig_a": sig_a,
-            "r_b": b["r_obs"], "z_b": b["z_score"],
-            "p_b": b["p_value_perm"], "p_b_upper": b["p_value_perm_upper"],
-            "sig_b": sig_b,
-            "classification": cls,
-        })
-    edge_class = pd.DataFrame(rows, columns=[
-        "feature1", "feature2", "r_a", "z_a", "p_a", "p_a_upper", "sig_a",
-        "r_b", "z_b", "p_b", "p_b_upper", "sig_b", "classification",
-    ])
-
-    untest_rows = []
-    for pair in only_a:
-        r = look_a[pair]
-        untest_rows.append({
-            "feature1": pair[0], "feature2": pair[1],
-            "scored_in": group_a_name,
-            "r_obs": r["r_obs"], "z_score": r["z_score"],
-        })
-    for pair in only_b:
-        r = look_b[pair]
-        untest_rows.append({
-            "feature1": pair[0], "feature2": pair[1],
-            "scored_in": group_b_name,
-            "r_obs": r["r_obs"], "z_score": r["z_score"],
-        })
-    untestable = pd.DataFrame(
-        untest_rows,
-        columns=["feature1", "feature2", "scored_in", "r_obs", "z_score"],
+    cols = ["feature1", "feature2", "r_obs", "z_score", "p_value_perm", "significant"]
+    m = scored_a[cols].merge(scored_b[cols], on=["feature1", "feature2"], suffixes=("_a", "_b"))
+    sig_a = m["significant_a"].to_numpy(dtype=bool)
+    sig_b = m["significant_b"].to_numpy(dtype=bool)
+    same = np.sign(m["r_obs_a"].astype(float)) == np.sign(m["r_obs_b"].astype(float))
+    out = m.rename(columns={
+        "r_obs_a": "r_a", "z_score_a": "z_a", "p_value_perm_a": "p_a", "significant_a": "sig_a",
+        "r_obs_b": "r_b", "z_score_b": "z_b", "p_value_perm_b": "p_b", "significant_b": "sig_b",
+    })
+    out["classification"] = np.select(
+        [sig_a & sig_b & same, sig_a & sig_b, sig_a, sig_b],
+        ["conserved", "rewired", "lost", "gained"], default="ns_in_both",
     )
-    return edge_class, untestable
+    return out[EDGE_CLASS_COLS]
 
 
 def summarize_modules(
     modules: dict[int, list[str]],
     *,
     feature_matrix: pd.DataFrame,
-    cluster_labels: Optional[pd.Series],
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Module size / activity statistics.
-
-    Returns
-    -------
-    (module_stats, module_cluster_activity)
-        ``module_stats``: index=module id, cols=[``n_features``,
-        ``mean_activity``, ``std_across_clusters``].
-        ``module_cluster_activity``: rows=``module_{id}``,
-        cols=``cluster_{label}``, values=per-module mean dominant-tx
-        fraction within each cluster (NaN-tolerant).
-    """
-    if not modules:
-        return pd.DataFrame(), pd.DataFrame()
-    if cluster_labels is None:
-        clusters: list = ["all"]
-        cell_to_cluster = pd.Series(
-            "all", index=feature_matrix.index, name="cluster"
-        )
-    else:
-        cell_to_cluster = cluster_labels.reindex(feature_matrix.index).astype(str)
-        clusters = sorted(
-            cell_to_cluster.dropna().unique(),
-            key=lambda x: int(x) if str(x).isdigit() else x,
-        )
-
-    act_rows = []
-    ms_rows = []
-    mod_keys = sorted(modules.keys())
-    for mid in mod_keys:
-        feats = [f for f in modules[mid] if f in feature_matrix.columns]
-        if not feats:
-            continue
-        mf = feature_matrix[feats].mean(axis=1)
-        ca = {}
-        for c in clusters:
-            mask = (cell_to_cluster == str(c)).to_numpy()
-            v = mf.values[mask]
-            v = v[~np.isnan(v)]
-            ca[c] = float(np.mean(v)) if len(v) else float("nan")
-        act_rows.append(ca)
-        vals = feature_matrix[feats].values
-        valid_vals = vals[~np.isnan(vals)]
-        ms_rows.append({
-            "module": mid,
-            "n_features": len(modules[mid]),
-            "mean_activity": float(np.mean(valid_vals)) if len(valid_vals) else float("nan"),
-            "std_across_clusters": float(np.nanstd(list(ca.values()))),
-        })
-    ms = pd.DataFrame(ms_rows).set_index("module") if ms_rows else pd.DataFrame()
-    if act_rows:
-        mca = pd.DataFrame(
-            act_rows,
-            index=[f"module_{r['module']}" for r in ms_rows],
-        )
-        mca.columns = [f"cluster_{c}" for c in clusters]
-    else:
-        mca = pd.DataFrame()
-    return ms, mca
-
-
-def jaccard_overlap_modules(
-    mods_a: dict[int, list[str]],
-    mods_b: dict[int, list[str]],
-    *,
-    label_a: str = "A",
-    label_b: str = "B",
+    cluster_labels: pd.Series | None,
 ) -> pd.DataFrame:
-    """Jaccard similarity matrix between two module partitions."""
-    if not mods_a or not mods_b:
-        return pd.DataFrame()
-    keys_a = sorted(mods_a.keys())
-    keys_b = sorted(mods_b.keys())
-    M = np.zeros((len(keys_a), len(keys_b)), dtype=np.float64)
-    for i, ka in enumerate(keys_a):
-        sa = set(mods_a[ka])
-        for j, kb in enumerate(keys_b):
-            sb = set(mods_b[kb])
-            u = sa | sb
-            M[i, j] = len(sa & sb) / len(u) if u else 0.0
-    return pd.DataFrame(
-        M,
-        index=[f"{label_a}_M{k}" for k in keys_a],
-        columns=[f"{label_b}_M{k}" for k in keys_b],
+    """Mean per-cell module activity by cluster: rows ``module_{id}``, columns ``cluster_{label}``."""
+    if not modules:
+        return pd.DataFrame(index=pd.Index([], name="module"))
+    per_cell = pd.DataFrame({
+        f"module_{m}": feature_matrix[modules[m]].mean(axis=1) for m in sorted(modules)
+    })
+    cl = (
+        pd.Series("all", index=feature_matrix.index) if cluster_labels is None
+        else cluster_labels.reindex(feature_matrix.index).astype(str)
     )
+    activity = per_cell.groupby(cl.to_numpy()).mean().T[label_order(cl)]
+    activity.columns = [f"cluster_{c}" for c in activity.columns]
+    activity.index.name = "module"
+    return activity

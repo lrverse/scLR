@@ -1,34 +1,9 @@
-"""Per-UMI majority-vote primitive.
-
-One molecule → one vote, regardless of PCR depth — long-read PCR
-duplicates are large and biased. **ambiguous** (≥2 outcomes tied for
-the lead with count > 0) and **empty** (no callable evidence) UMIs
-contribute zero counts and are tallied in the metrics so callers can
-QC them; neither falls back silently.
-"""
+"""One molecule, one vote: collapse per-(cell, UMI) read evidence into molecule counts."""
 
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass, field
-from typing import Hashable, Iterable, Mapping
-
-
-@dataclass(slots=True)
-class UmiVoteResult:
-    """Outcome of :func:`umi_majority_vote`.
-
-    Attributes
-    ----------
-    counts
-        ``{(cell, outcome) -> n_umis_supporting}``. The unit is
-        *molecules*, not reads.
-    metrics
-        Bookkeeping: how many UMIs were ambiguous / empty / total.
-    """
-
-    counts: dict[tuple[str, Hashable], int] = field(default_factory=dict)
-    metrics: dict[str, int] = field(default_factory=dict)
+from collections.abc import Hashable, Iterable, Mapping
 
 
 def umi_majority_vote(
@@ -36,63 +11,36 @@ def umi_majority_vote(
     *,
     min_reads_per_umi: int = 1,
     umi_read_totals: Mapping[tuple[str, str], int] | None = None,
-) -> UmiVoteResult:
-    """Collapse per-(cell, umi) read-level evidence into per-cell molecule counts.
+) -> tuple[dict[tuple[str, Hashable], int], dict[str, int]]:
+    """Majority outcome per ``(cell, umi)``, summed into ``{(cell, outcome): n_molecules}``.
 
     Parameters
     ----------
     evidence
-        ``{(cell, umi) -> {outcome -> n_reads}}``. ``outcome`` is any
-        hashable — a base ('A'/'G'), a junction ID, a polyA-site ID,
-        etc. The mapping value is the number of reads supporting that
-        outcome within the (cell, umi) cluster.
+        ``{(cell, umi): {outcome: n_reads}}``.
     min_reads_per_umi
-        Skip (cell, umi) clusters with fewer than this many total reads
-        (sicelore-2's ``RN`` filter). Read totals come from
-        ``umi_read_totals`` if supplied — that lets the caller count
-        reads that were filtered downstream (e.g., reads with a
-        deletion at the editing site) toward ``RN`` without letting
-        them participate in the vote. When ``umi_read_totals`` is
-        ``None``, ``RN`` is just the sum of read counts in ``evidence``.
+        Molecules seen in fewer reads do not vote. Read totals come from
+        ``umi_read_totals`` when given (so reads that carried no callable
+        outcome still count toward the total), else from ``evidence``.
     umi_read_totals
-        Optional ``{(cell, umi) -> n_reads_total}`` override. Reads
-        that pass BC/MAPQ filters but contribute no callable outcome
-        (deletion at site, indeterminate base, ...) should still count
-        toward ``RN`` — pass that count here so the filter behaves like
-        sicelore-2's ``--MIN_RN``.
+        ``{(cell, umi): n_reads}`` override for the per-molecule total.
 
     Returns
     -------
-    UmiVoteResult
-        ``counts`` keyed by ``(cell, winning_outcome)``; ``metrics``
-        with keys ``n_umis``, ``umi_below_min_reads``, ``umi_empty``,
-        ``umi_ambiguous``, ``umi_voted``.
-
-    Notes
-    -----
-    A UMI is **ambiguous** when two or more outcomes tie for the lead
-    AND the leading count is > 0. An ambiguous UMI contributes zero
-    counts; the caller can look at ``metrics['umi_ambiguous']`` to
-    decide whether to expose this as a QC warning.
+    counts, metrics
+        ``metrics`` tallies ``n_umis``, ``umi_below_min_reads``,
+        ``umi_empty``, ``umi_ambiguous`` (two outcomes tied for the lead;
+        the molecule contributes nothing) and ``umi_voted``.
     """
     counts: dict[tuple[str, Hashable], int] = defaultdict(int)
     metrics: dict[str, int] = defaultdict(int)
     metrics["n_umis"] = len(evidence)
-
     for key, outcomes in evidence.items():
-        rn = (
-            umi_read_totals.get(key, sum(outcomes.values()))
-            if umi_read_totals is not None
-            else sum(outcomes.values())
-        )
+        rn = sum(outcomes.values()) if umi_read_totals is None else umi_read_totals.get(key, sum(outcomes.values()))
         if rn < min_reads_per_umi:
             metrics["umi_below_min_reads"] += 1
             continue
-        if not outcomes:
-            metrics["umi_empty"] += 1
-            continue
-
-        max_n = max(outcomes.values())
+        max_n = max(outcomes.values(), default=0)
         if max_n == 0:
             metrics["umi_empty"] += 1
             continue
@@ -100,45 +48,17 @@ def umi_majority_vote(
         if len(leaders) > 1:
             metrics["umi_ambiguous"] += 1
             continue
-        winner = leaders[0]
-        cell = key[0]
-        counts[(cell, winner)] += 1
+        counts[(key[0], leaders[0])] += 1
         metrics["umi_voted"] += 1
-
-    return UmiVoteResult(counts=dict(counts), metrics=dict(metrics))
+    return dict(counts), dict(metrics)
 
 
 def collect_umi_evidence(
     triples: Iterable[tuple[str, str, Hashable]],
 ) -> dict[tuple[str, str], dict[Hashable, int]]:
-    """Convenience: turn an iterable of ``(cell, umi, outcome)`` into the
-    nested-dict shape :func:`umi_majority_vote` wants.
-
-    Used by :mod:`sclr.bam.editing` / :mod:`sclr.bam.apa` /
-    :mod:`sclr.bam.junction` to assemble evidence in one pass over reads.
-
-    Parameters
-    ----------
-    triples
-        ``(cell, umi, outcome)`` per read, in any order. Reads with a
-        falsy ``umi`` are dropped rather than pooled under a shared
-        empty key, which would merge unrelated molecules into one vote.
-        ``outcome`` only has to be hashable, so callers pick their own
-        vocabulary — a base call, a site id, a junction tuple.
-
-    Returns
-    -------
-    dict
-        ``{(cell, umi): {outcome: n_reads}}``, ready for
-        :func:`umi_majority_vote`. Plain dicts, not defaultdicts, so a
-        lookup miss raises instead of silently creating an entry.
-    """
-    out: dict[tuple[str, str], dict[Hashable, int]] = defaultdict(
-        lambda: defaultdict(int)
-    )
+    """``{(cell, umi): {outcome: n_reads}}`` from ``(cell, umi, outcome)`` reads; UMI-less reads are dropped."""
+    out: dict[tuple[str, str], dict[Hashable, int]] = defaultdict(lambda: defaultdict(int))
     for cell, umi, outcome in triples:
-        if not umi:
-            continue
-        out[(cell, umi)][outcome] += 1
-    # Convert inner defaultdicts to plain dicts so callers can't keep adding.
+        if umi:
+            out[(cell, umi)][outcome] += 1
     return {k: dict(v) for k, v in out.items()}

@@ -1,10 +1,10 @@
-"""Tests for catalog enrichment helpers (T1.1, T1.2, T1.3).
+"""Tests for the catalog enrichment helpers.
 
-  - ``predict_productivity``: PRO / PTC / NGO classification on both
-    strands; NMD 55-nt rule; single-exon → PRO; NGO when no CDS.
-  - ``classify_sqanti``: FSM / ISM / NIC / NNC / Antisense / Intergenic.
-  - ``pl.mapper_from_gene``: catalog → ``ggtracks.GenomicMapper`` bridge
-    (the coordinate math itself is tested in the ggtracks package).
+- ``predict_productivity``: PRO / PTC / NGO classification on both
+strands; NMD 55-nt rule; single-exon → PRO; NGO when no CDS.
+- ``classify_sqanti``: FSM / ISM / NIC / NNC / Antisense / Intergenic.
+- ``pl.mapper_from_gene``: catalog → ``ggtracks.GenomicMapper`` bridge
+(the coordinate math itself is tested in the ggtracks package).
 """
 
 from __future__ import annotations
@@ -13,10 +13,9 @@ import pandas as pd
 import pytest
 import scipy.sparse as sp
 
-from sclr import TranscriptCatalog
 import sclr
+from sclr import TranscriptCatalog
 from sclr.pl._coords import mapper_from_gene
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -45,8 +44,8 @@ def _make_cat(
         })
     genes_df = pd.DataFrame(gene_rows).set_index("gene_id")
     juncs = []
-    for tx_id, sub in ex_df.groupby("tx_id"):
-        sub = sub.sort_values("start")
+    for tx_id, grp in ex_df.groupby("tx_id"):
+        sub = grp.sort_values("start")
         s = sub["start"].astype(int).tolist()
         e = sub["end"].astype(int).tolist()
         ch = sub["chrom"].iloc[0]
@@ -131,7 +130,7 @@ def cat_for_productivity():
 
 
 # ---------------------------------------------------------------------------
-# T1.1 — predict_productivity
+# predict_productivity
 # ---------------------------------------------------------------------------
 
 
@@ -228,7 +227,7 @@ class TestPredictProductivity:
 
 
 # ---------------------------------------------------------------------------
-# T1.2 — classify_sqanti
+# classify_sqanti
 # ---------------------------------------------------------------------------
 
 
@@ -357,7 +356,6 @@ class TestClassifySqanti:
         for col in (
             "sqanti_category", "sqanti_subcategory", "reference_tx_id",
             "RTS_stage", "intra_priming_flag", "all_canonical_junctions",
-            "coding_potential",
         ):
             assert col in sqanti_query.transcripts.columns
 
@@ -368,14 +366,16 @@ class TestClassifySqanti:
 
 
 # ---------------------------------------------------------------------------
-# T1.3 — mapper_from_gene (catalog → ggtracks.GenomicMapper bridge)
+# mapper_from_gene (catalog → ggtracks.GenomicMapper bridge)
 # ---------------------------------------------------------------------------
 
 
 class TestMapperFromGene:
-    """The catalog → ``ggtracks.GenomicMapper`` bridge. The mapper's own
-    coordinate math is unit-tested in the ggtracks package; here we assert
-    only the catalog-coupled construction."""
+    """The catalog → ``ggtracks.GenomicMapper`` bridge.
+
+    The mapper's own coordinate math is unit-tested in the ggtracks package;
+    here we assert only the catalog-coupled construction.
+    """
 
     def test_from_gene(self):
         cat = _make_cat(

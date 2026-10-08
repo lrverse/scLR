@@ -1,384 +1,156 @@
-"""Plots consuming :func:`sclr.tl.differential_utr3_length` results.
+"""Plots for :func:`sclr.tl.differential_utr3_length`.
 
-- :func:`utr3_volcano` — volcano plot of UTR3 length differences
-- :func:`utr3_distribution` — per-gene UTR3 length distribution by group
+A volcano of the median 3' UTR length shifts and a per-gene length
+distribution by group.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from pathlib import Path
-from typing import Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
+import seaborn as sns
+from lrdata import LongData
 from matplotlib.axes import Axes
 
-from lrdata import LongData
-from sclr._resolvers import gene_modality
-from sclr.pl._palettes import PaletteSpec
-from sclr.pl._utils import (
-    _finalize_ax,
-    place_labels,
-    prepare_ax,
-    resolve_label_text,
-)
-from sclr.pl._volcano import (
-    DEFAULT_CATEGORY_ORDER,
-    LabelBy,
-    attach_volcano_legend,
-    categorize,
-    draw_scatter_by_category,
-    draw_threshold_overlay,
-    neg_log10_safe,
-    select_top_for_labels,
-    validate_category_order,
-)
+from sclr._resolvers import gene_modality, resolve_obs_groups
+from sclr.pl._utils import _finalize, prepare_ax, resolve_label_text
+from sclr.pl._volcano import draw_volcano, pair_table
+
+__all__ = ["utr3_distribution", "utr3_volcano"]
 
 
-__all__ = ["utr3_volcano", "utr3_distribution"]
-
-
-# ---------------------------------------------------------------------------
-# Volcano plot
-# ---------------------------------------------------------------------------
-
-
-def utr3_volcano(
+def utr3_volcano(  # noqa: PLR0913
     ldata: LongData,
     *,
     key: str = "differential_utr3",
-    group_a: Optional[str] = None,
-    group_b: Optional[str] = None,
+    group_a: str | None = None,
+    group_b: str | None = None,
     pvalue_thresh: float = 0.05,
     effect_thresh: float = 50.0,
     label_top: int = 10,
-    label_by: LabelBy = "combined",
-    label_col: Optional[str] = None,
-    label_kwargs: Optional[Mapping] = None,
-    palette: PaletteSpec = "volcano5",
-    category_order: Sequence[str] = DEFAULT_CATEGORY_ORDER,
-    point_size: float = 6.0,
-    point_alpha: float = 0.7,
-    threshold_lines: bool = True,
+    label_col: str | None = None,
     legend: bool = True,
-    legend_kwargs: Optional[Mapping] = None,
-    xlabel: Optional[str] = None,
-    ylabel: Optional[str] = None,
-    title: Optional[str] = None,
+    title: str | None = None,
     figsize: tuple[float, float] = (3.4, 3.2),
-    ax: Optional[Axes] = None,
+    ax: Axes | None = None,
     show: bool = True,
-    save: Union[str, Path, None] = None,
-) -> Optional[Axes]:
-    """Volcano plot of differential 3' UTR length results.
+    save: str | Path | None = None,
+    **kwargs,
+) -> Axes | None:
+    """Volcano plot of differential 3' UTR length for one group pair.
 
-    x = median UTR3 difference (nt), y = −log10(p_adj).
+    x is ``delta_utr3`` (median length of ``group_a`` minus ``group_b``,
+    nt), y is ``-log10(p_adj)``.
 
     Parameters
     ----------
     ldata
-        :class:`LongData` after :func:`sclr.tl.differential_utr3_length`.
+        Container; reads ``mod['gene'].uns[key]['tables']['results']``.
     key
-        ``uns`` key on ``mod["gene"].uns``.
+        ``key_added`` of the :func:`sclr.tl.differential_utr3_length` run.
     group_a, group_b
-        Which comparison to plot. Auto-detected when unique; required
-        when multiple comparisons exist.
-    pvalue_thresh
-        Horizontal threshold for adjusted *p*-value.
-    effect_thresh
-        Minimum absolute UTR3 length difference (nt) to colour as
-        ``up`` / ``down``.
+        Pair to plot; both ``None`` auto-selects when the table holds one pair.
+    pvalue_thresh, effect_thresh
+        Cutoffs for the five categories (``up`` / ``down`` / ``p_only`` /
+        ``effect_only`` / ``NS``); ``effect_thresh`` applies to ``|effect|``.
     label_top
-        Number of top-ranking genes to label. 0 disables.
-    label_by
-        ``"combined"`` — ``|effect| × −log10(p)``; ``"p"`` — smallest
-        *p* first; ``"effect"`` — largest ``|effect|`` first.
+        Number of ``up`` / ``down`` points to label (ranked by
+        ``|effect| * -log10(p)``); ``0`` disables.
     label_col
-        Column in ``ldata.mod['gene'].var`` to use as label text
-        (e.g. ``"gene_name"``). ``None`` uses the gene_id.
-    palette
-        Any spec accepted by :func:`sclr.pl._palettes.resolve_palette`.
-        Default ``"volcano5"`` (colorblind-friendly).
-    category_order
-        Z-order of categories (later = on top). Must be a permutation of
-        ``["NS", "p_only", "effect_only", "down", "up"]``.
-    point_size, point_alpha
-        Forwarded to :meth:`Axes.scatter`.
-    threshold_lines
-        Draw dashed cutoff lines at ``±effect_thresh`` (vertical) and
-        ``−log10(pvalue_thresh)`` (horizontal).
-    label_kwargs
-        Forwarded to the per-point text labels
-        (:meth:`matplotlib.axes.Axes.annotate`).
+        ``mod['gene'].var`` column used as label text; ``None`` uses the id.
     legend
-        Show the category legend.
-    legend_kwargs
-        Forwarded to :meth:`matplotlib.axes.Axes.legend`; ignored when
-        ``legend=False``.
-    xlabel, ylabel, title
-        Auto-derived when ``None``.
-    figsize, ax, show, save
-        Standard plot hooks.
+        Draw the category legend.
+    title, figsize, ax, show, save
+        Matplotlib finalisers; ``save`` writes the figure to that path.
+    kwargs
+        Forwarded to :meth:`matplotlib.axes.Axes.scatter`.
 
     Returns
     -------
-    Axes or None
-        ``None`` when ``show=True`` (the default); pass ``show=False``
-        to keep it and go on working on the figure.
+    :class:`~matplotlib.axes.Axes` or None
+        ``None`` when ``show=True``.
     """
-    results = _get_results(ldata, key, group_a, group_b)
-    if results.empty:
-        raise ValueError(
-            "utr3_volcano: no results to plot. The differential test "
-            "may have produced no testable genes."
-        )
-    validate_category_order(category_order, caller="pl.utr3_volcano")
-
-    ga, gb = _resolve_pair(results)
-
-    p = results["p_adj"].to_numpy(dtype=float)
-    eff = results["delta_utr3"].to_numpy(dtype=float)
-    neglog_p = neg_log10_safe(p)
-    categories = categorize(
-        eff, p, pvalue_thresh=pvalue_thresh, effect_thresh=effect_thresh,
+    sub, ga, gb = pair_table(
+        ldata, key, modality="gene", group_a=group_a, group_b=group_b,
+        pvalue_col="p_adj", effect_col="delta_utr3",
     )
-
-    ax = prepare_ax(
-        ax, figsize=figsize, frameon=True,
+    labels = resolve_label_text(ldata, sub.index.get_level_values("gene_id"), label_col)
+    ax = prepare_ax(ax, figsize=figsize)
+    draw_volcano(
+        ax, sub["delta_utr3"].to_numpy(), sub["p_adj"].to_numpy(), labels,
+        pvalue_thresh=pvalue_thresh, effect_thresh=effect_thresh,
+        label_top=label_top, legend=legend,
+        xlabel=f"Δ median 3′ UTR length (nt) [{ga} − {gb}]",
+        ylabel="−log10(p_adj)",
         title=title if title is not None else f"3′ UTR length: {ga} vs {gb}",
-        xlabel=xlabel if xlabel is not None else f"Δ median UTR3 (nt)  [{ga} − {gb}]",
-        ylabel=ylabel if ylabel is not None else "−log₁₀(p_adj)",
+        **kwargs,
     )
-
-    handles, _ = draw_scatter_by_category(
-        ax=ax, eff=eff, neglog_p=neglog_p, categories=categories,
-        palette=palette, category_order=category_order,
-        point_size=point_size, point_alpha=point_alpha,
-        point_edge_color="none", point_edge_width=0.0,
-        scatter_kwargs=None,
-    )
-
-    if threshold_lines:
-        draw_threshold_overlay(
-            ax=ax, pvalue_thresh=pvalue_thresh,
-            effect_thresh=effect_thresh,
-            threshold_line_kwargs=None,
-        )
-
-    if label_top > 0:
-        order = select_top_for_labels(
-            eff=eff, p=p, neglog_p=neglog_p, categories=categories,
-            label_top=label_top, label_by=label_by, caller="pl.utr3_volcano",
-        )
-        if order.size:
-            gene_ids = results.index.get_level_values("gene_id").to_numpy()
-            labels = resolve_label_text(
-                ldata, gene_ids[order], label_col, caller="pl.utr3_volcano"
-            )
-            place_labels(
-                ax, eff[order], neglog_p[order], labels,
-                fontsize=6, text_kwargs=label_kwargs,
-            )
-
-    if legend:
-        attach_volcano_legend(ax=ax, handles=handles, legend_kwargs=legend_kwargs)
-
-    return _finalize_ax(ax, show=show, save=save)
-
-
-# ---------------------------------------------------------------------------
-# Distribution plot
-# ---------------------------------------------------------------------------
+    return _finalize(ax, show=show, save=save)
 
 
 def utr3_distribution(
     ldata: LongData,
     gene_id: str,
     *,
-    groupby: Optional[str] = None,
+    groupby: str | None = None,
     layer: str = "utr3_length",
-    bins: int = 20,
-    kde: bool = True,
     rug: bool = False,
     figsize: tuple[float, float] = (3.5, 2.5),
-    ax: Optional[Axes] = None,
+    ax: Axes | None = None,
     show: bool = True,
-    save: Union[str, Path, None] = None,
-) -> Optional[Axes]:
-    """Per-group distribution of 3' UTR lengths for a single gene.
+    save: str | Path | None = None,
+    **kwargs,
+) -> Axes | None:
+    """Per-group histogram (with KDE) of one gene's 3' UTR lengths.
+
+    A dashed line marks each group's median.
 
     Parameters
     ----------
     ldata
-        :class:`LongData` after :func:`sclr.pp.utr3_length_matrix`.
+        Container whose ``mod['gene'].layers[layer]`` holds per-cell UTR
+        lengths from :func:`sclr.pp.utr3_length_matrix`.
     gene_id
         Gene to plot.
     groupby
-        Column in ``ldata.obs`` defining groups. When ``None``, plots
-        a single distribution.
+        ``mod['gene'].obs`` column splitting the cells; ``None`` pools them.
     layer
-        UTR3 length layer. Default ``"utr3_length"``.
-    bins
-        Number of histogram bins.
-    kde
-        Overlay a Gaussian KDE curve per group.
+        Layer holding the per-(cell, gene) 3' UTR length.
     rug
-        Add per-group rug ticks along the bottom.
-    figsize
-        Figure size in inches.
-    ax
-        Pre-existing Axes.
-    show
-        Call ``plt.show()``.
-    save
-        Path to save.
+        Add a per-cell rug along the x axis.
+    figsize, ax, show, save
+        Matplotlib finalisers; ``save`` writes the figure to that path.
+    kwargs
+        Forwarded to :func:`seaborn.histplot`.
 
     Returns
     -------
-    Axes or None
-        ``None`` when ``show=True`` (the default); pass ``show=False``
-        to keep it and go on working on the figure.
+    :class:`~matplotlib.axes.Axes` or None
+        ``None`` when ``show=True``.
     """
-    from scipy.stats import gaussian_kde
-
-    from sclr._resolvers import resolve_obs_groups
-
     gene_ad = gene_modality(ldata)
-    if layer not in gene_ad.layers:
-        raise ValueError(
-            f"utr3_distribution: layer {layer!r} not in gene.layers. "
-            f"Run sclr.pp.utr3_length_matrix() first."
-        )
-    if gene_id not in gene_ad.var_names:
-        raise ValueError(
-            f"utr3_distribution: gene_id {gene_id!r} not in gene.var_names."
-        )
+    col = gene_ad.var_names.get_loc(gene_id)
+    values = np.asarray(gene_ad.layers[layer][:, col], dtype=float).ravel()
+    groups = (
+        resolve_obs_groups(ldata, groupby, modality="gene").astype(str).to_numpy()
+        if groupby is not None else np.full(values.shape, "all")
+    )
+    df = pd.DataFrame({"utr3_length": values, "group": groups}).dropna()
 
-    utr3_mat = gene_ad.layers[layer]
-    col_idx = list(gene_ad.var_names).index(gene_id)
-    vals = utr3_mat[:, col_idx]
-    valid = np.isfinite(vals)
-
-    if groupby is not None:
-        # Stringify so the labels compare correctly against the string
-        # group names below (int / categorical-int columns otherwise
-        # yield an all-False mask).
-        labels = resolve_obs_groups(ldata, groupby, modality="gene").astype(str)
-        groups = sorted(labels.unique())
-    else:
-        labels = pd.Series("all", index=gene_ad.obs_names)
-        groups = ["all"]
-
-    # Shared color palette from pl._palettes
-    from sclr.pl._palettes import NAMED_PALETTES
-    colors = NAMED_PALETTES.get("default20", (
-        "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b",
-        "#e377c2", "#bcbd22", "#17becf", "#7f7f7f",
-    ))
-
-    ax = prepare_ax(ax, figsize=figsize, frameon=True)
-    x_min, x_max = np.inf, -np.inf
-
-    for gi, grp in enumerate(groups):
-        mask = valid & (labels == grp).values
-        if mask.sum() < 2:
-            continue
-        grp_vals = vals[mask]
-        color = colors[gi % len(colors)]
-
-        # Histogram
-        ax.hist(
-            grp_vals, bins=bins, alpha=0.35, color=color,
-            label=f"{grp} (n={mask.sum()})", density=True,
-        )
-
-        # KDE
-        if kde and grp_vals.std() > 0:
-            x_grid = np.linspace(grp_vals.min(), grp_vals.max(), 200)
-            try:
-                kde_curve = gaussian_kde(grp_vals)(x_grid)
-                ax.plot(x_grid, kde_curve, color=color, linewidth=1.2)
-            except (np.linalg.LinAlgError, ValueError):
-                pass
-
-        # Median line
-        med = np.median(grp_vals)
-        ax.axvline(med, color=color, linestyle="--", linewidth=1.0, alpha=0.6)
-
-        # Rug
-        if rug:
-            ax.plot(
-                grp_vals, np.zeros_like(grp_vals) - ax.get_ylim()[1] * 0.02,
-                "|", color=color, alpha=0.4,
-            )
-
-        x_min = min(x_min, grp_vals.min())
-        x_max = max(x_max, grp_vals.max())
-
-    # Pad x-axis
-    pad = max(1, (x_max - x_min) * 0.05) if np.isfinite(x_min) else 10.0
-    ax.set_xlim(x_min - pad, x_max + pad)
+    ax = prepare_ax(ax, figsize=figsize)
+    hist_kw = {"stat": "density", "kde": True, "element": "step", "common_norm": False}
+    hist_kw.update(kwargs)
+    sns.histplot(data=df, x="utr3_length", hue="group", ax=ax, **hist_kw)
+    if rug:
+        sns.rugplot(data=df, x="utr3_length", hue="group", ax=ax, legend=False)
+    for med in df.groupby("group")["utr3_length"].median():
+        ax.axvline(med, color="grey", linestyle="--", linewidth=0.8)
     ax.set_xlabel("3′ UTR length (nt)")
     ax.set_ylabel("density")
-
-    # Use gene_name from var if available
-    title = gene_id
-    var = gene_ad.var
-    if gene_id in var.index and "gene_name" in var.columns:
-        gn = var.loc[gene_id, "gene_name"]
-        if pd.notna(gn):
-            title = str(gn)
-    ax.set_title(title, fontsize=8)
-
-    if len(groups) > 1:
-        ax.legend(fontsize=5.5, frameon=False, loc="upper right")
-    return _finalize_ax(ax, show=show, save=save)
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _get_results(
-    ldata: LongData,
-    key: str,
-    group_a: Optional[str],
-    group_b: Optional[str],
-) -> pd.DataFrame:
-    """Extract results DataFrame for the requested comparison pair."""
-    if "gene" not in ldata.mod:
-        raise ValueError("utr3_volcano: LongData has no 'gene' modality.")
-    uns = gene_modality(ldata).uns
-    if key not in uns:
-        raise ValueError(
-            f"utr3_volcano: gene.uns has no key {key!r}. "
-            f"Run sclr.tl.differential_utr3_length() first."
-        )
-    results = uns[key]["tables"]["results"]
-    if results.empty:
-        return results
-    return results
-
-
-def _resolve_pair(results: pd.DataFrame) -> tuple[str, str]:
-    """Return (group_a, group_b) from a results table with one pair."""
-    idx = results.index
-    if "group_a" not in idx.names or "group_b" not in idx.names:
-        raise ValueError("utr3_volcano: results must be indexed by (gene_id, group_a, group_b).")
-    pairs = sorted(set(
-        (str(a), str(b))
-        for a, b in zip(
-            idx.get_level_values("group_a"),
-            idx.get_level_values("group_b"),
-        )
-    ))
-    if len(pairs) > 1:
-        raise ValueError(
-            f"utr3_volcano: multiple comparisons found ({pairs}). "
-            f"Specify group_a= and group_b=."
-        )
-    return pairs[0]
-
-
+    name = gene_ad.var["gene_name"].get(gene_id) if "gene_name" in gene_ad.var else None
+    ax.set_title(gene_id if pd.isna(name) else str(name))
+    if groupby is None and ax.get_legend() is not None:
+        ax.get_legend().remove()
+    return _finalize(ax, show=show, save=save)

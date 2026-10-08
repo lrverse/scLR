@@ -1,11 +1,7 @@
-"""Recover per-(cell, polyA-site) usage counts from an upstream BAM.
+"""Per-(cell, polyA site) molecule counts from an upstream BAM.
 
-Reads are bucketed by their 3' alignment end (``reference_end - 1``
-on + strand, ``reference_start`` on − strand — BAM stores forward-
-orientation coords regardless of read strand), assigned to the nearest
-in-window polyA site (ties broken by lower ``site_idx``), then collapsed
-per ``(cell, UMI)`` via majority vote. Per-UMI voting absorbs the
-poly-A homopolymer slippage that makes per-read counting noisy on ONT.
+A read votes for the site nearest its 3' alignment end (within the site's
+window); votes are collapsed per (cell, UMI) by majority.
 """
 
 from __future__ import annotations
@@ -16,25 +12,13 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
-
-from sclr.bam._resolve import resolve_bam_context
-from sclr.bam._io import BamHandle, iter_reads, open_bam
-from sclr.bam._umi import collect_umi_evidence, umi_majority_vote
 from lrdata import LongData
 
+from sclr.bam._io import BamHandle, iter_reads, open_bam
+from sclr.bam._resolve import resolve_bam_context
+from sclr.bam._umi import collect_umi_evidence, umi_majority_vote
 
-
-VAR_APA_COLS: tuple[str, ...] = (
-    "gene_id",
-    "chrom",
-    "polya_position",
-    "strand",
-    "utr_length",
-    "ip_motif",
-)
-
-
-_REQUIRED_SITE_COLS = ("chrom", "polya_position", "strand")
+VAR_APA_COLS: tuple[str, ...] = ("gene_id", "chrom", "polya_position", "strand", "utr_length", "ip_motif")
 
 
 def recover_apa_from_bam(
@@ -49,194 +33,133 @@ def recover_apa_from_bam(
     window: int = 25,
     write: bool = True,
 ) -> AnnData:
-    """Walk BAM(s), assign reads to polyA sites, produce ``mod["apa"]``.
+    """Count molecules per polyA site and build ``mod["apa"]``.
 
     Parameters
     ----------
-    sample_col
-        Column in ``ldata.obs`` naming which BAM each cell came from.
-        Resolved against ``ldata.bams``; the default suits a
-        single-sample container.
     ldata
-        Target :class:`LongData`. Cells come from ``ldata.mod["gene"].obs_names``.
+        Container with BAM provenance; cells are ``ldata.mod["gene"].obs_names``.
     sites
-        DataFrame with required columns ``chrom`` / ``polya_position``
-        (1-based genomic cleavage coord) / ``strand``. Optional columns
-        ``gene_id``, ``utr_length``, ``ip_motif``, ``window`` (per-site
-        override of the global ``window``). Row index becomes ``var_names``;
-        non-unique indices are replaced by ``"<chrom>:<pos>:<strand>"``.
+        Columns ``chrom`` / ``polya_position`` (1-based cleavage
+        coordinate) / ``strand``; optional ``gene_id``, ``utr_length``,
+        ``ip_motif`` and a per-site ``window``. The index becomes
+        ``var_names`` (``"<chrom>:<pos>:<strand>"`` when not unique).
+    sample_col
+        ``ldata.obs`` column naming the BAM each cell came from.
     cb_tag, ub_tag, min_mapq, min_reads_per_umi
-        See :func:`sclr.bam.editing.recover_editing_from_bam`.
+        BAM tags, MAPQ floor and minimum reads per molecule.
     window
-        ± bp tolerance for assigning a read's 3' end to a polyA site.
-        Reads outside every window are ignored. Default 25 matches the
-        SCALPEL / Polyhmm tolerance for ONT cleavage-site assignment.
+        Tolerance (bp) between a read's 3' end and a site.
     write
-        Attach result as ``ldata.mod["apa"]`` when True (default).
+        Attach the result as ``ldata.mod["apa"]``.
 
     Returns
     -------
     AnnData
-        Cells × polyA-sites (sparse int32 .X; counts + proportion layers).
+        Cells x sites, int32 ``X`` (also ``layers["counts"]``), per-gene
+        ``layers["proportion"]`` and ``uns["recover_metrics"]``.
     """
-    if isinstance(sites, pd.DataFrame) and sites.empty:
-        raise ValueError(
-            "recover_apa_from_bam: `sites` DataFrame is empty."
-        )
+    if sites.empty:
+        msg = "`sites` is empty"
+        raise ValueError(msg)
     sites = _normalize_apa_sites(sites)
-
     ctx = resolve_bam_context(ldata, sample_col=sample_col)
-    n_cells = ctx.n_cells
     n_sites = len(sites)
 
-    # Pre-index sites by (bam_chrom, strand) so each read does one
-    # bucket lookup, not a full-table scan.
     per_site_window = (
-        sites["window"].astype(int).to_numpy()
-        if "window" in sites.columns
+        sites["window"].astype(int).to_numpy() if "window" in sites.columns
         else np.full(n_sites, int(window), dtype=int)
     )
-    sites_by_chrom_strand: dict[tuple[str, str], list[tuple[int, int]]] = defaultdict(
-        list
-    )
-    for i, (ch, pos, st) in enumerate(
-        zip(sites["chrom"], sites["polya_position"], sites["strand"])
-    ):
-        sites_by_chrom_strand[(str(ch), str(st))].append((int(pos), i))
-    # Sort each bucket by position for binary-search closest assignment.
-    for k in sites_by_chrom_strand:
-        sites_by_chrom_strand[k].sort()
+    by_chrom_strand: dict[tuple[str, str], list[tuple[int, int]]] = defaultdict(list)
+    for i, (ch, pos, st) in enumerate(zip(sites["chrom"], sites["polya_position"], sites["strand"], strict=False)):
+        by_chrom_strand[(ch, st)].append((int(pos), i))
+    for bucket in by_chrom_strand.values():
+        bucket.sort()
 
-    counts = sp.lil_matrix((n_cells, n_sites), dtype=np.int32)
+    counts = sp.lil_matrix((ctx.n_cells, n_sites), dtype=np.int32)
     metrics: dict[str, int] = defaultdict(int)
-
     for bam_path in ctx.paths:
         with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
-            # We iterate reads per BAM contig, so we invert build_chrom_map's
-            # (user → bam) direction to look up the user-side site bucket.
-            distinct_user_chroms = sites["chrom"].astype(str).unique().tolist()
-            chrom_map = bh.chrom_map(distinct_user_chroms)
-            bam_to_user = {
-                v: u for u, v in chrom_map.items() if v is not None
-            }
-            for bam_chrom in bam_to_user:
-                user_chrom = bam_to_user[bam_chrom]
-                _process_apa_chrom(
-                    bh,
-                    bam_chrom=bam_chrom,
-                    user_chrom=user_chrom,
-                    sites_by_chrom_strand=sites_by_chrom_strand,
-                    per_site_window=per_site_window,
-                    bam_bc_to_cell=ctx.bc_map_for(bam_path),
-                    cell_to_idx=ctx.cell_to_idx,
-                    min_mapq=min_mapq,
-                    min_reads_per_umi=min_reads_per_umi,
-                    counts=counts,
-                    metrics=metrics,
-                )
+            chrom_map = bh.chrom_map(sites["chrom"].unique().tolist())
+            for user_chrom, bam_chrom in chrom_map.items():
+                if bam_chrom is not None:
+                    _process_apa_chrom(
+                        bh, bam_chrom=bam_chrom, user_chrom=user_chrom,
+                        sites_by_chrom_strand=by_chrom_strand, per_site_window=per_site_window,
+                        bam_bc_to_cell=ctx.bc_map_for(bam_path), cell_to_idx=ctx.cell_to_idx,
+                        min_mapq=min_mapq, min_reads_per_umi=min_reads_per_umi,
+                        counts=counts, metrics=metrics,
+                    )
 
     counts_csr = sp.csr_matrix(counts)
-    proportion = _normalize_proportion_within_gene(counts_csr, sites)
-
     var = _build_apa_var(sites)
-    obs = pd.DataFrame(index=pd.Index(ctx.cells, name=None))
     adata = AnnData(
         X=counts_csr,
-        obs=obs,
+        obs=pd.DataFrame(index=pd.Index(ctx.cells, name=None)),
         var=var,
-        layers={"counts": counts_csr.copy(), "proportion": proportion},
+        layers={
+            "counts": counts_csr.copy(),
+            "proportion": _proportion_within_gene(counts_csr, var["gene_id"].astype(str).to_numpy()),
+        },
     )
     adata.uns["recover_metrics"] = dict(metrics)
-
     if write:
         ldata.mod["apa"] = adata
     return adata
 
 
-# ---------------------------------------------------------------------------
-# Internals
-# ---------------------------------------------------------------------------
-
-
 def _normalize_apa_sites(sites: pd.DataFrame) -> pd.DataFrame:
     sites = sites.copy()
-    for col in _REQUIRED_SITE_COLS:
-        if col not in sites.columns:
-            raise ValueError(
-                f"recover_apa_from_bam: `sites` missing required column "
-                f"{col!r}. Have: {list(sites.columns)!r}."
-            )
+    missing = [c for c in ("chrom", "polya_position", "strand") if c not in sites.columns]
+    if missing:
+        msg = f"`sites` is missing required column(s) {missing!r}"
+        raise ValueError(msg)
     sites["chrom"] = sites["chrom"].astype(str)
     sites["polya_position"] = sites["polya_position"].astype(int)
     sites["strand"] = sites["strand"].astype(str)
     bad = ~sites["strand"].isin(["+", "-"])
     if bad.any():
-        raise ValueError(
-            f"recover_apa_from_bam: {int(bad.sum())} sites have unparseable "
-            f"strand values (expected '+' or '-'). First offender: "
-            f"{sites.loc[bad].iloc[0].to_dict()}"
-        )
-
+        msg = f"{int(bad.sum())} site(s) have an unparseable strand (expected '+' or '-')"
+        raise ValueError(msg)
     if not sites.index.is_unique:
         sites.index = pd.Index(
-            [
-                f"{c}:{p}:{s}"
-                for c, p, s in zip(
-                    sites["chrom"], sites["polya_position"], sites["strand"]
-                )
-            ],
-            name=None,
+            [f"{c}:{p}:{s}" for c, p, s in zip(sites["chrom"], sites["polya_position"], sites["strand"], strict=False)], name=None,
         )
         if not sites.index.is_unique:
-            raise ValueError(
-                "recover_apa_from_bam: even (chrom, pos, strand) tuples "
-                "are non-unique — deduplicate `sites` first."
-            )
+            msg = "(chrom, polya_position, strand) tuples are not unique; deduplicate `sites` first"
+            raise ValueError(msg)
     return sites
 
 
 def _build_apa_var(sites: pd.DataFrame) -> pd.DataFrame:
     var = pd.DataFrame(index=pd.Index(sites.index, name=None))
-    var["chrom"] = sites["chrom"].to_numpy()
-    var["polya_position"] = sites["polya_position"].to_numpy()
-    var["strand"] = sites["strand"].to_numpy()
-    var["gene_id"] = sites.get("gene_id", pd.Series([""] * len(sites))).to_numpy()
-    if "utr_length" in sites.columns:
-        var["utr_length"] = pd.to_numeric(sites["utr_length"], errors="coerce").to_numpy()
-    else:
-        var["utr_length"] = np.nan
-    if "ip_motif" in sites.columns:
-        var["ip_motif"] = sites["ip_motif"].astype(bool).to_numpy()
-    else:
-        var["ip_motif"] = False
-    ordered = [c for c in VAR_APA_COLS if c in var.columns]
-    return var[ordered]
+    var["gene_id"] = sites["gene_id"].to_numpy() if "gene_id" in sites.columns else ""
+    for col in ("chrom", "polya_position", "strand"):
+        var[col] = sites[col].to_numpy()
+    var["utr_length"] = pd.to_numeric(sites["utr_length"], errors="coerce").to_numpy() if "utr_length" in sites.columns else np.nan
+    var["ip_motif"] = sites["ip_motif"].astype(bool).to_numpy() if "ip_motif" in sites.columns else False
+    return var[list(VAR_APA_COLS)]
 
 
-def _normalize_proportion_within_gene(
-    counts: sp.csr_matrix, sites: pd.DataFrame
-) -> sp.csr_matrix:
-    """Per-cell, per-gene polyA-site proportions (sum to 1 within gene)."""
-    if "gene_id" not in sites.columns or sites["gene_id"].eq("").all():
-        # No gene grouping → proportions are meaningless; return zeros.
+def _proportion_within_gene(counts: sp.csr_matrix, gene_ids: np.ndarray) -> sp.csr_matrix:
+    """Each site's share of its gene's counts per cell; sites without a gene id stay 0."""
+    gene_ids = np.asarray(gene_ids, dtype=object)
+    has_gene = gene_ids != ""
+    if counts.shape[1] == 0 or not has_gene.any():
         return sp.csr_matrix(counts.shape, dtype=np.float32)
-    gene_ids = sites["gene_id"].astype(str).to_numpy()
-    out = np.zeros(counts.shape, dtype=np.float32)
-    dense = np.asarray(counts.todense(), dtype=np.float32)
-    by_gene: dict[str, list[int]] = defaultdict(list)
-    for i, g in enumerate(gene_ids):
-        if g:
-            by_gene[g].append(i)
-    for cols in by_gene.values():
-        block = dense[:, cols]
-        row_sums = block.sum(axis=1, keepdims=True)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            normalized = np.where(row_sums > 0, block / row_sums, 0.0)
-        out[:, cols] = normalized
-    return sp.csr_matrix(out)
+    codes, uniques = pd.factorize(gene_ids)
+    site_to_gene = sp.csr_matrix(
+        (np.ones(len(codes), dtype=np.float32), (np.arange(len(codes)), codes)), shape=(len(codes), len(uniques)),
+    )
+    gene_totals = (counts.astype(np.float32) @ site_to_gene).toarray()
+    coo = counts.tocoo().astype(np.float32)
+    denom = gene_totals[coo.row, codes[coo.col]]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        data = np.where((denom > 0) & has_gene[coo.col], coo.data / denom, 0.0).astype(np.float32)
+    return sp.csr_matrix((data, (coo.row, coo.col)), shape=counts.shape, dtype=np.float32)
 
 
-def _process_apa_chrom(
+def _process_apa_chrom(  # noqa: PLR0913
     bh: BamHandle,
     *,
     bam_chrom: str,
@@ -250,96 +173,56 @@ def _process_apa_chrom(
     counts: sp.lil_matrix,
     metrics: dict[str, int],
 ) -> None:
-    """One pass over reads on a given BAM contig, summing votes into ``counts``."""
-    plus_sites = sites_by_chrom_strand.get((user_chrom, "+"), [])
-    minus_sites = sites_by_chrom_strand.get((user_chrom, "-"), [])
-    if not plus_sites and not minus_sites:
+    """One pass over the reads of a contig, voting into ``counts``."""
+    by_strand = {}
+    for strand in ("+", "-"):
+        bucket = sites_by_chrom_strand.get((user_chrom, strand), [])
+        if bucket:
+            by_strand[strand] = (
+                np.array([p for p, _ in bucket], dtype=np.int64), np.array([i for _, i in bucket], dtype=np.int64),
+            )
+    if not by_strand:
         return
-
-    plus_positions = np.array([p for p, _ in plus_sites], dtype=np.int64) if plus_sites else None
-    plus_indices = np.array([i for _, i in plus_sites], dtype=np.int64) if plus_sites else None
-    minus_positions = np.array([p for p, _ in minus_sites], dtype=np.int64) if minus_sites else None
-    minus_indices = np.array([i for _, i in minus_sites], dtype=np.int64) if minus_sites else None
+    # fetch() returns every read overlapping the range, so bounding it by the
+    # sites' windows loses no vote.
+    positions_all = np.concatenate([p for p, _ in by_strand.values()])
+    reach = int(per_site_window[np.concatenate([i for _, i in by_strand.values()])].max())
+    fetch_start = max(0, int(positions_all.min()) - reach - 1)
+    fetch_end = int(positions_all.max()) + reach + 2
 
     triples: list[tuple[str, str, int]] = []
-
-    # Only reads whose 3' end lands within a site's window can vote, so the
-    # scan is bounded by the sites themselves rather than running the whole
-    # contig. fetch() returns everything *overlapping* the range, so a long
-    # read reaching back before it is still seen.
-    on_chrom = [a for a in (plus_positions, minus_positions) if a is not None]
-    site_idx = np.concatenate(
-        [a for a in (plus_indices, minus_indices) if a is not None]
-    )
-    reach = int(per_site_window[site_idx].max())
-    fetch_start = max(0, int(min(a[0] for a in on_chrom)) - reach - 1)
-    fetch_end = int(max(a[-1] for a in on_chrom)) + reach + 2
-
     for read, cell, umi in iter_reads(
-        bh,
-        region=(bam_chrom, fetch_start, fetch_end),
-        bam_bc_to_cell=bam_bc_to_cell,
-        min_mapq=min_mapq,
-        drop_no_umi=True,
-        metrics=metrics,
+        bh, region=(bam_chrom, fetch_start, fetch_end), bam_bc_to_cell=bam_bc_to_cell,
+        min_mapq=min_mapq, drop_no_umi=True, metrics=metrics,
     ):
-        # The read's 3' end on the forward reference:
-        #   + strand mRNA: reference_end - 1 (last aligned ref pos)
-        #   - strand mRNA: reference_start
-        # We trust the orientation tag (read.is_reverse) over the
-        # site's strand because the BAM is the ground truth for what
-        # the aligner thinks happened.
+        # 3' end on the forward reference: last aligned base on +, first on -.
         if read.is_reverse:
-            three_prime = read.reference_start
-            positions = minus_positions
-            indices = minus_indices
+            three_prime, strand = read.reference_start, "-"
         else:
-            ref_end = read.reference_end
-            if ref_end is None:
+            if read.reference_end is None:
                 metrics["reads_no_ref_end"] += 1
                 continue
-            three_prime = ref_end - 1
-            positions = plus_positions
-            indices = plus_indices
-
-        if positions is None:
+            three_prime, strand = read.reference_end - 1, "+"
+        if strand not in by_strand:
             metrics["reads_no_site_on_strand"] += 1
             continue
-
-        # Binary search: closest site by absolute distance, accept only
-        # within per-site window.
+        positions, indices = by_strand[strand]
         ip = int(np.searchsorted(positions, three_prime))
-        candidates: list[int] = []
-        if ip < len(positions):
-            candidates.append(ip)
-        if ip > 0:
-            candidates.append(ip - 1)
-        best_idx = -1
-        best_d = None
-        for cidx in candidates:
-            site_pos = int(positions[cidx])
+        best_idx, best_d = -1, None
+        for cidx in [c for c in (ip, ip - 1) if 0 <= c < len(positions)]:
             site_idx = int(indices[cidx])
-            d = abs(three_prime - site_pos)
-            w = int(per_site_window[site_idx])
-            if d <= w and (best_d is None or d < best_d):
-                best_d = d
-                best_idx = site_idx
+            d = abs(three_prime - int(positions[cidx]))
+            if d <= int(per_site_window[site_idx]) and (best_d is None or d < best_d):
+                best_d, best_idx = d, site_idx
         if best_idx < 0:
             metrics["reads_outside_window"] += 1
             continue
-
         triples.append((cell, umi, best_idx))
 
     if not triples:
         return
-
-    evidence = collect_umi_evidence(triples)
-    vote = umi_majority_vote(evidence, min_reads_per_umi=min_reads_per_umi)
-    for (cell, site_idx), n in vote.counts.items():
-        idx = cell_to_idx.get(cell)
-        if idx is None:
-            metrics["umi_unknown_cell"] += 1
-            continue
-        counts[idx, int(site_idx)] += n
-    for k, v in vote.metrics.items():
+    vote_counts, vote_metrics = umi_majority_vote(collect_umi_evidence(triples), min_reads_per_umi=min_reads_per_umi)
+    for (cell, site_idx), n in vote_counts.items():
+        counts[cell_to_idx[cell], int(site_idx)] += n
+    for k, v in vote_metrics.items():
         metrics[k] += v

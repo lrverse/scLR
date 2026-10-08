@@ -1,53 +1,19 @@
-"""Differential transcript usage (DTU) — four methods on the same API.
+"""Differential transcript usage between cell groups.
 
-Per-gene tests for whether the *composition* of transcript counts (the
-within-gene proportions) differs across cell groups. All four methods
-operate on the transcript modality and write results to
-``ldata.mod["gene"].uns[key_added]``.
-
-Methods
--------
-``"chi2"``
-    Pearson χ² on the (groups × transcripts) contingency table.
-    Fast first-pass screen; no dispersion correction. Use this when
-    you need a quick test across thousands of genes and plan to
-    follow up the top hits with one of the dispersion-aware methods
-    below.
-
-``"beta_binomial"``
-    Per-transcript one-vs-rest beta-binomial. For each transcript in a
-    gene, model its count vs the gene total as BetaBinomial, with
-    a per-group π_i. Likelihood-ratio test of "same π across groups"
-    against "free π per group". Per-gene statistic = sum of transcript
-    LR stats, χ² with ``2K`` df (each transcript contributes 2 df:
-    pooled (μ, ρ) vs split (μ_a, μ_b, ρ_a, ρ_b)).
-
-``"dirichlet_multinomial"``
-    Principled compositional test. Fits a Dirichlet-Multinomial:
-    H₀ — shared α across groups; H₁ — separate α per group.
-    LR statistic, χ² df = ``K·(n_groups-1)``.
-
-``"pseudobulk_glm"``
-    Aggregate counts to one pseudobulk per (sample, group), fit a
-    per-transcript Poisson GLM with the per-sample gene total as an
-    offset, and test the group coefficient. Requires ``sample=`` (real
-    biological replicates); it raises rather than fitting a single
-    saturated 2-point model (Squair 2021, "cells are not replicates").
-    Poisson does not model overdispersion between replicate pseudobulks,
-    so it is mildly anti-conservative — treat borderline hits with care.
-
-``beta_binomial`` and ``pseudobulk_glm`` sum per-transcript statistics,
-and a transcript whose fit does not converge is dropped from both the
-statistic and the degrees of freedom. The surviving count is reported
-as ``n_transcripts_tested`` so that silent shrinkage is visible.
+Four per-gene tests of whether the within-gene transcript composition
+differs between groups: Pearson χ² on pooled counts, summed per-transcript
+beta-binomial LRTs, a Dirichlet-multinomial LRT (SCOTCH, Hu et al. 2024),
+and a per-sample pseudobulk Poisson GLM.
 """
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+import itertools
+from typing import Literal
 
 import numpy as np
 import pandas as pd
+from lrdata import LongData
 from scipy.special import chdtrc
 from scipy.stats import chi2
 from statsmodels.api import GLM, families
@@ -61,10 +27,8 @@ from sclr._resolvers import (
     resolve_group_pairs,
     write_uns_payload,
 )
-from sclr._stats._models import bb_lrt_pooled_vs_split
-from sclr._stats._models import dm_lrt_pooled_vs_split
+from sclr._stats._models import bb_lrt_pooled_vs_split, dm_lrt_pooled_vs_split
 from sclr._stats._testing import apply_bh_per_pair
-from lrdata import LongData
 
 DTUMethod = Literal[
     "chi2", "beta_binomial", "dirichlet_multinomial", "pseudobulk_glm"
@@ -72,182 +36,113 @@ DTUMethod = Literal[
 
 _METHODS = ("chi2", "beta_binomial", "dirichlet_multinomial", "pseudobulk_glm")
 
-# Methods whose likelihood is only defined on counts. chi² is deliberately
-# relaxed so it stays usable as an exploratory screen on smoothed layers.
+# Methods whose likelihood is only defined on counts; chi² also accepts
+# smoothed layers as an exploratory screen.
 _COUNT_METHODS = frozenset(
     {"dirichlet_multinomial", "beta_binomial", "pseudobulk_glm"}
 )
 
 
-# ---------------------------------------------------------------------------
-# public API
-# ---------------------------------------------------------------------------
-
-
-def dtu(
+def dtu(  # noqa: PLR0913
     ldata: LongData,
     groupby: str,
     *,
     method: DTUMethod = "chi2",
-    reference: Optional[str] = None,
-    layer: Optional[str] = None,
-    sample: Optional[str] = None,
+    reference: str | None = None,
+    layer: str | None = None,
+    sample: str | None = None,
     min_gene_total: int = 20,
     min_isoforms_per_gene: int = 2,
-    rare_isoform_threshold: float = 0.05,
-    min_reads_per_group: int = 20,
     allow_fractional_counts: bool = False,
     n_jobs: int = 1,
     key_added: str = "dtu",
     copy: bool = False,
-) -> Optional[LongData]:
+) -> LongData | None:
     """Differential transcript usage between groups.
 
     Parameters
     ----------
     ldata
-        Target container with a ``transcript`` modality; results are
-        written to ``mod['gene'].uns``.
+        Container with a ``transcript`` modality whose ``var['gene_id']``
+        groups transcripts into genes.
     groupby
-        Column in ``ldata.mod["gene"].obs`` providing cell group labels.
-        Labels are compared as strings, so integer / categorical cluster
-        ids work.
+        Column of ``ldata.mod['gene'].obs`` with the cell group labels.
     method
-        Which test (see module docstring).
+        ``"chi2"`` — Pearson χ² on the (groups × transcripts) table of
+        pooled counts. ``"beta_binomial"`` — per-transcript one-vs-rest
+        beta-binomial LRTs summed per gene (χ², 2 df per transcript).
+        ``"dirichlet_multinomial"`` — SCOTCH's DM LRT with rare-isoform
+        pooling and a per-group read floor of 20. ``"pseudobulk_glm"`` —
+        per-transcript Poisson GLM on (sample, group) pseudobulks with
+        the gene total as offset; needs ``sample``.
     reference
-        If given, only one-vs-rest with ``reference`` as ``group_a`` of
-        each comparison. ``None`` → all unordered pairs.
+        Compare every other group against this one; ``None`` tests all
+        unordered pairs.
     layer
-        Layer on transcript modality to read counts from. ``None``
-        (default) reads ``.X``.
+        Transcript layer holding counts; ``None`` reads ``.X``.
     sample
-        Column in ``ldata.mod["gene"].obs`` identifying biological
-        replicates (e.g. donor, animal). Required for
-        ``method='pseudobulk_glm'``; cells with the same sample label
-        are aggregated into one pseudobulk per (sample, group), and
-        the GLM is fit on per-sample pseudobulks instead of on a
-        single 2-point saturated model.
-    n_jobs
-        Worker processes for the per-gene likelihood fits
-        (``dirichlet_multinomial``, ``beta_binomial``, ``pseudobulk_glm``;
-        joblib, contiguous gene chunks). ``1`` (default) runs in-process;
-        ``chi2`` is a closed form and never forks. The result is identical
-        for any ``n_jobs``.
+        Column of ``ldata.mod['gene'].obs`` naming biological replicates,
+        required by ``"pseudobulk_glm"``.
     min_gene_total
-        Skip genes whose total count across cells is below this.
+        Skip genes with fewer summed counts than this.
     min_isoforms_per_gene
-        Skip genes with fewer than this many transcripts.
-    rare_isoform_threshold, min_reads_per_group
-        SCOTCH-style preprocessing knobs used only by
-        ``method='dirichlet_multinomial'``. ``rare_isoform_threshold``
-        (default 0.05) controls which isoforms get pooled into the
-        ``other`` column; ``min_reads_per_group`` (default 20)
-        skips genes that fail the per-group read floor.
+        Skip genes with fewer transcripts than this.
     allow_fractional_counts
-        Accept non-integer counts. The count methods
-        (``dirichlet_multinomial``, ``beta_binomial``, ``pseudobulk_glm``)
-        otherwise require whole counts, which is what catches a layer that
-        was normalised or log1p'd by mistake. Set this only when the input
-        really is EM output (oarfish / lr_kallisto ``em_counts``), whose
-        fractions come from splitting a multi-mapping read: the
-        Dirichlet-Multinomial and Beta-Binomial likelihoods are defined on
-        non-negative reals, so they evaluate exactly as intended there.
-        Ignored by ``method='chi2'``, which never checked.
+        Accept non-integer counts (EM output) for the count-likelihood
+        methods; ``"chi2"`` never checks.
+    n_jobs
+        Worker processes for the per-gene likelihood fits.
     key_added
-        Key under which results are written: ``ldata.mod["gene"].uns[key_added]``.
+        Key under ``ldata.mod['gene'].uns``.
     copy
-        Standard semantics.
+        Return a modified copy instead of writing in place.
 
-    Results
+    Returns
     -------
-    Written as the canonical payload under
-    ``ldata.mod["gene"].uns[key_added]`` — ``params``,
-    ``source_modality``, ``feature_axis``, ``summary`` and
-    ``tables['results']`` (also mirrored at ``[key_added]['results']``).
-
-    ``results`` is indexed by ``(gene_id, group_a, group_b)`` with columns
-    ``statistic, p_value, p_adj, effect_size, n_transcripts`` plus, per
-    method:
-
-    * ``dirichlet_multinomial`` — ``p_transcript_min`` (smallest
-      per-transcript p, Bonferroni-adjusted within the gene) and
-      ``n_active_isoforms``;
-    * ``beta_binomial`` / ``pseudobulk_glm`` — ``n_transcripts_tested``,
-      the number of transcripts that actually contributed to the summed
-      statistic.
-
-    ``effect_size`` is the signed Δπ for the transcript with the largest
-    absolute change between ``group_a`` and ``group_b`` (positive = the
-    transcript's proportion is higher in ``group_b``).
+    ``None`` or the copy. ``ldata.mod['gene'].uns[key_added]['tables']
+    ['results']`` is indexed by ``(gene_id, group_a, group_b)`` with
+    ``statistic``, ``p_value``, ``p_adj`` (BH within each pair),
+    ``effect_size`` (Δπ of the most-shifted transcript, positive = up in
+    ``group_b``) and ``n_transcripts``, plus ``p_transcript_min`` /
+    ``n_active_isoforms`` for ``"dirichlet_multinomial"`` and
+    ``n_transcripts_tested`` for the summed methods.
     """
     if copy:
         ldata = ldata.copy()
-
-    if "transcript" not in ldata.mod:
-        raise ValueError("tl.dtu requires modality 'transcript'.")
-    tx_ad = ldata.mod["transcript"]
-
-    if groupby not in gene_modality(ldata).obs.columns:
-        raise ValueError(
-            f"tl.dtu: groupby={groupby!r} not in gene.obs.columns."
-        )
     if method not in _METHODS:
-        raise ValueError(
-            f"tl.dtu: method={method!r}; expected one of {list(_METHODS)}."
-        )
+        msg = f"method={method!r}; expected one of {list(_METHODS)}"
+        raise ValueError(msg)
     if method == "pseudobulk_glm" and sample is None:
-        raise ValueError(
-            "tl.dtu: method='pseudobulk_glm' requires sample= to identify "
-            "biological replicates. Without replicates the GLM is fit on "
-            "a single pseudobulk per group (2 data points, saturated model, "
-            "zero residual df), giving anti-conservative p-values "
-            "(Squair 2021). Provide a column in ldata.mod['gene'].obs "
-            "with replicate IDs (e.g. donor, animal) so cells are aggregated "
-            "to per-sample pseudobulks before model fitting."
+        msg = (
+            "method='pseudobulk_glm' needs sample= naming biological "
+            "replicates; one pseudobulk per group is a saturated model"
         )
+        raise ValueError(msg)
 
+    tx_ad = ldata.require("transcript")
     X_dense = resolve_counts_matrix(
         tx_ad, layer,
-        caller="tl.dtu",
         require_nonnegative_int=method in _COUNT_METHODS,
         allow_fractional=allow_fractional_counts,
     )
-
-    groups = resolve_group_labels(
-        ldata, groupby, caller="tl.dtu", modality="transcript",
-    )
+    groups = resolve_group_labels(ldata, groupby, modality="transcript")
     group_labels = sorted(pd.unique(groups).tolist())
     if len(group_labels) < 2:
-        raise ValueError(
-            f"tl.dtu: need ≥2 groups in obs[{groupby!r}]; got {group_labels!r}."
-        )
+        msg = f"need ≥2 groups in obs[{groupby!r}]; got {group_labels!r}"
+        raise ValueError(msg)
     pairs = resolve_group_pairs(group_labels, reference=reference)
     masks = {g: groups == g for g in group_labels}
-
-    sample_labels: Optional[np.ndarray] = None
-    if method == "pseudobulk_glm":
-        if sample not in gene_modality(ldata).obs.columns:
-            raise ValueError(
-                f"tl.dtu: sample={sample!r} not in gene.obs.columns."
-            )
-        sample_labels = resolve_group_labels(
-        ldata, sample, caller="tl.dtu", modality="transcript",
+    sample_labels = (
+        resolve_group_labels(ldata, sample, modality="transcript")
+        if method == "pseudobulk_glm" else None
     )
 
     gene_to_idx = resolve_gene_groups(tx_ad)
     col_total = X_dense.sum(axis=0)
-    # chi² only ever needs per-group column sums, so pool the whole matrix
-    # once instead of re-slicing it for every (gene, pair).
     col_sums = (
         {g: X_dense[m].sum(axis=0) for g, m in masks.items()}
         if method == "chi2" else {}
     )
-    dm_kwargs = (
-        {"rare_isoform_threshold": rare_isoform_threshold,
-         "min_reads_per_group": min_reads_per_group}
-        if method == "dirichlet_multinomial" else {}
-    )
-
     gene_items = [
         (gene, idx) for gene, idx in gene_to_idx.items()
         if len(idx) >= min_isoforms_per_gene
@@ -269,26 +164,24 @@ def dtu(
                     row = _dtu_beta_binomial(gene_counts, masks[g_a], masks[g_b])
                 else:
                     row = _dtu_dirichlet_multinomial(
-                        gene_counts, masks[g_a], masks[g_b], **dm_kwargs,
+                        gene_counts, masks[g_a], masks[g_b],
                     )
                 if row is None:
                     continue
-                row["gene_id"] = gene
-                row["group_a"] = g_a
-                row["group_b"] = g_b
-                row["n_transcripts"] = int(len(idx))
+                row.update(gene_id=gene, group_a=g_a, group_b=g_b,
+                           n_transcripts=len(idx))
                 out.append(row)
         return out
 
     if n_jobs > 1 and method != "chi2" and len(gene_items) > 1:
-        # Contiguous chunks keep the row order of the serial loop; joblib
-        # memmaps the dense count matrix rather than pickling it per task.
+        # Contiguous chunks keep the serial row order; joblib memmaps the
+        # dense matrix instead of pickling it per task.
         from joblib import Parallel, delayed
 
         n_chunks = min(n_jobs * 4, len(gene_items))
         bounds = np.linspace(0, len(gene_items), n_chunks + 1).astype(int)
-        chunks = [gene_items[a:b] for a, b in zip(bounds[:-1], bounds[1:]) if b > a]
-        rows: list[dict] = [
+        chunks = [gene_items[a:b] for a, b in itertools.pairwise(bounds) if b > a]
+        rows = [
             row
             for part in Parallel(n_jobs=n_jobs)(delayed(_rows_for)(c) for c in chunks)
             for row in part
@@ -296,22 +189,14 @@ def dtu(
     else:
         rows = _rows_for(gene_items)
 
+    index_cols = ["gene_id", "group_a", "group_b"]
     out_cols = ["statistic", "p_value", "p_adj", "effect_size", "n_transcripts"]
     if method == "dirichlet_multinomial":
         out_cols += ["p_transcript_min", "n_active_isoforms"]
     elif method in ("beta_binomial", "pseudobulk_glm"):
         out_cols += ["n_transcripts_tested"]
-    if rows:
-        df = (
-            pd.DataFrame(rows)
-            .pipe(apply_bh_per_pair, p_col="p_value")
-            .set_index(["gene_id", "group_a", "group_b"])[out_cols]
-        )
-    else:
-        df = pd.DataFrame(columns=out_cols)
-        df.index = pd.MultiIndex.from_tuples(
-            [], names=["gene_id", "group_a", "group_b"],
-        )
+    df = pd.DataFrame(rows, columns=index_cols + out_cols)
+    df = apply_bh_per_pair(df, p_col="p_value").set_index(index_cols)[out_cols]
 
     write_uns_payload(
         gene_modality(ldata),
@@ -324,19 +209,12 @@ def dtu(
             "sample": sample,
             "min_gene_total": min_gene_total,
             "min_isoforms_per_gene": min_isoforms_per_gene,
-            "rare_isoform_threshold": rare_isoform_threshold,
-            "min_reads_per_group": min_reads_per_group,
             "allow_fractional_counts": allow_fractional_counts,
             "n_jobs": n_jobs,
         },
         tables={"results": df},
-        source_modality="transcript",
-        feature_axis="gene",
-        summary={"n_rows": int(len(df)), "n_pairs": len(pairs)},
     )
     return ldata if copy else None
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -346,15 +224,12 @@ def dtu(
 
 def _chi2_from_totals(
     counts_a: np.ndarray, counts_b: np.ndarray
-) -> Optional[dict]:
-    """Pearson χ² on the 2 × K table of per-group pooled transcript counts.
+) -> dict | None:
+    """Pearson χ² on the 2 × K table of per-group pooled counts.
 
-    Term-for-term equivalent to :func:`scipy.stats.chi2_contingency`
-    (``correction=True``, so Yates' continuity correction applies exactly
-    when the table is 2 × 2), minus SciPy's per-call dispatch overhead —
-    which dominates the runtime when the table is this small and the call
-    count is (n_genes × n_pairs). ``None`` when a row or column is empty,
-    i.e. the table carries no usable contrast.
+    Term-for-term :func:`scipy.stats.chi2_contingency` with
+    ``correction=True`` (Yates on 2 × 2), without its per-call dispatch
+    overhead. ``None`` when a row or column of the table is empty.
     """
     table = np.vstack([counts_a, counts_b])
     row = table.sum(axis=1)
@@ -368,8 +243,6 @@ def _chi2_from_totals(
         exp = np.outer(row, col) / row.sum()
         obs = table + np.clip(exp - table, -0.5, 0.5) if dof == 1 else table
         stat = float(((obs - exp) ** 2 / exp).sum())
-        # chdtrc is the ufunc chi2.sf delegates to. At one call per
-        # (gene, pair) the rv_continuous wrapper costs more than the test.
         pval = float(chdtrc(dof, stat))
     delta = counts_b / row[1] - counts_a / row[0]
     return {
@@ -379,19 +252,6 @@ def _chi2_from_totals(
     }
 
 
-def _dtu_chi2(
-    gene_counts: np.ndarray, mask_a: np.ndarray, mask_b: np.ndarray
-) -> Optional[dict]:
-    """Cell-mask front-end for :func:`_chi2_from_totals`.
-
-    Kept for :func:`sclr.tl.apa.apa_test`, which holds a (cells × sites)
-    submatrix rather than pre-pooled per-group totals.
-    """
-    return _chi2_from_totals(
-        gene_counts[mask_a].sum(axis=0), gene_counts[mask_b].sum(axis=0),
-    )
-
-
 # ---------------------------------------------------------------------------
 # method: beta_binomial (per-transcript one-vs-rest, summed)
 # ---------------------------------------------------------------------------
@@ -399,14 +259,13 @@ def _dtu_chi2(
 
 def _dtu_beta_binomial(
     gene_counts: np.ndarray, mask_a: np.ndarray, mask_b: np.ndarray
-) -> Optional[dict]:
+) -> dict | None:
     """Per-transcript BB LRTs summed into one per-gene χ² statistic.
 
-    Delegates the BB fit + LRT contribution to
-    :func:`sclr._stats._models.bb_lrt_pooled_vs_split`; the
-    statistic is the sum of LRT contributions across transcripts and the
-    degrees of freedom equal 2 × the number of contributing transcripts
-    (pooled: 2 params μ,ρ; split: 4 params μ_a,μ_b,ρ_a,ρ_b → 2 df each).
+    Each contributing transcript adds 2 df (pooled μ, ρ vs split
+    μ_a, μ_b, ρ_a, ρ_b); transcripts whose fit fails are dropped from
+    both the statistic and the df, and ``n_transcripts_tested`` reports
+    how many remain.
     """
     total_per_cell = gene_counts.sum(axis=1)
     if (total_per_cell == 0).all():
@@ -442,38 +301,25 @@ def _dtu_beta_binomial(
 # ---------------------------------------------------------------------------
 
 
+#: SCOTCH ``LRT_test`` constants: isoforms below this share of either
+#: group's reads are pooled into ``other``, and each group keeps at least
+#: this many reads after pooling.
+_RARE_ISOFORM_THRESHOLD = 0.05
+_MIN_READS_PER_GROUP = 20
+
+
 def _dtu_dirichlet_multinomial(
     gene_counts: np.ndarray, mask_a: np.ndarray, mask_b: np.ndarray,
-    *,
-    rare_isoform_threshold: float = 0.05,
-    min_reads_per_group: int = 20,
-) -> Optional[dict]:
-    """SCOTCH-flavored DM-LRT (Hu et al. 2024, ``WGLab/SCOTCH``).
+) -> dict | None:
+    """SCOTCH ``LRT_test`` (Hu et al. 2024, ``WGLab/SCOTCH``).
 
-    Steps mirror SCOTCH's ``LRT_test``:
-
-      1. Identify isoforms above ``rare_isoform_threshold`` in EITHER
-         group; pool the rest into an ``other`` column.
-      2. Require ≥ ``min_reads_per_group`` reads in EACH group.
-      3. Drop cells whose post-pooling row sum is 0.
-      4. Gene-level DM-LRT (shared α vs separate α). χ² df = K_post,
-         the post-pooling column count.
-      5. Per-transcript test: for every non-``other`` isoform i, fit
-         a 2-column DM (``[iso_i, sum(others)]``) and emit
-         ``p_transcript[i]``.
-
-    Returns a dict with ``statistic``, ``p_value``, ``effect_size``
-    (TU_diff at the most-shifted isoform), ``p_transcript_min`` (the
-    smallest per-transcript p-value across non-``other`` isoforms,
-    already Bonferroni-adjusted for the ``K-1`` within-gene tests so it
-    is BH-correctable across genes downstream), and
-    ``n_active_isoforms`` (``K_post - 1``). ``None`` if either group
-    fails the read floor.
-
-    Uses the Minka fitter in ``sclr._stats._models``; SCOTCH uses
-    L-BFGS-B. The fitters disagree in convergence speed but agree to
-    Δll < 1e-4 on the MLE; the LRT statistic is bit-stable to
-    ~1e-3 across the two fitters.
+    Isoforms below ``_RARE_ISOFORM_THRESHOLD`` of either group's reads are
+    pooled into an ``other`` column, each group must keep
+    ``_MIN_READS_PER_GROUP`` reads, zero-row cells are dropped, and the
+    gene-level DM LRT uses χ² with ``K_post`` df. ``p_transcript_min`` is
+    the smallest per-isoform ``[iso_i, rest]`` LRT p-value (2 df,
+    Bonferroni over the ``K_post − 1`` isoforms); ``effect_size`` is the
+    Δ of fitted usage at the most-shifted isoform.
     """
     counts_a_full = gene_counts[mask_a].astype(np.float64)
     counts_b_full = gene_counts[mask_b].astype(np.float64)
@@ -481,12 +327,11 @@ def _dtu_dirichlet_multinomial(
     sum_b = counts_b_full.sum(axis=0)
     total_a = float(sum_a.sum())
     total_b = float(sum_b.sum())
-    if total_a < min_reads_per_group or total_b < min_reads_per_group:
+    if total_a < _MIN_READS_PER_GROUP or total_b < _MIN_READS_PER_GROUP:
         return None
 
-    # Step 1: top isoforms in EITHER group → kept, rest → pooled "other"
-    keep = ((sum_a / total_a) >= rare_isoform_threshold) | (
-        (sum_b / total_b) >= rare_isoform_threshold
+    keep = ((sum_a / total_a) >= _RARE_ISOFORM_THRESHOLD) | (
+        (sum_b / total_b) >= _RARE_ISOFORM_THRESHOLD
     )
     if not keep.any():
         return None
@@ -498,21 +343,17 @@ def _dtu_dirichlet_multinomial(
     ])
     K_post = counts_a.shape[1]
 
-    # Step 3: drop zero-row cells
     counts_a = counts_a[counts_a.sum(axis=1) > 0]
     counts_b = counts_b[counts_b.sum(axis=1) > 0]
-    if counts_a.sum() < min_reads_per_group or counts_b.sum() < min_reads_per_group:
+    if counts_a.sum() < _MIN_READS_PER_GROUP or counts_b.sum() < _MIN_READS_PER_GROUP:
         return None
 
-    # Step 4: gene-level DM-LRT (df = K_post)
     res = dm_lrt_pooled_vs_split(counts_a, counts_b)
     if res is None:
         return None
     stat_gene = res["statistic"]
     p_gene = float(chi2.sf(stat_gene, df=K_post))
 
-    # Effect size: TU_diff at the largest-shift isoform, excluding the
-    # trailing "other" column.
     alpha_a, alpha_b = res["alpha_a"], res["alpha_b"]
     TU_a = alpha_a / max(alpha_a.sum(), 1e-300)
     TU_b = alpha_b / max(alpha_b.sum(), 1e-300)
@@ -523,13 +364,9 @@ def _dtu_dirichlet_multinomial(
         j = int(TU_diff.argmax())
         effect = float(TU_b[j] - TU_a[j])
 
-    # Step 5: per-transcript DM-LRT on the 2-column [iso_i, sum(others)]
-    # collapse, so df = 2. SCOTCH reads this collapsed test against the
-    # whole matrix's df; that is deliberately not reproduced — see
-    # tests/test_dtu_scotch_parity.py.
     p_transcript: list[float] = []
     if K_post > 2:
-        for k in range(K_post - 1):  # skip the "other" column
+        for k in range(K_post - 1):
             others = np.ones(K_post, dtype=bool)
             others[k] = False
             res_k = dm_lrt_pooled_vs_split(
@@ -540,13 +377,10 @@ def _dtu_dirichlet_multinomial(
                 float("nan") if res_k is None else float(res_k["p_value"])
             )
     else:
-        # Only one non-other isoform → the per-transcript p equals the gene p.
         p_transcript = [p_gene]
 
     finite_pt = [p for p in p_transcript if not np.isnan(p)]
     p_transcript_min = float(min(finite_pt)) if finite_pt else float("nan")
-    # Within-gene Bonferroni correction for per-transcript min-P:
-    # with K_post-1 tests, P(min < α) ≈ (K_post-1)·α under H₀.
     n_tests = K_post - 1
     if n_tests > 1 and not np.isnan(p_transcript_min):
         p_transcript_min = min(p_transcript_min * n_tests, 1.0)
@@ -570,14 +404,12 @@ def _dtu_pseudobulk_glm(
     mask_a: np.ndarray,
     mask_b: np.ndarray,
     sample_labels: np.ndarray,
-) -> Optional[dict]:
-    """Per-sample pseudobulk Poisson GLM with biological replicates.
+) -> dict | None:
+    """Per-transcript Poisson GLM on (sample, group) pseudobulks.
 
-    Cells are aggregated to pseudobulks by (sample, group); the GLM is
-    then fit on N_sample data points, not on a single 2-point saturated
-    model. Pseudobulks with no reads at this gene are dropped — their
-    ``log(total)`` offset is undefined — and at least 2 informative
-    samples must remain in each group, otherwise ``None``.
+    Pseudobulks with no reads at the gene are dropped (their log-total
+    offset is undefined); each group needs at least two left, else
+    ``None``. The per-transcript Wald statistics are summed (1 df each).
     """
     pb_a, totals_a = _pseudobulk(gene_counts, mask_a, sample_labels)
     pb_b, totals_b = _pseudobulk(gene_counts, mask_b, sample_labels)
@@ -620,16 +452,12 @@ def _dtu_pseudobulk_glm(
 def _pseudobulk(
     gene_counts: np.ndarray, mask: np.ndarray, sample_labels: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Sum a group's cells into one row per sample, dropping empty samples.
-
-    Returns ``(pseudobulk_counts, per_sample_totals)`` with samples in
-    sorted label order.
-    """
+    """Sum a group's cells per sample (sorted labels), dropping empty samples."""
     counts = gene_counts[mask]
     samples = sample_labels[mask]
-    uniq = np.unique(samples)
-    pb = np.vstack([counts[samples == s].sum(axis=0) for s in uniq]) \
-        if uniq.size else np.zeros((0, gene_counts.shape[1]))
+    uniq, codes = np.unique(samples, return_inverse=True)
+    pb = np.zeros((uniq.size, gene_counts.shape[1]))
+    np.add.at(pb, codes, counts)
     totals = pb.sum(axis=1)
     informative = totals > 0
     return pb[informative], totals[informative]

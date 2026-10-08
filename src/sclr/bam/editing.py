@@ -1,53 +1,32 @@
-"""Recover per-(cell, site) RNA-editing counts from an upstream BAM.
+"""Per-(cell, site) RNA-editing counts from an upstream BAM.
 
-For each editing site, reads are pileup-collected, grouped by
-``(cell, UMI)``, and majority-voted A vs G (or T vs C on the minus
-strand) — one molecule, one vote — then summed per (cell, site).
-
-Mirrors SiT's ``extract_editing_ratios.py::process_one_site`` (default
-per-UMI path) byte-for-byte: the vote is restricted to the target
-``(u_base, e_base)`` pair, so noise bases (N, sequencing-error C/T on a
-+ strand A→G site, etc.) do NOT participate in the vote and do NOT
-create artificial ties with the target bases. The RN filter still
-counts all BC/MAPQ-passed reads (matching sicelore-2).
+At each site the reads are grouped by (cell, UMI) and majority-voted A vs
+G (T vs C on the minus strand): one molecule, one vote. Only the two target
+bases take part in the vote; every read that passed the barcode / MAPQ
+filters still counts toward the per-molecule read total.
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Iterator
 
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
-
-from sclr.bam._resolve import resolve_bam_context
-from sclr.bam._io import open_bam
-from sclr.bam._umi import umi_majority_vote
-from sclr.bam.pileup import pileup
 from lrdata import LongData
 
-
+from sclr.bam._io import BamHandle, iter_reads, open_bam
+from sclr.bam._resolve import resolve_bam_context
+from sclr.bam._umi import umi_majority_vote
 
 VAR_EDITING_COLS: tuple[str, ...] = (
-    "chrom",
-    "pos",
-    "strand",
-    "ref_base",
-    "alt_base",
-    "gene_id",
-    "transcript_ids",
-    "region",
-    "coverage_min",
+    "chrom", "pos", "strand", "ref_base", "alt_base", "gene_id", "transcript_ids", "region", "coverage_min",
 )
 
-
-# Per-strand (unedited_base, edited_base) for A-to-I editing. APOBEC
-# C-to-U editing would use a different pair — when scLR adds C-to-U
-# support, wire this off ``sites['ref_base']`` instead of strand alone.
-_AG_STRAND_TO_BASES: dict[str, tuple[str, str]] = {
-    "+": ("A", "G"),
-    "-": ("T", "C"),
-}
+# (unedited, edited) base per strand for A-to-I editing.
+_AG_STRAND_TO_BASES: dict[str, tuple[str, str]] = {"+": ("A", "G"), "-": ("T", "C")}
 
 
 def recover_editing_from_bam(
@@ -62,269 +41,163 @@ def recover_editing_from_bam(
     min_coverage: int = 1,
     write: bool = True,
 ) -> AnnData:
-    """Walk the BAM(s) and produce / attach ``mod["editing"]``.
-
-    Algorithm (per :func:`sclr.bam.pileup.pileup` + :func:`umi_majority_vote`):
-
-      1. For each site, fetch overlapping reads.
-      2. Group reads by ``(cell, UMI)``. Each cluster votes A vs G
-         (or T vs C on minus strand) by majority.
-      3. Sum molecule votes per cell → ``edited[cell, site]`` and
-         ``unedited[cell, site]``.
-      4. Ratio = edited / (edited + unedited); NaN where total < ``min_coverage``.
+    """Count edited / unedited molecules per site and build ``mod["editing"]``.
 
     Parameters
     ----------
-    sample_col
-        Column in ``ldata.obs`` naming which BAM each cell came from.
-        Resolved against ``ldata.bams``; the default suits a
-        single-sample container.
     ldata
-        Target :class:`LongData`. Cells come from ``ldata.mod["gene"].obs_names``.
+        Container with BAM provenance; cells are ``ldata.mod["gene"].obs_names``.
     sites
-        DataFrame of editing sites with at least columns ``chrom``,
-        ``pos`` (1-based), ``strand``. Optional informational columns
+        Columns ``chrom`` / ``pos`` (1-based) / ``strand``; optional
         ``gene_id``, ``transcript_ids``, ``region``, ``ref_base``,
-        ``alt_base`` are carried through to ``var``. Row index becomes
-        ``var_names``; if missing or non-unique, a canonical
-        ``"<chrom>:<pos>:<strand>:<ref>><alt>"`` ID is synthesized.
-    cb_tag, ub_tag
-        Per-source SAM tag names: ``CB``/``UB`` for 10x;
-        ``BC``/``U8`` for sicelore-2.
-    min_mapq
-        Skip reads below this MAPQ.
-    min_reads_per_umi
-        Drop (cell, UMI) clusters with fewer than this many reads at
-        the site (sicelore-2 RN filter). RN counts ALL reads that
-        passed BC/flag/MAPQ filters, including reads with a deletion at
-        the editing position — only the *vote* is restricted to reads
-        with a callable base.
+        ``alt_base`` are carried into ``var``. A non-unique or integer
+        index is replaced by ``"<chrom>:<pos>:<strand>:<ref>><alt>"``.
+    sample_col
+        ``ldata.obs`` column naming the BAM each cell came from.
+    cb_tag, ub_tag, min_mapq, min_reads_per_umi
+        BAM tags, MAPQ floor and minimum reads per molecule.
     min_coverage
-        Cells with fewer than this many MOLECULES (edited + unedited)
-        at a site get NaN in ``.X``.
+        ``X`` is NaN where a cell holds fewer molecules than this at a site.
     write
-        When True (default), attach the resulting AnnData as
-        ``ldata.mod["editing"]`` in place. Always returns the AnnData
-        regardless.
+        Attach the result as ``ldata.mod["editing"]``.
 
     Returns
     -------
     AnnData
-        The editing modality (cells × sites). Shape ``(ldata.n_obs,
-        len(sites))``.
-
-    Raises
-    ------
-    ValueError
-        ``sites`` is missing required columns; BAM provenance is missing;
-        cell-barcode collisions in ``ldata.obs["raw_barcode"]``.
-    FileNotFoundError
-        A BAM path doesn't exist.
+        Cells x sites: ``X`` = edited / (edited + unedited),
+        ``layers["edited"]`` / ``["unedited"]`` and ``uns["recover_metrics"]``.
     """
-    if isinstance(sites, pd.DataFrame) and sites.empty:
-        raise ValueError(
-            "recover_editing_from_bam: `sites` DataFrame is empty."
-        )
+    if sites.empty:
+        msg = "`sites` is empty"
+        raise ValueError(msg)
     sites = _normalize_sites(sites)
-
     ctx = resolve_bam_context(ldata, sample_col=sample_col)
-    n_cells = ctx.n_cells
-    n_sites = len(sites)
+    strands = sites["strand"].to_numpy()
 
-    # Accumulators across BAM files (per-flowcell summation).
-    edited = sp.lil_matrix((n_cells, n_sites), dtype=np.int32)
-    unedited = sp.lil_matrix((n_cells, n_sites), dtype=np.int32)
-    metrics: dict[str, int] = {}
-
+    edited = sp.lil_matrix((ctx.n_cells, len(sites)), dtype=np.int32)
+    unedited = sp.lil_matrix((ctx.n_cells, len(sites)), dtype=np.int32)
+    metrics: dict[str, int] = defaultdict(int)
     for bam_path in ctx.paths:
         with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
-            for sp_pileup in pileup(
-                bh,
-                sites,
-                bam_bc_to_cell=ctx.bc_map_for(bam_path),
-                min_mapq=min_mapq,
+            for site_idx, evidence, read_totals, site_metrics in _pileup(
+                bh, sites, bam_bc_to_cell=ctx.bc_map_for(bam_path), min_mapq=min_mapq,
             ):
-                _accumulate_site(
-                    sp_pileup,
-                    edited=edited,
-                    unedited=unedited,
-                    cell_to_idx=ctx.cell_to_idx,
-                    min_reads_per_umi=min_reads_per_umi,
-                    metrics=metrics,
+                u_base, e_base = _AG_STRAND_TO_BASES[strands[site_idx]]
+                target = {b: {k: n for k, n in o.items() if k in (u_base, e_base)} for b, o in evidence.items()}
+                vote_counts, vote_metrics = umi_majority_vote(
+                    target, min_reads_per_umi=min_reads_per_umi, umi_read_totals=read_totals,
                 )
+                for (cell, base), n in vote_counts.items():
+                    (unedited if base == u_base else edited)[ctx.cell_to_idx[cell], site_idx] += n
+                for k, v in (*vote_metrics.items(), *site_metrics.items()):
+                    metrics[k] += v
 
-    edited_csr = sp.csr_matrix(edited)
-    unedited_csr = sp.csr_matrix(unedited)
-    total = edited_csr.astype(np.float32) + unedited_csr.astype(np.float32)
-    total_dense = np.asarray(total.todense(), dtype=np.float32)
-    edited_dense = np.asarray(edited_csr.todense(), dtype=np.float32)
+    edited_csr, unedited_csr = sp.csr_matrix(edited), sp.csr_matrix(unedited)
+    total = (edited_csr + unedited_csr).toarray().astype(np.float32)
     with np.errstate(invalid="ignore", divide="ignore"):
-        ratio = edited_dense / total_dense
-    ratio[total_dense < float(min_coverage)] = np.nan
-    ratio = ratio.astype(np.float32, copy=False)
-
-    var = _build_editing_var(sites, edited_csr, unedited_csr)
-    obs = pd.DataFrame(index=pd.Index(ctx.cells, name=None))
+        ratio = edited_csr.toarray().astype(np.float32) / total
+    ratio[total < float(min_coverage)] = np.nan
 
     adata = AnnData(
         X=ratio,
-        obs=obs,
-        var=var,
+        obs=pd.DataFrame(index=pd.Index(ctx.cells, name=None)),
+        var=_build_editing_var(sites, edited_csr, unedited_csr),
         layers={"edited": edited_csr, "unedited": unedited_csr},
     )
-    adata.uns["recover_metrics"] = metrics
-
+    adata.uns["recover_metrics"] = dict(metrics)
     if write:
         ldata.mod["editing"] = adata
     return adata
 
 
-# ---------------------------------------------------------------------------
-# Internals
-# ---------------------------------------------------------------------------
-
-
 def _normalize_sites(sites: pd.DataFrame) -> pd.DataFrame:
-    """Ensure ``sites`` has ``chrom``/``pos``/``strand`` and unique index.
-
-    Synthesizes a canonical ``"<chrom>:<pos>:<strand>:<ref>><alt>"``
-    index when the input one is non-unique. Default ref/alt: A>G.
-    Does NOT mutate the caller's frame.
-    """
+    """Typed ``chrom``/``pos``/``strand``/``ref_base``/``alt_base`` with a unique string index."""
     sites = sites.copy()
-    for col in ("chrom", "pos", "strand"):
-        if col not in sites.columns:
-            raise ValueError(
-                f"recover_editing_from_bam: `sites` missing required "
-                f"column {col!r}. Have: {list(sites.columns)!r}."
-            )
+    missing = [c for c in ("chrom", "pos", "strand") if c not in sites.columns]
+    if missing:
+        msg = f"`sites` is missing required column(s) {missing!r}"
+        raise ValueError(msg)
     sites["chrom"] = sites["chrom"].astype(str)
     sites["pos"] = sites["pos"].astype(int)
     sites["strand"] = sites["strand"].astype(str)
+    bad = ~sites["strand"].isin(list(_AG_STRAND_TO_BASES))
+    if bad.any():
+        msg = f"{int(bad.sum())} site(s) have an unparseable strand (expected '+' or '-')"
+        raise ValueError(msg)
     if "ref_base" not in sites.columns:
         sites["ref_base"] = "A"
     if "alt_base" not in sites.columns:
         sites["alt_base"] = "G"
-
-    if (not sites.index.is_unique) or sites.index.name == "":
-        sites = sites.reset_index(drop=True)
     if not sites.index.is_unique or sites.index.dtype.kind in "iu":
         sites.index = pd.Index(
-            [
-                f"{c}:{p}:{s}:{r}>{a}"
-                for c, p, s, r, a in zip(
-                    sites["chrom"],
-                    sites["pos"],
-                    sites["strand"],
-                    sites["ref_base"],
-                    sites["alt_base"],
-                )
-            ],
+            [f"{c}:{p}:{s}:{r}>{a}" for c, p, s, r, a in zip(
+                sites["chrom"], sites["pos"], sites["strand"], sites["ref_base"], sites["alt_base"], strict=False,
+            )],
             name=None,
         )
         if not sites.index.is_unique:
-            raise ValueError(
-                "recover_editing_from_bam: even the canonical site IDs "
-                "are non-unique — your sites table has duplicate "
-                "(chrom, pos, strand, ref, alt) tuples. Deduplicate first."
-            )
+            msg = "(chrom, pos, strand, ref, alt) tuples are not unique; deduplicate `sites` first"
+            raise ValueError(msg)
     return sites
 
 
-def _build_editing_var(
-    sites: pd.DataFrame,
-    edited: sp.csr_matrix,
-    unedited: sp.csr_matrix,
-) -> pd.DataFrame:
-    """Compose the ``editing.var`` DataFrame from sites + per-site totals."""
+def _build_editing_var(sites: pd.DataFrame, edited: sp.csr_matrix, unedited: sp.csr_matrix) -> pd.DataFrame:
     var = pd.DataFrame(index=pd.Index(sites.index, name=None))
-    for col in VAR_EDITING_COLS:
-        if col in sites.columns:
-            var[col] = sites[col].to_numpy()
-    var["chrom"] = sites["chrom"].to_numpy()
-    var["pos"] = sites["pos"].to_numpy()
-    var["strand"] = sites["strand"].to_numpy()
-    var["ref_base"] = sites["ref_base"].to_numpy()
-    var["alt_base"] = sites["alt_base"].to_numpy()
-    if "gene_id" not in var.columns:
-        var["gene_id"] = ""
-    if "transcript_ids" not in var.columns:
-        var["transcript_ids"] = ""
-    if "region" not in var.columns:
-        var["region"] = ""
-    # coverage_min := minimum (across cells) of (edited + unedited) per site.
-    # 0 means at least one cell had no callable molecule at this site.
-    total = edited.astype(np.int64) + unedited.astype(np.int64)
-    total_dense = np.asarray(total.todense(), dtype=np.int64)
-    var["coverage_min"] = total_dense.min(axis=0)
-    # Preserve column ordering from the contract.
-    ordered = [c for c in VAR_EDITING_COLS if c in var.columns]
-    return var[ordered]
+    for col in ("chrom", "pos", "strand", "ref_base", "alt_base"):
+        var[col] = sites[col].to_numpy()
+    for col in ("gene_id", "transcript_ids", "region"):
+        var[col] = sites[col].to_numpy() if col in sites.columns else ""
+    # minimum over cells of (edited + unedited): 0 means some cell has no callable molecule
+    var["coverage_min"] = (edited.astype(np.int64) + unedited.astype(np.int64)).toarray().min(axis=0)
+    return var[list(VAR_EDITING_COLS)]
 
 
-def _accumulate_site(
-    sp_pileup,
+def _pileup(
+    bam: BamHandle,
+    sites: pd.DataFrame,
     *,
-    edited: sp.lil_matrix,
-    unedited: sp.lil_matrix,
-    cell_to_idx: dict[str, int],
-    min_reads_per_umi: int,
-    metrics: dict[str, int],
-) -> None:
-    """Per-site: majority-vote over UMIs and write into the (cell, site) matrices.
+    bam_bc_to_cell: dict[str, str],
+    min_mapq: int = 0,
+) -> Iterator[tuple[int, dict, dict, dict]]:
+    """Per site: ``(site_idx, {(cell, umi): {base: n}}, {(cell, umi): n_reads}, metrics)``.
 
-    To match SiT's ``process_one_site`` semantics, the per-UMI evidence
-    is restricted to the strand-appropriate target pair
-    ``(u_base, e_base)`` BEFORE voting. Bases outside the pair (e.g. N
-    on a + strand A→G site, sequencing errors) are dropped and do not
-    create artificial ties with the target bases. ``umi_read_totals``
-    is untouched — the RN filter still counts every read that passed
-    BC / MAPQ / flag filters (sicelore-2 convention).
+    ``n_reads`` counts every read that passed the filters, including reads
+    with a deletion or skip at the site, which contribute no base. A site
+    whose chromosome has no BAM contig yields empty evidence and
+    ``metrics["site_skipped_no_chrom"] = 1``.
     """
-    if sp_pileup.strand not in _AG_STRAND_TO_BASES:
-        # _normalize_sites already validates strand membership, but the
-        # pileup primitive can yield empty results for unmapped chroms.
-        for k, v in sp_pileup.metrics.items():
-            metrics[k] = metrics.get(k, 0) + v
-        return
-    u_base, e_base = _AG_STRAND_TO_BASES[sp_pileup.strand]
-    site_col = sp_pileup.site_idx
-    target_bases = {u_base, e_base}
-
-    # Filter evidence to only target-pair bases. Empty (cell, umi)
-    # entries are kept so umi_majority_vote can tally them as
-    # "umi_empty" — the RN filter still counts the original read
-    # support via umi_read_totals.
-    filtered_evidence: dict[tuple[str, str], dict[str, int]] = {}
-    for key, outcomes in sp_pileup.umi_evidence.items():
-        filtered_evidence[key] = {
-            b: n for b, n in outcomes.items() if b in target_bases
-        }
-
-    vote = umi_majority_vote(
-        filtered_evidence,
-        min_reads_per_umi=min_reads_per_umi,
-        umi_read_totals=sp_pileup.umi_read_totals,
-    )
-    for (cell, base), n in vote.counts.items():
-        idx = cell_to_idx.get(cell)
-        if idx is None:
-            metrics["umi_unknown_cell"] = metrics.get("umi_unknown_cell", 0) + 1
+    cmap = bam.chrom_map(sites["chrom"].unique().tolist())
+    for site_idx, (chrom_user, pos1) in enumerate(zip(sites["chrom"], sites["pos"], strict=False)):
+        bam_chrom = cmap.get(chrom_user)
+        metrics: dict[str, int] = {}
+        if bam_chrom is None:
+            metrics["site_skipped_no_chrom"] = 1
+            yield site_idx, {}, {}, metrics
             continue
-        if base == u_base:
-            unedited[idx, site_col] += n
-        elif base == e_base:
-            edited[idx, site_col] += n
-        else:
-            # umi_majority_vote was given only target-pair outcomes;
-            # this branch is unreachable. Raise loudly so a future
-            # refactor that broadens the filter does not silently
-            # land non-target counts in the matrix.
-            raise AssertionError(
-                f"_accumulate_site: vote winner {base!r} is not in "
-                f"target pair {target_bases!r}; caller bug."
-            )
-    for k, v in vote.metrics.items():
-        metrics[k] = metrics.get(k, 0) + v
-    for k, v in sp_pileup.metrics.items():
-        metrics[k] = metrics.get(k, 0) + v
+        ref0 = int(pos1) - 1
+        evidence: dict[tuple[str, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        read_totals: dict[tuple[str, str], int] = defaultdict(int)
+        for read, cell, umi in iter_reads(
+            bam, region=(bam_chrom, ref0, ref0 + 1), bam_bc_to_cell=bam_bc_to_cell,
+            min_mapq=min_mapq, drop_no_umi=True, metrics=metrics,
+        ):
+            read_totals[(cell, umi)] += 1
+            base = _base_at_ref_pos(read, ref0)
+            if base is None:
+                metrics["reads_with_deletion_or_skip"] = metrics.get("reads_with_deletion_or_skip", 0) + 1
+                continue
+            evidence[(cell, umi)][base] += 1
+        yield site_idx, {k: dict(v) for k, v in evidence.items()}, dict(read_totals), metrics
+
+
+def _base_at_ref_pos(read, ref0: int) -> str | None:
+    """Upper-case query base aligned to 0-based ``ref0``; ``None`` at a deletion / skip or outside the read."""
+    for qpos, rpos in read.get_aligned_pairs(matches_only=True):
+        if rpos == ref0:
+            seq = read.query_sequence
+            if seq is None or qpos is None or qpos >= len(seq):
+                return None
+            return seq[qpos].upper()
+        if rpos is not None and rpos > ref0:
+            return None
+    return None

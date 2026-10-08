@@ -1,29 +1,18 @@
-"""Tests for ``sclr.bam`` pure-Python primitives.
+"""Tests for the pure-Python ``sclr.bam`` primitives (no BAM is opened).
 
-These tests don't open a BAM — they exercise:
-
-  - :func:`sclr.bam.build_chrom_map` — UCSC↔Ensembl normalization
-  - :func:`sclr.bam.build_bam_bc_to_cell` — barcode plumbing
-  - :func:`sclr.bam.umi_majority_vote` + :func:`collect_umi_evidence`
-    — UMI-level evidence aggregation
-
-The BAM-backed primitives (open_bam / iter_reads / pileup / recover_*)
-are exercised in ``test_bam_recovery.py``, which synthesizes a tiny
-BAM with pysam.
+- :func:`sclr.bam._io.build_chrom_map` — UCSC/Ensembl contig names
+- :func:`sclr.bam.build_bam_bc_to_cell` — barcode plumbing
+- :func:`sclr.bam._umi.umi_majority_vote` + ``collect_umi_evidence``
+— UMI-level evidence aggregation
 """
 
 from __future__ import annotations
 
 import pytest
 
-from sclr.bam import (
-    UmiVoteResult,
-    build_bam_bc_to_cell,
-    build_chrom_map,
-    collect_umi_evidence,
-    umi_majority_vote,
-)
-
+from sclr.bam import build_bam_bc_to_cell
+from sclr.bam._io import build_chrom_map
+from sclr.bam._umi import collect_umi_evidence, umi_majority_vote
 
 # ---------------------------------------------------------------------------
 # chrom map
@@ -116,19 +105,18 @@ class TestUmiMajorityVote:
             ("A", "U1"): {"A": 5, "G": 1},
             ("A", "U2"): {"G": 3},
         }
-        result = umi_majority_vote(evidence)
-        assert isinstance(result, UmiVoteResult)
-        assert result.counts[("A", "A")] == 1
-        assert result.counts[("A", "G")] == 1
-        assert result.metrics["umi_voted"] == 2
-        assert result.metrics["n_umis"] == 2
-        assert result.metrics.get("umi_ambiguous", 0) == 0
+        counts, metrics = umi_majority_vote(evidence)
+        assert counts[("A", "A")] == 1
+        assert counts[("A", "G")] == 1
+        assert metrics["umi_voted"] == 2
+        assert metrics["n_umis"] == 2
+        assert metrics.get("umi_ambiguous", 0) == 0
 
     def test_tie_is_ambiguous(self):
         evidence = {("A", "U1"): {"A": 2, "G": 2}}
-        result = umi_majority_vote(evidence)
-        assert result.counts == {}  # tied UMIs contribute zero counts
-        assert result.metrics["umi_ambiguous"] == 1
+        counts, metrics = umi_majority_vote(evidence)
+        assert counts == {}  # tied UMIs contribute zero counts
+        assert metrics["umi_ambiguous"] == 1
 
     def test_empty_outcomes(self):
         # A UMI cluster where every read had a deletion at the site:
@@ -138,16 +126,16 @@ class TestUmiMajorityVote:
         # and the UMI hits the `min_reads_per_umi` filter first.
         evidence = {("A", "U1"): {}}
         rn = {("A", "U1"): 4}
-        result = umi_majority_vote(evidence, umi_read_totals=rn)
-        assert result.counts == {}
-        assert result.metrics["umi_empty"] == 1
+        counts, metrics = umi_majority_vote(evidence, umi_read_totals=rn)
+        assert counts == {}
+        assert metrics["umi_empty"] == 1
 
     def test_min_reads_per_umi_filters(self):
         # RN = 2 (sum of outcome counts); min=3 rejects.
         evidence = {("A", "U1"): {"A": 1, "G": 1}}
-        r = umi_majority_vote(evidence, min_reads_per_umi=3)
-        assert r.metrics["umi_below_min_reads"] == 1
-        assert r.counts == {}
+        counts, metrics = umi_majority_vote(evidence, min_reads_per_umi=3)
+        assert metrics["umi_below_min_reads"] == 1
+        assert counts == {}
 
     def test_external_rn_counts_deletion_toward_min_reads(self):
         # Two reads have callable bases (1 A, 1 G — tied → ambiguous WITHOUT
@@ -156,9 +144,9 @@ class TestUmiMajorityVote:
         # survives the RN filter, then the tie produces ambiguous.
         evidence = {("A", "U1"): {"A": 1, "G": 1}}
         rn = {("A", "U1"): 3}
-        r = umi_majority_vote(evidence, min_reads_per_umi=3, umi_read_totals=rn)
-        assert r.metrics.get("umi_below_min_reads", 0) == 0
-        assert r.metrics["umi_ambiguous"] == 1
+        _counts, metrics = umi_majority_vote(evidence, min_reads_per_umi=3, umi_read_totals=rn)
+        assert metrics.get("umi_below_min_reads", 0) == 0
+        assert metrics["umi_ambiguous"] == 1
 
     def test_collect_umi_evidence_skips_empty_umi(self):
         # Reads with empty UMI tag MUST NOT be counted.

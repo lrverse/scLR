@@ -1,20 +1,12 @@
-"""Highly variable isoforms — long-read analog of ``sc.pp.highly_variable_genes``.
-
-Ranks transcripts by per-gene compositional variance (i.e. how much the
-proportion of that transcript varies across cells, normalized within
-its gene's transcript set). Eligible transcripts come from genes whose
-total expression exceeds ``min_mean_gene_count`` per cell on average.
-"""
+"""Highly variable isoforms."""
 
 from __future__ import annotations
 
-from typing import Literal, Optional
-
 import numpy as np
-import scipy.sparse as sp
-
+import pandas as pd
 from lrdata import LongData
-from sclr._resolvers import gene_modality, resolve_gene_groups, resolve_modality
+
+from sclr._resolvers import dense_matrix, gene_modality, resolve_gene_groups
 from sclr._stats._usage import nan_undetected_composition
 
 
@@ -25,165 +17,61 @@ def highly_variable_isoforms(
     layer: str = "proportion",
     n_top: int = 2000,
     min_mean_gene_count: int = 5,
-    method: Literal["compositional_variance", "dispersion"] = "compositional_variance",
     copy: bool = False,
-) -> Optional[LongData]:
-    """Identify highly variable transcripts (HVI).
+) -> LongData | None:
+    """Rank transcripts by the variance of their within-gene proportion across cells.
 
-    Writes two columns onto ``mod[modality].var``:
-
-    ``var['hvi_rank']`` (int64)
-        ``0`` for the most variable transcript, ascending; ``-1`` for
-        every transcript that is not selected (ineligible, or below the
-        ``n_top`` cut).
-    ``var['highly_variable']`` (bool)
-        ``hvi_rank >= 0``. At most ``n_top`` entries are True — fewer
-        when the eligibility filter leaves fewer candidates.
-
-    Nothing is written to ``uns``; this is a ``pp`` annotation step, not
-    a ``tl`` result payload.
-
-    Ranking is **fully deterministic**: scores are sorted with a stable
-    descending sort, so ties break by ascending ``var`` position and the
-    same input always yields the same selection. No randomness is
-    involved and no seed is needed.
+    Cells in which a transcript's gene is undetected are excluded from
+    its variance; a transcript observed in no cell ranks last.
 
     Parameters
     ----------
     ldata
-        Target container; ``mod[modality]`` is scored.
+        Target container.
     modality
-        Modality to score.
+        Modality to score; its ``var["gene_id"]`` groups features by gene.
     layer
-        Layer to score on. Default ``"proportion"`` — assumes
-        :func:`pp.normalize_proportion` has been run. Used by
-        ``method="compositional_variance"`` only; ``"dispersion"``
-        always reads ``.X``.
+        Composition layer written by :func:`normalize_proportion`.
     n_top
-        Keep this many top-ranked transcripts as ``highly_variable=True``.
+        Number of transcripts flagged ``highly_variable``.
     min_mean_gene_count
-        Eligibility filter: a transcript is considered only if its gene's
-        mean total count per cell (in the gene modality, if available) is
-        ``>= min_mean_gene_count``. Set to ``0`` to disable. Requires a
-        ``gene`` modality.
-    method
-        - ``"compositional_variance"`` (default): rank by per-transcript
-          variance of the ``proportion`` layer values across cells.
-        - ``"dispersion"``: rank by variance / mean of raw counts on the
-          transcript modality.
+        Only transcripts whose gene has at least this mean count per cell
+        in ``mod["gene"]`` are eligible; ``0`` disables the filter.
     copy
-        ``False`` (default) annotates in place and returns ``None``;
-        ``True`` deep-copies first and returns the annotated copy,
-        leaving the input untouched.
+        Return a modified copy instead of mutating in place.
 
-    NaN semantics
-    -------------
-    ``compositional_variance`` expects a **per-gene composition** layer
-    (what :func:`sclr.pp.normalize_proportion` writes). That layer stores
-    ``0.0``, not NaN, where a cell never detected the gene, so the zeros
-    are decoded back to NaN — via
-    :func:`sclr._stats._usage.nan_undetected_composition` — before
-    anything is scored. Without that step a transcript's variance would
-    be driven by how often its gene is undetected instead of by how
-    variable its usage is among the cells that saw it.
-
-    Variance is then taken with :func:`numpy.nanvar`, i.e.
-    **pairwise-complete per feature**:
-    each transcript is scored on however many cells actually observed
-    it, with no shared-cell requirement across transcripts and no
-    penalty for being observed in few cells. A transcript observed in
-    **zero** cells has no variance to speak of; it is scored ``-inf`` and
-    ranks last, so it can only be selected when ``n_top`` exceeds the
-    number of features with any observation at all. (Scoring it ``NaN``
-    and sorting naively would rank it *first*, since NaN sorts to the
-    end of an ascending sort and the order is then reversed.)
-
-    Raises
-    ------
-    ValueError
-        ``modality`` absent; ``layer`` missing; ``method`` unknown; or
-        the gene_id mapping does not cover the scored modality.
+    Returns
+    -------
+    ``None`` (or the copy); writes ``var["hvi_rank"]`` (0 = most variable,
+    -1 = not selected) and ``var["highly_variable"]``.
     """
     if copy:
         ldata = ldata.copy()
-    adata = resolve_modality(ldata, modality)
-    gene_modality_for_filter = gene_modality(ldata) if min_mean_gene_count > 0 else None
+    ad = ldata.require(modality)
+    if layer not in ad.layers:
+        msg = f"layer {layer!r} not found on mod[{modality!r}]; run pp.normalize_proportion first"
+        raise ValueError(msg)
+    arr = nan_undetected_composition(
+        dense_matrix(ad.layers[layer]),
+        resolve_gene_groups(ad),
+    )
+    observed = ~np.isnan(arr).all(axis=0)
+    scores = np.full(ad.n_vars, -np.inf)
+    scores[observed] = np.nanvar(arr[:, observed], axis=0)
 
-    if method == "compositional_variance":
-        if layer not in adata.layers:
-            raise ValueError(
-                f"pp.highly_variable_isoforms: layer {layer!r} not found "
-                f"(have: {sorted(adata.layers)}). Run "
-                "pp.normalize_proportion(...) first."
-            )
-        L = adata.layers[layer]
-        # The layer stores 0.0 where a cell never detected the gene. Left
-        # as-is those zeros enter the variance as real observations, so a
-        # transcript's score would track how often its gene is undetected
-        # rather than how variable its usage is.
-        arr = nan_undetected_composition(
-            L.toarray() if sp.issparse(L) else np.asarray(L),
-            resolve_gene_groups(adata),
-            caller=f"pp.highly_variable_isoforms(layer={layer!r})",
-        )
-        unobserved = np.isnan(arr).all(axis=0)
-        if unobserved.any():
-            scores = np.full(adata.n_vars, -np.inf, dtype=np.float64)
-            scores[~unobserved] = np.nanvar(arr[:, ~unobserved], axis=0)
-        else:
-            scores = np.nanvar(arr, axis=0)
-    elif method == "dispersion":
-        X = adata.X.toarray() if sp.issparse(adata.X) else np.asarray(adata.X)
-        means = X.mean(axis=0)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            scores = np.where(means > 0, X.var(axis=0) / means, 0.0)
-    else:
-        raise ValueError(
-            f"pp.highly_variable_isoforms: method={method!r} unknown."
+    eligible = np.ones(ad.n_vars, dtype=bool)
+    if min_mean_gene_count > 0:
+        gene = gene_modality(ldata)
+        gene_mean = pd.Series(np.asarray(gene.X.mean(axis=0)).ravel(), index=gene.var_names)
+        eligible = (
+            gene_mean.reindex(ad.var["gene_id"].astype(str)).fillna(0.0).to_numpy()
+            >= min_mean_gene_count
         )
 
-    eligible = np.ones(adata.n_vars, dtype=bool)
-    if min_mean_gene_count > 0 and gene_modality_for_filter is not None:
-        # Resolve gene_id mapping with the same priority as
-        # pp.aggregate_tx_to_gene / pp.normalize_proportion:
-        # prefer tx.var['gene_id'], else fall back to catalog.
-        if "gene_id" in adata.var.columns:
-            tx_gene_map = adata.var["gene_id"].astype(str)
-        else:
-            from sclr._resolvers import resolve_tx_gene_mapping
-
-            tx_gene_map = resolve_tx_gene_mapping(
-                ldata, caller="pp.highly_variable_isoforms"
-            )
-            if not tx_gene_map.index.equals(adata.var_names):
-                raise ValueError(
-                    "pp.highly_variable_isoforms: the catalog gene_id fallback "
-                    "is indexed by mod['transcript'].var_names and does not "
-                    f"describe modality {modality!r}; the eligibility filter "
-                    "would be misaligned. Add a 'gene_id' column to "
-                    f"mod[{modality!r}].var, or pass min_mean_gene_count=0."
-                )
-        gene = gene_modality_for_filter
-        gene_means = (
-            np.asarray(gene.X.sum(axis=0)).ravel() / max(gene.n_obs, 1)
-            if sp.issparse(gene.X)
-            else np.asarray(gene.X).sum(axis=0) / max(gene.n_obs, 1)
-        )
-        gene_mean_lookup = dict(zip(gene.var_names, gene_means))
-        eligible = tx_gene_map.map(
-            lambda g: gene_mean_lookup.get(g, 0.0) >= min_mean_gene_count
-        ).to_numpy()
-
-    rank = np.full(adata.n_vars, -1, dtype=np.int64)
-    eligible_idx = np.where(eligible)[0]
-    if len(eligible_idx) > 0:
-        order = np.argsort(-scores[eligible_idx], kind="stable")
-        top = eligible_idx[order][:n_top]
-        rank[top] = np.arange(top.size)
-
-    adata.var["hvi_rank"] = rank
-    adata.var["highly_variable"] = rank >= 0
-
-    if copy:
-        return ldata
-    return None
+    rank = np.full(ad.n_vars, -1, dtype=np.int64)
+    idx = np.flatnonzero(eligible)
+    top = idx[np.argsort(-scores[idx], kind="stable")][:n_top]
+    rank[top] = np.arange(top.size)
+    ad.var["hvi_rank"] = rank
+    ad.var["highly_variable"] = rank >= 0
+    return ldata if copy else None

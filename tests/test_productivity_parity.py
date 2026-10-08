@@ -1,5 +1,6 @@
-"""Oracle parity tests for :func:`sclr.core.productivity.predict_productivity`
-against the canonical FLAIR ``predictProductivity.py``
+"""Oracle parity tests for :func:`sclr.core.productivity.predict_productivity` against FLAIR.
+
+The canonical reference is FLAIR's ``predictProductivity.py``
 (``github.com/BrooksLabUCSC/flair`` ``src/flair/predictProductivity.py``).
 
 Two layers:
@@ -11,12 +12,11 @@ Two layers:
    transcribed line-by-line from FLAIR's ``predictProductivity.py``
    so that a future reviewer can diff them against the upstream.
 
-2. **End-to-end fixture parity** — covers the cases that motivated
-   the rewrite: small downstream exons where the previous
-   "distance to LAST junction" heuristic disagreed with FLAIR's
+2. **End-to-end fixture parity** — small downstream exons where a
+   "distance to the last junction" rule disagrees with FLAIR's
    per-exon walk; the second-to-last-exon ≤ 55-nt PRO branch; the
-   strictly-3rd-to-last-or-earlier always-PTC branch; single-exon
-   PRO; minus-strand variants.
+   3rd-to-last-or-earlier always-PTC branch; single-exon PRO;
+   minus-strand variants.
 """
 
 from __future__ import annotations
@@ -28,11 +28,10 @@ import scipy.sparse as sp
 
 from sclr import TranscriptCatalog
 from sclr.tl.productivity import (
-    predict_productivity,
     _flair_ptc_rule,
     _orf_end_mrna_position,
+    predict_productivity,
 )
-
 
 # ===========================================================================
 # Oracle: line-by-line port of FLAIR's checkPTC
@@ -40,9 +39,9 @@ from sclr.tl.productivity import (
 
 
 def _flair_checkPTC_oracle(orfEndPos, exonSizes, maxdistfromexonedge=55):
-    """Direct port of ``predictProductivity.checkPTC`` simplified for the
-    no-fusion no-NMD-exception case (those branches are out of scope for
-    scLR catalog-only operation).
+    """Port ``predictProductivity.checkPTC`` for the no-fusion, no-NMD-exception case.
+
+    Those branches are out of scope for scLR catalog-only operation.
 
     Inputs:
       orfEndPos : mRNA position immediately after the stop codon
@@ -114,8 +113,11 @@ class TestFlairPtcByteParity:
         ) == "PTC"
 
     def test_earlier_exon_always_ptc(self):
-        """Stop in 3rd-to-last or earlier exon → always PTC even with
-        zero distance to next junction (FLAIR's ``num < n-2`` short circuit)."""
+        """A stop in the 3rd-to-last or an earlier exon is always PTC.
+
+        Even with zero distance to the next junction (FLAIR's ``num < n-2``
+        short circuit).
+        """
         # 4 exons, stop at end of exon 0 → dist=0 to next junction, but
         # num=0 < n-2=2 → PTC.
         assert _flair_ptc_rule(
@@ -141,8 +143,8 @@ def _make_cat(*, transcripts, exons, cds=None):
         })
     genes_df = pd.DataFrame(gene_rows).set_index("gene_id")
     juncs = []
-    for tx_id, sub in ex_df.groupby("tx_id"):
-        sub = sub.sort_values("start")
+    for tx_id, grp in ex_df.groupby("tx_id"):
+        sub = grp.sort_values("start")
         s = sub["start"].astype(int).tolist()
         e = sub["end"].astype(int).tolist()
         ch = sub["chrom"].iloc[0]
@@ -189,21 +191,11 @@ def _cds_for(tx_id, chrom, strand, *intervals):
 
 
 class TestEndToEndProductivity:
-    def test_small_downstream_exon_disagrees_with_old_heuristic(self):
-        """The motivating case for the rewrite.
+    def test_small_downstream_exon_is_ptc(self):
+        """Exon sizes [200, 30, 30, 200] with the stop deep in exon 0 are PTC under FLAIR's walk.
 
-        Build a +strand transcript with exon sizes [200, 30, 30, 200].
-        Place the stop codon deep in exon 0 (5'-most). A simple
-        distance-only rule asks "is L − S > 55?". Here L = 260 (end of exon
-        2 = last junction position), and a stop in exon 0 yields
-        L − S = 260 − (deep in 200) which is around 60-200 depending
-        on placement — sometimes PRO. FLAIR, by contrast, sees
-        num=0 < n − 2 = 2 and always returns PTC.
-
-        Concretely: CDS that ends at genomic 250 (well inside exon 0;
-        last coding base 50 nt before its 3' end), stop ~ position 5
-        nt downstream of the CDS end. By FLAIR's rule the stop is
-        in exon 0 → always PTC.
+        A distance-to-last-junction rule can call this PRO; FLAIR's walk
+        sees num=0 < n - 2 and returns PTC.
         """
         # Exons in genomic order (+ strand): 100..299, 500..529, 700..729, 900..1099
         # mRNA order is the same on + strand. mRNA sizes: 200, 30, 30, 200.
@@ -227,8 +219,7 @@ class TestEndToEndProductivity:
         )
 
     def test_second_to_last_with_short_distance_is_pro(self):
-        """Stop ≤ 55 nt upstream of the next junction in the second-to-last
-        exon → PRO."""
+        """A stop ≤ 55 nt upstream of the next junction in the second-to-last exon is PRO."""
         transcripts = [
             {"tx_id": "T", "gene_id": "G", "chrom": "chr1",
              "start": 100, "end": 1099, "strand": "+",
@@ -250,8 +241,7 @@ class TestEndToEndProductivity:
         assert s["T"] == "PRO"
 
     def test_minus_strand_round_trip(self):
-        """Minus-strand parity: CDS on the - strand with the same
-        topology should classify the same as the + strand mirror."""
+        """A CDS on the - strand classifies the same as its + strand mirror."""
         transcripts = [
             {"tx_id": "Tm", "gene_id": "G", "chrom": "chr1",
              "start": 100, "end": 1099, "strand": "-",
@@ -275,8 +265,10 @@ class TestEndToEndProductivity:
         assert s["Tm"] == "PTC"
 
     def test_single_exon_with_full_cds(self):
-        """Single-exon transcript whose CDS occupies the entire exon —
-        the no-3'-UTR pathological case. Must be PRO."""
+        """A single-exon transcript whose CDS occupies the entire exon is PRO.
+
+        This is the no-3'-UTR pathological case.
+        """
         transcripts = [
             {"tx_id": "Tm", "gene_id": "G", "chrom": "chr1",
              "start": 100, "end": 200, "strand": "+",
@@ -300,37 +292,26 @@ class TestEndToEndProductivity:
         assert s["T"] == "NGO"
 
     def test_orf_end_uses_stop_codon_offset(self):
-        """The +3 shift to skip past the stop codon must land us in the
-        next exon when the CDS ends right at an internal exon's 3' edge.
+        """A CDS ending at the last base of exon 0 (100..200) gives orf_end = 104.
 
-        + strand exons (100..200), (500..600). CDS ends at 200 (last base
-        of exon 0). With +3 shift, the orf-end falls 3 nt into exon 1 at
-        mRNA position cum(exon0)+3 = 101+3 = 104.
+        The stop codon sits 3 nt into exon 1, so orf_end = 101 + 3.
         """
-        # exons (100..200), (500..600)
-        ex_df = pd.DataFrame([
-            {"start": 100, "end": 200, "strand": "+"},
-            {"start": 500, "end": 600, "strand": "+"},
-        ])
-        cds_df = pd.DataFrame([
-            {"start": 150, "end": 200, "strand": "+"},
-        ])
-        pos = _orf_end_mrna_position(strand="+", exons=ex_df, cds=cds_df)
-        # exon0 length 101, +3 places at 101+3 = 104.
+        pos = _orf_end_mrna_position(
+            strand="+",
+            exon_starts=np.array([100, 500]), exon_ends=np.array([200, 600]),
+            cds_starts=np.array([150]), cds_ends=np.array([200]),
+        )
         assert pos == 104
 
     def test_minus_strand_orf_end_uses_offset(self):
-        ex_df = pd.DataFrame([
-            {"start": 100, "end": 200, "strand": "-"},
-            {"start": 500, "end": 600, "strand": "-"},
-        ])
-        cds_df = pd.DataFrame([
-            {"start": 150, "end": 200, "strand": "-"},
-        ])
-        pos = _orf_end_mrna_position(strand="-", exons=ex_df, cds=cds_df)
-        # On - strand mRNA order is reversed (exon 500..600 → mRNA 0..100,
-        # exon 100..200 → mRNA 101..201). Last coding base at genomic 150
-        # lands at mRNA position 101 + (200 - 150) = 151. orf_end is
-        # 151 + 4 = 155 (1 past the last coding base + 3 for the stop
-        # codon length).
+        """On the - strand the same CDS gives orf_end = 155.
+
+        The mRNA runs 500..600 then 100..200; the last coding base (genomic
+        150) is mRNA 101 + (200 - 150) = 151, so orf_end = 151 + 4.
+        """
+        pos = _orf_end_mrna_position(
+            strand="-",
+            exon_starts=np.array([100, 500]), exon_ends=np.array([200, 600]),
+            cds_starts=np.array([150]), cds_ends=np.array([200]),
+        )
         assert pos == 155

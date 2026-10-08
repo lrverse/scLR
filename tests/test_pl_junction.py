@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import matplotlib
 
-matplotlib.use("Agg")  # noqa: E402
+matplotlib.use("Agg")
 
-import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
-import sclr.pl as pl
-import sclr.pp as pp
-from sclr import LongData, TranscriptCatalog
-
+from sclr import LongData, TranscriptCatalog, pl, pp
 
 # Reuse the same SE-yielding GTF as test_pp_psi.py
 _SE_GTF = """\
@@ -37,8 +34,8 @@ def ldata_with_junction(tmp_path):
     """
     import mudata
     import pandas as pd
-    from anndata import AnnData
     import scipy.sparse as sp
+    from anndata import AnnData
 
 
     gtf = tmp_path / "se.gtf"
@@ -84,8 +81,7 @@ def ldata_with_junction(tmp_path):
 
 class TestSashimi:
     def test_returns_ggplot(self, ldata_with_junction):
-        from ggplot2_py.plot import GGPlot
-        from ggplot2_py.plot import ggplot_build
+        from ggplot2_py.plot import GGPlot, ggplot_build
         p = pl.sashimi(
             ldata_with_junction, gene="G1", groupby="cluster",
             min_junction_reads=0,
@@ -95,8 +91,7 @@ class TestSashimi:
         assert any((d is not None and not d.empty) for d in built.data)
 
     def test_arc_layer_present(self, ldata_with_junction):
-        # sashimi is now arcs-only (gene-model composition lives in pl.browser);
-        # the GeomJunction layer should be present and faceted by group.
+        # arcs only; the gene model is composed by pl.browser
         from ggplot2_py.plot import ggplot_build
         p = pl.sashimi(
             ldata_with_junction, gene="G1", groupby="cluster",
@@ -104,6 +99,20 @@ class TestSashimi:
         )
         built = ggplot_build(p)
         assert len(built.data) >= 1
+
+    def test_arcs_span_the_intron_half_open(self, ldata_with_junction):
+        import pandas as pd
+
+        from sclr.pl.junction import _junction_df
+
+        cat = ldata_with_junction.catalog
+        counts = pd.DataFrame(
+            np.ones((1, cat.junctions.shape[0])), index=["A"], columns=cat.junctions.index,
+        )
+        df = _junction_df(cat, counts, min_junction_reads=0)
+        junctions = cat.junctions.loc[df["junction"]]
+        assert (df["xstart"].to_numpy() == junctions["start"].to_numpy()).all()
+        assert (df["xend"].to_numpy() == junctions["end"].to_numpy() + 1).all()
 
     def test_no_junctions_for_gene_raises(self, ldata_with_junction):
         # filter at unreachable threshold so nothing passes
@@ -117,13 +126,8 @@ class TestSashimi:
         ld = LongData(
             {"gene": gene_adata, "transcript": tx_adata}, catalog=minimal_catalog
         )
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="modality 'junction' not present"):
             pl.sashimi(ld, gene="ENSG00000000", groupby="cluster")
-
-    # NOTE: the `normalize=` and `track_kwargs=` params were removed in the
-    # grammar rebuild (D7). Per-group arc height now uses GeomJunction's
-    # height_by="count" (per-facet max), and tracks composition moved to
-    # pl.browser — so those two matplotlib-era tests are retired.
 
 
 # ===========================================================================
@@ -133,8 +137,7 @@ class TestSashimi:
 
 class TestJunctionArc:
     def test_returns_ggplot(self, ldata_with_junction):
-        from ggplot2_py.plot import GGPlot
-        from ggplot2_py.plot import ggplot_build
+        from ggplot2_py.plot import GGPlot, ggplot_build
         p = pl.junction_arc(
             ldata_with_junction, region="chr1:100-1000",
             groupby="cluster", min_junction_reads=0,
@@ -172,7 +175,7 @@ class TestPsiMatrix:
 
     def test_grouped_mean(self, ldata_with_junction):
         ax = pl.psi_matrix(
-            ldata_with_junction, event_type=None, group_by="cluster",
+            ldata_with_junction, event_type=None, groupby="cluster",
             n_top=10, show=False,
         )
         # n_groups = 2 → 2 rows in heatmap
@@ -181,7 +184,7 @@ class TestPsiMatrix:
 
     def test_grouped_events_by_groups_orientation(self, ldata_with_junction):
         ax = pl.psi_matrix(
-            ldata_with_junction, event_type=None, group_by="cluster",
+            ldata_with_junction, event_type=None, groupby="cluster",
             orientation="events_by_groups", n_top=10, show=False,
         )
         assert [t.get_text() for t in ax.get_xticklabels()] == ["A", "B"]
@@ -194,7 +197,7 @@ class TestPsiMatrix:
 
     def test_no_event_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="modality 'event' not present"):
             pl.psi_matrix(ld, show=False)
 
     def test_unknown_event_type_raises(self, ldata_with_junction):

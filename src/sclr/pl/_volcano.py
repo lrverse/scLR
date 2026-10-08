@@ -1,139 +1,113 @@
-"""Shared volcano-plot internals for ``pl.dtu_volcano`` / ``pl.apa_volcano``.
+"""Volcano drawing shared by the volcano panels, and the category-coloured scatter under it.
 
-A volcano panel has the same shape regardless of which upstream test
-produced it: effect size on x, ``-log10(pvalue)`` on y, five categorical
-colors, optional threshold lines, optional point labels. The differences
-between :func:`sclr.tl.dtu` and :func:`sclr.tl.apa_test` (and any future
-test producing a ``(feature_id, group_a, group_b)`` result table with
-effect + p columns) live in the **fetch** stage, which is
-:func:`sclr._resolvers.read_uns_payload`. This module owns the drawing
-plus the two steps that operate on the fetched table itself —
-:func:`select_pair` and :func:`validate_columns`.
+The volcano is used by ``dtu_volcano`` / ``apa_volcano`` / ``utr3_volcano`` /
+``isoform_diversity_volcano`` / ``differential_variability_volcano``; the
+``ir_*`` panels reuse the scatter.
 
-This module is private; consumers import from ``sclr.pl._volcano``.
+Fetching the result table is :func:`sclr._resolvers.read_uns_payload`'s job;
+this module takes the table.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Literal, Optional, Sequence
+from collections.abc import Sequence
 
 import numpy as np
 import pandas as pd
+from lrdata import LongData
 from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 
-from sclr.pl._palettes import PaletteSpec, resolve_palette
-from sclr.pl._utils import draw_threshold_lines
+from sclr._resolvers import read_uns_payload
+from sclr.pl._palettes import resolve_palette
+from sclr.pl._utils import draw_threshold_lines, place_labels
 
-# Drawing order = list order, so NS is drawn first (bottom) and
-# "up"/"down" last (on top). The legend reverses this so the
-# meaningful categories appear first.
-DEFAULT_CATEGORY_ORDER: tuple[str, ...] = (
-    "NS",
-    "p_only",
-    "effect_only",
-    "down",
-    "up",
-)
+# Drawing order: NS first (bottom), up/down last (top); the legend is reversed.
+CATEGORY_ORDER: tuple[str, ...] = ("NS", "p_only", "effect_only", "down", "up")
 
-LabelBy = Literal["combined", "p", "effect"]
+_PRETTY = {
+    "NS": "NS",
+    "p_only": "p < α only",
+    "effect_only": "|effect| only",
+    "down": "down",
+    "up": "up",
+}
 
 
 def select_pair(
     df: pd.DataFrame,
-    group_a: Optional[str],
-    group_b: Optional[str],
-    *,
-    caller: str,
+    group_a: str | None,
+    group_b: str | None,
 ) -> tuple[pd.DataFrame, str, str]:
-    """Slice a per-pair result table down to one ``(group_a, group_b)``.
+    """Slice a per-contrast result table down to one ``(group_a, group_b)``.
 
-    ``tl`` writes one row per feature *per contrast*, so a result table
-    holding several contrasts cannot be plotted as a single panel. The
-    pair is taken from the index levels ``group_a`` / ``group_b``; any
-    further level (``gene_id``, ``event_id``, …) is ignored when
-    enumerating the available pairs.
-
-    Passing neither group auto-selects when exactly one contrast is
-    present, which is the common case and keeps the call short. Passing
-    only one of the two is rejected rather than guessed at.
-
-    Parameters
-    ----------
-    df
-        Result table indexed by at least ``group_a`` and ``group_b``.
-    group_a, group_b
-        The contrast to plot, or both ``None`` to auto-select.
-    caller
-        Public function name to prefix errors with.
+    Both ``None`` auto-selects when exactly one contrast is present.
 
     Returns
     -------
-    ``(subset, group_a, group_b)`` — the subset has the two group levels
-    dropped.
+    ``(subset, group_a, group_b)`` with the two group levels dropped.
     """
     pair_levels = ("group_a", "group_b")
     if not all(lvl in df.index.names for lvl in pair_levels):
-        raise ValueError(
-            f"{caller}: results index must have levels {pair_levels}; "
-            f"got {df.index.names}."
-        )
+        msg = f"results index must have levels {pair_levels}; got {df.index.names}."
+        raise ValueError(msg)
     extra = [n for n in df.index.names if n not in pair_levels]
     available = df.index.droplevel(extra).unique().tolist()
 
     if group_a is None and group_b is None:
         if len(available) != 1:
-            raise ValueError(
-                f"{caller}: multiple group pairs in results "
-                f"({len(available)}); pass group_a= and group_b= to "
-                f"disambiguate. Available pairs: {available[:6]}..."
+            msg = (
+                f"multiple group pairs in results ({len(available)}); pass "
+                f"group_a= and group_b=. Available pairs: {available[:6]}..."
             )
+            raise ValueError(msg)
         ga, gb = available[0]
     elif group_a is None or group_b is None:
-        raise ValueError(
-            f"{caller}: pass BOTH group_a and group_b, or neither "
-            "(in which case the pair is auto-detected when unique)."
-        )
+        msg = "pass BOTH group_a and group_b, or neither."
+        raise ValueError(msg)
     else:
         ga, gb = group_a, group_b
         if (ga, gb) not in available:
-            raise ValueError(
-                f"{caller}: pair ({ga!r}, {gb!r}) not in results. "
-                f"Available pairs: {available[:6]}..."
-            )
-
+            msg = f"pair ({ga!r}, {gb!r}) not in results. Available pairs: {available[:6]}..."
+            raise ValueError(msg)
     return df.xs((ga, gb), level=pair_levels), ga, gb
 
 
-def validate_columns(
-    sub: pd.DataFrame, pvalue_col: str, effect_col: str, *, caller: str
-) -> None:
-    """Raise if the per-pair sub-table lacks ``pvalue_col`` or ``effect_col``."""
+def validate_columns(sub: pd.DataFrame, pvalue_col: str, effect_col: str) -> None:
+    """Raise if ``sub`` lacks ``pvalue_col`` or ``effect_col``."""
     missing = [c for c in (pvalue_col, effect_col) if c not in sub.columns]
     if missing:
-        raise ValueError(
-            f"{caller}: result columns missing: {missing!r}; "
-            f"available: {sorted(sub.columns)}."
-        )
+        msg = f"result columns missing: {missing!r}; available: {sorted(sub.columns)}."
+        raise ValueError(msg)
 
 
-def neg_log10_safe(p: np.ndarray) -> np.ndarray:
-    """``-log10(p)`` with safe handling of zeros / NaNs.
+def pair_table(
+    ldata: LongData,
+    key: str,
+    *,
+    modality: str,
+    group_a: str | None,
+    group_b: str | None,
+    pvalue_col: str,
+    effect_col: str,
+) -> tuple[pd.DataFrame, str, str]:
+    """One ``(group_a, group_b)`` slice of ``mod[modality].uns[key]['tables']['results']``."""
+    _, df = read_uns_payload(ldata, key, modality=modality)
+    if df.empty:
+        msg = f"mod[{modality!r}].uns[{key!r}]['results'] is empty; nothing to plot."
+        raise ValueError(msg)
+    sub, ga, gb = select_pair(df, group_a, group_b)
+    validate_columns(sub, pvalue_col, effect_col)
+    return sub, ga, gb
 
-    Exact zeros are mapped to the smallest non-zero ``p`` value among the
-    input so they remain finite and plot at the top of the panel. NaN
-    inputs propagate (the caller is expected to mask them out).
-    """
-    p_safe = np.asarray(p, dtype=float).copy()
+
+def neg_log10(p: np.ndarray) -> np.ndarray:
+    """``-log10(p)``; exact zeros take the smallest non-zero ``p``, NaN propagates."""
+    p_safe = np.asarray(p, dtype=float)
     with np.errstate(invalid="ignore"):
         nz = p_safe > 0
-    if not nz.any():
-        p_floor = np.finfo(float).tiny
-    else:
-        p_floor = p_safe[nz].min()
-    p_safe = np.where(p_safe > 0, p_safe, p_floor)
-    return -np.log10(p_safe)
+    p_floor = p_safe[nz].min() if nz.any() else np.finfo(float).tiny
+    return -np.log10(np.where(nz, p_safe, p_floor))
 
 
 def categorize(
@@ -143,10 +117,9 @@ def categorize(
     pvalue_thresh: float,
     effect_thresh: float,
 ) -> np.ndarray:
-    """Return per-row category labels (object array) from the 5-bucket scheme."""
-    abs_eff = np.abs(eff)
+    """Per-row category (object array) from the 5-bucket scheme."""
     sig_p = p < pvalue_thresh
-    big_eff = abs_eff >= effect_thresh
+    big_eff = np.abs(eff) >= effect_thresh
     cats = np.full(eff.shape, "NS", dtype=object)
     cats[sig_p & ~big_eff] = "p_only"
     cats[~sig_p & big_eff] = "effect_only"
@@ -155,162 +128,81 @@ def categorize(
     return cats
 
 
-def validate_category_order(
-    category_order: Sequence[str], *, caller: str,
-) -> None:
-    """Raise unless ``category_order`` is a permutation of the canonical 5."""
-    seen = set(category_order)
-    expected = set(DEFAULT_CATEGORY_ORDER)
-    if seen != expected:
-        raise ValueError(
-            f"{caller}: category_order must be a permutation of "
-            f"{sorted(expected)}; got {sorted(seen)}."
-        )
-
-
-def category_label(cat: str, *, n: int) -> str:
-    """Pretty-printed legend label for ``cat`` decorated with point count ``n``."""
-    pretty = {
-        "NS":          "NS",
-        "p_only":      "p < α only",
-        "effect_only": "|effect| only",
-        "down":        "down",
-        "up":          "up",
-    }[cat]
-    return f"{pretty} (n={n})"
-
-
-def legend_proxy(
-    cat: str, color: str,
-    point_size: float, point_alpha: float,
-    *,
-    n: int,
-) -> Line2D:
-    """Off-axes ``Line2D`` proxy artist used to populate the volcano legend.
-
-    The legend draws one entry per category — including categories whose
-    scatter is empty — so the entry must come from a proxy rather than
-    relying on the scatter call's auto-discovered label.
-    """
-    return Line2D(
-        [0], [0], marker="o", linestyle="none",
-        markerfacecolor=color, markeredgecolor="none",
-        markersize=max(4.0, np.sqrt(point_size)),
-        alpha=point_alpha, label=category_label(cat, n=n),
-    )
-
-
-def draw_scatter_by_category(
-    *,
+def category_scatter(
     ax: Axes,
-    eff: np.ndarray,
-    neglog_p: np.ndarray,
+    x: np.ndarray,
+    y: np.ndarray,
     categories: np.ndarray,
-    palette: PaletteSpec,
-    category_order: Sequence[str],
-    point_size: float,
-    point_alpha: float,
-    point_edge_color: str,
-    point_edge_width: float,
-    scatter_kwargs: Optional[Mapping],
-) -> tuple[list[Line2D], dict[str, str]]:
-    """Scatter the points category-by-category; return ``(handles, color_map)``.
-
-    ``handles`` carries one entry per category in ``category_order`` —
-    including categories with zero points — so the legend is stable across
-    pair switches that change which categories are populated.
-    """
-    color_map = resolve_palette(category_order, palette)
-    base: dict = {
-        "s": point_size,
-        "alpha": point_alpha,
-        "edgecolor": point_edge_color,
-        "linewidths": point_edge_width,
-    }
-    if scatter_kwargs:
-        base.update(scatter_kwargs)
-    handles: list[Line2D] = []
-    for cat in category_order:
-        mask = categories == cat
-        n_cat = int(mask.sum())
-        if mask.any():
-            ax.scatter(
-                eff[mask], neglog_p[mask],
-                color=color_map[cat],
-                label=category_label(cat, n=n_cat),
-                **base,
-            )
-        handles.append(
-            legend_proxy(cat, color_map[cat], point_size, point_alpha, n=n_cat)
-        )
-    return handles, color_map
-
-
-def select_top_for_labels(
     *,
+    labels: Sequence[str],
+    score: np.ndarray,
+    label_top: int,
+    legend: bool,
+    extra_handles: Sequence[Line2D] = (),
+    **kwargs,
+) -> None:
+    """Scatter ``(x, y)`` coloured by category, with top labels and a legend.
+
+    The ``label_top`` ``up`` / ``down`` points with the highest ``score`` are
+    labelled.
+
+    ``kwargs`` go to :meth:`matplotlib.axes.Axes.scatter`; ``s`` and ``alpha``
+    also size and shade the legend markers.
+    """
+    kw = {"s": 6.0, "alpha": 0.7, "edgecolor": "none", "linewidths": 0.0, **kwargs}
+    colours = resolve_palette(CATEGORY_ORDER, "volcano5")
+    handles = []
+    for cat in CATEGORY_ORDER:
+        mask = categories == cat
+        label = f"{_PRETTY[cat]} (n={int(mask.sum())})"
+        if mask.any():
+            ax.scatter(x[mask], y[mask], color=colours[cat], label=label, **kw)
+        handles.append(Line2D(
+            [0], [0], marker="o", linestyle="none", markerfacecolor=colours[cat],
+            markeredgecolor="none", markersize=max(4.0, np.sqrt(kw["s"])),
+            alpha=kw["alpha"], label=label,
+        ))
+    sig = np.isin(categories, ("up", "down"))
+    n_label = int(min(label_top, sig.sum()))
+    if n_label > 0:
+        idx = np.argpartition(-np.where(sig, score, -np.inf), n_label - 1)[:n_label]
+        place_labels(ax, x[idx], y[idx], [labels[i] for i in idx])
+    if legend:
+        ax.legend(handles=[*extra_handles, *handles][::-1], loc="best", fontsize=6.5, frameon=False)
+
+
+def draw_volcano(  # noqa: PLR0913
+    ax: Axes,
     eff: np.ndarray,
     p: np.ndarray,
-    neglog_p: np.ndarray,
-    categories: np.ndarray,
-    label_top: int,
-    label_by: LabelBy,
-    caller: str,
-) -> np.ndarray:
-    """Indices of points to annotate.
-
-    Only points categorized as ``up`` or ``down`` are eligible. Among
-    them, the top ``label_top`` by the requested ranking score are
-    returned. Returns an empty array when ``label_top <= 0`` or no
-    eligible points exist.
-    """
-    if label_top <= 0:
-        return np.empty(0, dtype=int)
-    sig_mask = np.isin(categories, ("up", "down"))
-    if not sig_mask.any():
-        return np.empty(0, dtype=int)
-
-    if label_by == "combined":
-        score = np.abs(eff) * neglog_p
-    elif label_by == "p":
-        score = -np.log10(np.where(p > 0, p, np.finfo(float).tiny))
-    elif label_by == "effect":
-        score = np.abs(eff)
-    else:
-        raise ValueError(
-            f"{caller}: label_by must be 'combined', 'p', or 'effect'; "
-            f"got {label_by!r}."
-        )
-    score = np.where(sig_mask, score, -np.inf)
-    n_to_label = int(min(label_top, int(sig_mask.sum())))
-    if n_to_label <= 0:
-        return np.empty(0, dtype=int)
-    return np.argpartition(-score, n_to_label - 1)[:n_to_label]
-
-
-def draw_threshold_overlay(
+    labels: Sequence[str],
     *,
-    ax: Axes,
     pvalue_thresh: float,
     effect_thresh: float,
-    threshold_line_kwargs: Optional[Mapping],
-) -> None:
-    """Draw ``±effect_thresh`` vertical and ``-log10(pvalue_thresh)`` horizontal."""
-    draw_threshold_lines(
-        ax,
-        vlines=(-effect_thresh, effect_thresh),
-        hlines=(-np.log10(pvalue_thresh),),
-        line_kwargs=threshold_line_kwargs,
+    label_top: int,
+    xlabel: str,
+    ylabel: str,
+    title: str,
+    legend: bool = True,
+    **kwargs,
+) -> Axes:
+    """Draw effect size against ``-log10(p)`` as a volcano.
+
+    Categorised scatter, threshold lines at ``±effect_thresh`` /
+    ``pvalue_thresh``, top labels and legend.
+    """
+    eff = np.asarray(eff, dtype=float)
+    p = np.asarray(p, dtype=float)
+    neglog_p = neg_log10(p)
+    cats = categorize(eff, p, pvalue_thresh=pvalue_thresh, effect_thresh=effect_thresh)
+    category_scatter(
+        ax, eff, neglog_p, cats, labels=labels, score=np.abs(eff) * neglog_p,
+        label_top=label_top, legend=legend, **kwargs,
     )
-
-
-def attach_volcano_legend(
-    *,
-    ax: Axes,
-    handles: list[Line2D],
-    legend_kwargs: Optional[Mapping],
-) -> None:
-    """Attach the standard volcano legend (reversed order, frameless)."""
-    lkw: dict = {"loc": "best", "fontsize": 6.5, "frameon": False}
-    if legend_kwargs:
-        lkw.update(legend_kwargs)
-    ax.legend(handles=list(reversed(handles)), **lkw)
+    draw_threshold_lines(
+        ax, vlines=(-effect_thresh, effect_thresh), hlines=(-np.log10(pvalue_thresh),),
+    )
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    return ax

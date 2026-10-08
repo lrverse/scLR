@@ -1,4 +1,4 @@
-"""Tests for BAM-driven plotting (T2.1, T2.2, T2.3, T2.4, T2.5).
+"""Tests for the BAM-driven plots.
 
 Uses the same tiny indexed-BAM fixture pattern as ``test_bam_recovery.py``.
 We check:
@@ -13,9 +13,8 @@ We check:
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import matplotlib
+
 matplotlib.use("Agg")  # headless
 
 import numpy as np
@@ -26,18 +25,19 @@ from anndata import AnnData
 
 pysam = pytest.importorskip("pysam")
 
-from sclr import LongData, TranscriptCatalog  # noqa: E402
-import sclr.pl as pl  # noqa: E402
-import sclr.pp as pp  # noqa: E402
-
+from sclr import (
+    LongData,
+    TranscriptCatalog,
+    pl,
+    pp,
+)
+from tests._fixtures.bam import write_bam
 
 # ---------------------------------------------------------------------------
 # Fixtures: catalog + ldata + BAM
 # ---------------------------------------------------------------------------
 
 
-REF_NAME = "chr1"
-REF_LEN = 2000
 CELLS = ["cell_0001-1", "cell_0002-1", "cell_0003-1"]
 
 
@@ -108,69 +108,25 @@ def ldata_gene1(catalog_gene1, bam_two_clusters):
     return ld
 
 
-_CIGAR_QUERY_CONSUMING = {"M", "I", "S", "=", "X"}
-
-
-def _query_len_from_cigar(cigar: str) -> int:
-    """Compute query-base count from a CIGAR string."""
-    import re
-    n = 0
-    for m, op in re.findall(r"(\d+)([MIDNSHP=X])", cigar):
-        if op in _CIGAR_QUERY_CONSUMING:
-            n += int(m)
-    return n
-
-
-def _make_read(*, name, ref_start_0based, cigar, cb, ub,
-               is_reverse=False, mapq=40):
-    a = pysam.AlignedSegment()
-    seq_len = _query_len_from_cigar(cigar)
-    a.query_name = name
-    a.query_sequence = "A" * seq_len
-    a.flag = 16 if is_reverse else 0
-    a.reference_id = 0
-    a.reference_start = ref_start_0based
-    a.mapping_quality = mapq
-    a.cigarstring = cigar
-    a.query_qualities = pysam.qualitystring_to_array("I" * seq_len)
-    a.set_tag("CB", cb)
-    a.set_tag("UB", ub)
-    return a
-
-
-def _write_bam(path, reads_data):
-    header = {"HD": {"VN": "1.6", "SO": "coordinate"},
-              "SQ": [{"SN": REF_NAME, "LN": REF_LEN}]}
-    reads = [_make_read(**rd) for rd in reads_data]
-    reads.sort(key=lambda r: r.reference_start)
-    with pysam.AlignmentFile(str(path), "wb", header=header) as bf:
-        for r in reads:
-            bf.write(r)
-    pysam.sort("-o", str(path) + ".sorted.bam", str(path))
-    pysam.index(str(path) + ".sorted.bam")
-    return Path(str(path) + ".sorted.bam")
-
-
 @pytest.fixture
 def bam_two_clusters(tmp_path):
-    """Cluster A cells (0001, 0002): 5 reads through Tx_A.
-    Cluster B cells (0003): 3 reads through Tx_B."""
+    """Write 5 Tx_A reads for cluster A cells (0001, 0002) and 3 Tx_B reads for cluster B (0003)."""
     reads = []
     for i in range(5):
         # Spliced reads matching Tx_A: 100-200 + 500-600 + 900-1000
-        reads.append(dict(
-            name=f"a{i}", ref_start_0based=99,
-            cigar="101M300N101M300N101M",
-            cb=f"cell_{(i % 2) + 1:04d}", ub=f"UA{i}",
-        ))
+        reads.append({
+            "name": f"a{i}", "ref_start_0based": 99,
+            "cigar": "101M300N101M300N101M",
+            "cb": f"cell_{(i % 2) + 1:04d}", "ub": f"UA{i}",
+        })
     for i in range(3):
         # Spliced reads matching Tx_B: 100-200 + 500-600 + 800-900
-        reads.append(dict(
-            name=f"b{i}", ref_start_0based=99,
-            cigar="101M300N101M200N101M",
-            cb="cell_0003", ub=f"UB{i}",
-        ))
-    return _write_bam(tmp_path / "two_clusters.bam", reads)
+        reads.append({
+            "name": f"b{i}", "ref_start_0based": 99,
+            "cigar": "101M300N101M200N101M",
+            "cb": "cell_0003", "ub": f"UB{i}",
+        })
+    return write_bam(tmp_path / "two_clusters.bam", reads)
 
 
 # ---------------------------------------------------------------------------
@@ -190,6 +146,16 @@ def _n_panels(p):
 
 
 class TestCoverage:
+    @pytest.mark.parametrize("n_bins", [4, 8, 40, 400])
+    def test_a_molecule_counts_once_per_bin(self, ldata_gene1, n_bins):
+        from sclr.pl._coords import mapper_from_gene
+        from sclr.pl.coverage import coverage_frame
+
+        mapper = mapper_from_gene(ldata_gene1.catalog, "GENE1", intron_mode="scale", intron_scale=0.1)
+        df = coverage_frame(ldata_gene1, "GENE1", mapper, groupby="cluster", sample_col="sample_name",
+                            n_bins=n_bins, normalize=None, cb_tag="CB", ub_tag="UB", min_mapq=0)
+        assert df.groupby("track")["depth"].max().to_dict() == {"A": 5.0, "B": 3.0}
+
     def test_groupby_partition(self, ldata_gene1, bam_two_clusters):
         from ggplot2_py.plot import GGPlot, ggplot_build
         p = pl.coverage(ldata_gene1, "GENE1", groupby="cluster")
@@ -199,7 +165,8 @@ class TestCoverage:
         built = ggplot_build(p)
         area = next((d for d in built.data if d is not None and "y" in d.columns
                      and "PANEL" in d.columns), None)
-        assert area is not None and (area["y"] > 0).any()
+        assert area is not None
+        assert (area["y"] > 0).any()
 
     def test_per_sample_default(self, ldata_gene1, bam_two_clusters):
         # Default (groupby=None) → one panel per sample in ldata.bams.
@@ -210,16 +177,36 @@ class TestCoverage:
         from ggplot2_py.plot import ggplot_build
         p = pl.coverage(ldata_gene1, "GENE1", groupby="cluster", normalize="cpm")
         built = ggplot_build(p)
-        area = next((d for d in built.data if d is not None and "y" in d.columns
-                     and "PANEL" in d.columns), None)
-        assert area is not None and _n_panels(p) == 2
-        # cpm normalizes each panel independently -> both panels reach a
-        # comparable scale (per-panel totals within an order of magnitude),
-        # unlike raw counts which would differ with library size.
-        totals = {pid: float(sub["y"].sum()) for pid, sub in area.groupby("PANEL")}
-        assert all(t > 0 for t in totals.values())
-        lo, hi = min(totals.values()), max(totals.values())
-        assert hi / lo < 10.0
+        cov = pd.concat([d for d in built.data if d is not None and "y" in d.columns
+                         and "PANEL" in d.columns])
+        assert _n_panels(p) == 2
+        # cpm scales each panel to one million, so per-panel totals agree
+        totals = cov.groupby("PANEL", observed=True)["y"].sum()
+        assert len(totals) == 2
+        assert np.allclose(totals, 1e6)
+
+    def test_cluster_spanning_two_bams(self, catalog_gene1, bam_two_clusters):
+        """A group whose cells come from two BAMs pools both."""
+        obs = pd.DataFrame({"cluster": ["A", "B", "A"]}, index=CELLS)
+        gene_ad = AnnData(X=sp.csr_matrix(np.ones((3, 1), dtype=np.float32)),
+                          obs=obs, var=pd.DataFrame(index=["GENE1"]))
+        ld = LongData({"gene": gene_ad})
+        ld.catalog = catalog_gene1
+        ld.obs["raw_barcode"] = ["cell_0001", "cell_0002", "cell_0003"]
+        ld.add_bam(str(bam_two_clusters), sample_name="s1", cells=CELLS[:2])
+        ld.add_bam(str(bam_two_clusters), sample_name="s2", cells=CELLS[2:])
+        from sclr.pl.coverage import track_labels
+        labels = track_labels(ld, groupby="cluster", sample_col="sample_name")
+        assert labels[labels == "A"].index.tolist() == [CELLS[0], CELLS[2]]
+        assert _n_panels(pl.coverage(ld, "GENE1", groupby="cluster")) == 2
+
+
+class TestBrowserCoverage:
+    def test_coverage_panel_with_tracks(self, ldata_gene1, bam_two_clusters):
+        from ggplot2_py.plot import GGPlot
+        p = pl.browser(ldata_gene1, "GENE1", panels=("coverage", "tracks"), groupby="cluster")
+        assert isinstance(p, GGPlot)
+        assert _n_panels(p) == 3  # two coverage tracks + the gene model
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +215,15 @@ class TestCoverage:
 
 
 class TestReadStack:
+    def test_blocks_are_one_based_half_open(self, bam_two_clusters):
+        from sclr.pl.read_stack import _read_record
+
+        with pysam.AlignmentFile(str(bam_two_clusters)) as af:
+            reads = [_read_record(read, min_intron_size=1) for read in af]
+        # every read starts on the catalog exon chr1:100-200, which is [100, 201) in ggtracks coordinates
+        assert len(reads) == 8
+        assert {r[0][0] for r in reads} == {(100, 201)}
+
     def test_clusters_by_intron_chain(self, ldata_gene1, bam_two_clusters):
         from ggplot2_py.plot import GGPlot, ggplot_build
         p = pl.read_stack(ldata_gene1, "GENE1", cluster_by="intron_chain")

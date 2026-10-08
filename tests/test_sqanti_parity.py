@@ -1,6 +1,6 @@
-"""Oracle parity tests for :func:`sclr.core.sqanti.classify_sqanti`
-against the canonical SQANTI3 implementation
-(``github.com/ConesaLab/SQANTI3``).
+"""Oracle parity tests for :func:`sclr.core.sqanti.classify_sqanti` against SQANTI3.
+
+The canonical implementation is ``github.com/ConesaLab/SQANTI3``.
 
 Two layers of coverage:
 
@@ -22,13 +22,12 @@ Two layers of coverage:
 The oracles were transcribed from
 ``src/classification_classifiers.py`` and
 ``src/classification_utils.py`` at commit ``13f49c5`` of the
-ConesaLab/SQANTI3 ``MLfilter`` branch. They are deliberately
+ConesaLab/SQANTI3 ``MLfilter`` branch. They are
 non-vectorised line-by-line ports so that a future reviewer can
 diff them against the original.
 """
 
 from __future__ import annotations
-
 
 import numpy as np
 import pandas as pd
@@ -38,12 +37,11 @@ import scipy.sparse as sp
 from sclr import TranscriptCatalog
 from sclr.tl.sqanti import (
     SQANTI_CATEGORIES,
-    _fsm_subcategory,
     _find_ism_match,
+    _fsm_subcategory,
     _has_intron_retention,
     classify_sqanti,
 )
-
 
 # ===========================================================================
 # Oracles — line-by-line port of the SQANTI3 helpers
@@ -139,7 +137,9 @@ class TestFsmSubcategoryParity:
 
     def test_negative_strand_flips_tss_tts(self):
         """On the negative strand, the genomic 'start' is the 3' end.
-        scLR must use |q_end-r_end| as Δtss and |q_start-r_start| as Δtts."""
+
+        scLR must use |q_end-r_end| as Δtss and |q_start-r_start| as Δtts.
+        """
         query = {"strand": "-", "tx_start": 1000, "tx_end": 2200}
         # Build a ref that is 5 nt off at q_end (so Δtss=5 ≤ 50) and
         # 100 nt off at q_start (so Δtts=100 > 50). Expect alternative_3end.
@@ -157,8 +157,10 @@ class TestFsmSubcategoryParity:
 
 
 class TestIsmSubcategoryParity:
-    """Run a battery of multi-exon configurations; for every one of
-    them confirm the scLR subcategory matches the SQANTI3 oracle."""
+    """Run a battery of multi-exon configurations against the SQANTI3 oracle.
+
+    For every one of them the scLR subcategory must match.
+    """
 
     def _scenario(
         self, ref_junctions, trec_junctions, ref_span, trec_span, strand,
@@ -181,14 +183,11 @@ class TestIsmSubcategoryParity:
         }
         scLR_result = _find_ism_match(
             query_chain=tuple(trec_junctions),
-            chrom="chr1", strand=strand,
+            strand=strand,
             query_info=query_info,
-            ref_chains=ref_chains, ref_tx_info=ref_tx_info,
+            candidates=list(ref_chains.items()), ref_tx_info=ref_tx_info,
         )
-        if scLR_result is None:
-            scLR_subcat = None
-        else:
-            scLR_subcat = scLR_result[1]
+        scLR_subcat = None if scLR_result is None else scLR_result[1]
         oracle = _oracle_categorize_incomplete_matches(
             trec_exons=trec_exons, ref_exons=ref_exons,
             trec_junctions=trec_junctions, ref_junctions=ref_junctions,
@@ -249,9 +248,11 @@ class TestIsmSubcategoryParity:
 
 
 class TestIntronRetentionParity:
-    """The ``_has_intron_retention`` helper must agree with the
-    canonical inner ``has_intron_retention`` in
-    ``novelIsoformsKnownGenes`` over random configurations."""
+    """``_has_intron_retention`` agrees with SQANTI3's inner ``has_intron_retention``.
+
+    The canonical helper lives in ``novelIsoformsKnownGenes``; agreement is
+    checked over random configurations.
+    """
 
     @pytest.mark.parametrize("seed", range(20))
     def test_random_configs(self, seed):
@@ -296,8 +297,8 @@ def _make_cat(transcripts, exons):
         })
     genes_df = pd.DataFrame(gene_rows).set_index("gene_id")
     juncs = []
-    for tx_id, sub in ex_df.groupby("tx_id"):
-        sub = sub.sort_values("start")
+    for tx_id, grp in ex_df.groupby("tx_id"):
+        sub = grp.sort_values("start")
         s = sub["start"].astype(int).tolist()
         e = sub["end"].astype(int).tolist()
         ch = sub["chrom"].iloc[0]
@@ -328,9 +329,11 @@ def _make_cat(transcripts, exons):
 
 @pytest.fixture
 def ref_cat():
-    """Reference with one multi-exon gene G1, one single-exon gene G2
-    (downstream, for fusion candidates), and a third gene G3 leaving
-    a clean intronic gap on chr2 (for GenicIntron)."""
+    """Build a reference catalog with genes G1, G2 and G3.
+
+    G1 is multi-exon, G2 single-exon (downstream, for fusion candidates),
+    and G3 leaves a clean intronic gap on chr2 (for GenicIntron).
+    """
     transcripts = [
         {"tx_id": "R_G1_MULTI", "gene_id": "G1", "chrom": "chr1",
          "start": 100, "end": 1000, "strand": "+",
@@ -554,8 +557,7 @@ class TestEndToEndCategorization:
         assert not errors, "Category mismatches:\n  " + "\n  ".join(errors)
 
     def test_category_universe_matches_sqanti3(self):
-        """The 9-category universe in SQANTI_CATEGORIES must equal the
-        SQANTI3 canonical set."""
+        """The 9-category universe in SQANTI_CATEGORIES equals the SQANTI3 canonical set."""
         sqanti3_canonical = {
             "FSM", "ISM", "NIC", "NNC",
             "Genic", "GenicIntron", "Antisense", "Intergenic", "Fusion",

@@ -7,9 +7,7 @@ import pandas as pd
 import pytest
 from anndata import AnnData
 
-import sclr.pp as pp
-from sclr import LongData
-
+from sclr import LongData, pp
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -98,7 +96,8 @@ class TestMito:
         _stamp_mito(ldata_full.mod["gene"], n=5)
         pp.compute_qc(ldata_full)
         pct = ldata_full.mod["gene"].obs["pct_mito"].to_numpy()
-        assert (pct >= 0).all() and (pct <= 100).all()
+        assert (pct >= 0).all()
+        assert (pct <= 100).all()
 
     def test_no_mito_strict_raises(self, ldata_full):
         # default gene names start with "GENE_", no MT- match

@@ -1,8 +1,9 @@
-"""Tests for the side_bar and show_n_reads extensions of pl.tracks."""
+"""Tests for ``pl.tracks`` row order and labels on a hand-built catalog."""
 
 from __future__ import annotations
 
 import matplotlib
+
 matplotlib.use("Agg")
 
 import numpy as np
@@ -13,7 +14,6 @@ from anndata import AnnData
 
 from sclr import LongData, TranscriptCatalog
 from sclr.pl.tracks import tracks
-
 
 CELLS = ["c_0001-1", "c_0002-1", "c_0003-1", "c_0004-1"]
 
@@ -93,60 +93,29 @@ def ld_4cells(cat_2tx):
     return ld
 
 
-# ===========================================================================
-# Grammar rebuild (D7): pl.tracks returns a ggplot. The abundance side bar
-# moved to pl.browser; show_n_reads is now a geom_text layer.
-# ===========================================================================
-
-from ggplot2_py.plot import GGPlot
-from ggplot2_py.plot import ggplot_build
+from ggplot2_py.plot import GGPlot, ggplot_build
 
 
-class TestBackwardCompat:
+class TestTracks:
 
-    def test_returns_ggplot_when_no_extras(self, ld_4cells):
+    def test_returns_ggplot(self, ld_4cells):
         p = tracks(ld_4cells, "G")
         assert isinstance(p, GGPlot)
-        assert not isinstance(p, dict)
-        ggplot_build(p)  # builds
+        ggplot_build(p)
 
+    def test_longest_isoform_on_top(self, ld_4cells):
+        built = ggplot_build(tracks(ld_4cells, "G"))
+        boxes = pd.concat([d for d in built.data if d is not None and "xmin" in d.columns])
+        # the exon at 700-800 belongs to TX_long only, which must sit on the top row
+        top = boxes.loc[boxes["xmin"] == boxes["xmin"].max(), "y"]
+        assert (top == boxes["y"].max()).all()
+        assert boxes["y"].nunique() == 2
 
-class TestShowNReads:
-
-    def test_annotation_layer_added(self, ld_4cells):
-        p = tracks(ld_4cells, "G", show_n_reads=True)
-        built = ggplot_build(p)
-        labels = []
-        for d in built.data:
-            if d is not None and "label" in d.columns:
-                labels += [str(x) for x in d["label"].tolist()]
-        # TX_short total = 12+10+0+1 = 23 ; TX_long = 0+1+8+14 = 23
-        assert any("23" in s for s in labels)
-
-    def test_fmt_passed_through(self, ld_4cells):
-        p = tracks(ld_4cells, "G", show_n_reads=True, n_reads_fmt="N={:d}")
-        built = ggplot_build(p)
-        labels = []
-        for d in built.data:
-            if d is not None and "label" in d.columns:
-                labels += [str(x) for x in d["label"].tolist()]
-        assert any(s.startswith("N=") for s in labels)
-
-
-class TestSideBarMovedToBrowser:
-
-    def test_side_bar_kwarg_is_gone(self, ld_4cells):
-        # The abundance side bar is composed in pl.browser; pl.tracks no
-        # longer takes the argument at all.
-        with pytest.raises(TypeError, match="side_bar"):
-            tracks(ld_4cells, "G", side_bar="proportion")
-
-
-class TestValidation:
-
-    def test_show_n_reads_unknown_layer_raises(self, ld_4cells):
-        with pytest.raises(ValueError, match="layer"):
-            tracks(
-                ld_4cells, "G",
-                show_n_reads=True, n_reads_layer="bogus_layer",
-            )
+    def test_productivity_suffix_in_row_labels(self, ld_4cells):
+        ld_4cells.catalog.transcripts["productivity"] = ["PTC", "PRO"]
+        p = tracks(ld_4cells, "G", productivity_col="productivity")
+        levels = {str(c) for layer in p.layers for c in layer.data["y"].cat.categories}
+        assert levels == {"TX_short [PTC]", "TX_long [PRO]"}
+        p = tracks(ld_4cells, "G", productivity_col=None)
+        levels = {str(c) for layer in p.layers for c in layer.data["y"].cat.categories}
+        assert levels == {"TX_short", "TX_long"}

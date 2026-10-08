@@ -1,163 +1,230 @@
-"""Differential alternative polyadenylation ("apa") test.
+"""Differential site usage on the ``apa``, ``tss`` and ``tes`` modalities.
 
-DTU machinery applied to ``mod["apa"]`` polyA-site usage. The
-mathematical model is identical to :func:`sclr.tl.dtu` (the within-
-gene compositional shift across groups); the only difference is
-that features are polyA-sites instead of transcripts, and the
-per-gene grouping comes from ``apa.var["gene_id"]``.
-
-Evidence:
-  - SCALPEL [38] — "apa" characterization in single-cell long-read,
-    EM-derived fractional counts. The DM-LRT path handles fractional
-    counts correctly (Dirichlet-Multinomial is defined on
-    non-negative reals via continuous parameter, and our MLE uses
-    ``scipy.optimize`` which accepts floats).
-  - scTaILoR-seq [40] — "apa" in the polyA-site usage analysis arm.
-
-Methods
--------
-``"chi2"``
-    Pearson χ² on the (groups × polyA-sites) contingency table.
-    Fast and the natural default for medium-to-large read totals.
-
-``"dirichlet_multinomial"`` (alias ``"em"``)
-    Dirichlet-Multinomial likelihood-ratio of "shared α across
-    groups" vs "separate α per group". Principled for sparse "apa"
-    matrices where many sites have few reads; handles fractional
-    counts from SCALPEL's EM stage.
-
-``"fisher"``
-    Fisher's exact on the (groups × top-K polyA-sites) table — uses
-    the same top-K + "other" collapsing as :func:`sclr.tl.die`. Best
-    for very small totals; cost grows steeply with K and with the
-    table total, and unlike ``tl.die(method="auto")`` there is no
-    size-based escape hatch.
-
-Shared kernel
--------------
-``mod["tss"]`` / ``mod["tes"]`` carry exactly the same contract as
-``mod["apa"]`` (count matrix + ``var["gene_id"]``), so
-:func:`sclr.tl.alt_tss_test` / :func:`sclr.tl.alt_tes_test` are the
-same binding against a different modality key. The driver they share
-lives in :mod:`sclr.tl._composition`.
+All three modalities carry a count matrix plus ``var['gene_id']``, so
+:func:`apa_test`, :func:`alt_tss_test` and :func:`alt_tes_test` run the
+same per-gene compositional test as :func:`sclr.tl.dtu` (χ² on pooled
+counts or the Dirichlet-multinomial LRT) on their own modality.
 """
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal
 
+import numpy as np
+import pandas as pd
 from lrdata import LongData
-from sclr.tl._composition import CompositionMethod, _composition_test
+
+from sclr._resolvers import (
+    resolve_counts_matrix,
+    resolve_gene_groups,
+    resolve_group_labels,
+    resolve_group_pairs,
+    write_uns_payload,
+)
+from sclr._stats._testing import apply_bh_per_pair
+from sclr.tl.dtu import _chi2_from_totals, _dtu_dirichlet_multinomial
+
+__all__ = ["alt_tes_test", "alt_tss_test", "apa_test"]
 
 
-__all__ = ["apa_test"]
+CompositionMethod = Literal["chi2", "dirichlet_multinomial"]
 
+_INDEX_COLS = ["gene_id", "group_a", "group_b"]
+_RESULT_COLS = [
+    "statistic", "p_value", "p_adj", "delta_pi", "top_site_id",
+    "n_sites_tested", "n_reads_a", "n_reads_b",
+]
 
-#: Retained as the documented name for apa_test's ``method``.
-APATestMethod = CompositionMethod
+def _composition_test(  # noqa: PLR0913
+    ldata: LongData,
+    groupby: str,
+    *,
+    modality: str,
+    method: CompositionMethod,
+    reference: str | None,
+    layer: str | None,
+    min_reads: int,
+    min_sites_per_gene: int,
+    allow_fractional_counts: bool,
+    key_added: str,
+    copy: bool,
+) -> LongData | None:
+    if copy:
+        ldata = ldata.copy()
+    if method not in ("chi2", "dirichlet_multinomial"):
+        msg = f"method={method!r}; expected 'chi2' or 'dirichlet_multinomial'"
+        raise ValueError(msg)
+    mod = ldata.require(modality)
+    X = resolve_counts_matrix(
+        mod, layer, require_nonnegative_int=True,
+        allow_fractional=allow_fractional_counts,
+    )
+    groups = resolve_group_labels(ldata, groupby, modality=modality)
+    group_labels = sorted(pd.unique(groups).tolist())
+    if len(group_labels) < 2:
+        msg = f"need ≥2 groups in obs[{groupby!r}]; got {group_labels!r}"
+        raise ValueError(msg)
+    pairs = resolve_group_pairs(group_labels, reference=reference)
+    masks = {label: groups == label for label in group_labels}
+    site_ids = mod.var_names.to_numpy()
+
+    rows: list[dict] = []
+    for gene, idx in resolve_gene_groups(mod).items():
+        if not gene or len(idx) < min_sites_per_gene:
+            continue
+        gene_counts = X[:, idx]
+        for g_a, g_b in pairs:
+            counts_a = gene_counts[masks[g_a]].sum(axis=0)
+            counts_b = gene_counts[masks[g_b]].sum(axis=0)
+            n_a, n_b = float(counts_a.sum()), float(counts_b.sum())
+            if n_a < min_reads or n_b < min_reads:
+                continue
+            if method == "chi2":
+                res = _chi2_from_totals(counts_a, counts_b)
+            else:
+                res = _dtu_dirichlet_multinomial(gene_counts, masks[g_a], masks[g_b])
+            if res is None:
+                continue
+            delta = counts_b / n_b - counts_a / n_a
+            rows.append({
+                "gene_id": gene, "group_a": g_a, "group_b": g_b,
+                "statistic": res["statistic"],
+                "p_value": res["p_value"],
+                "delta_pi": res["effect_size"],
+                "top_site_id": site_ids[idx][int(np.abs(delta).argmax())],
+                "n_sites_tested": len(idx),
+                "n_reads_a": n_a,
+                "n_reads_b": n_b,
+            })
+
+    df = pd.DataFrame(rows, columns=_INDEX_COLS + _RESULT_COLS)
+    df = apply_bh_per_pair(df, p_col="p_value").set_index(_INDEX_COLS)[_RESULT_COLS]
+
+    write_uns_payload(
+        mod,
+        key_added,
+        params={
+            "method": method,
+            "groupby": groupby,
+            "reference": reference,
+            "layer": layer,
+            "min_reads": min_reads,
+            "min_sites_per_gene": min_sites_per_gene,
+            "allow_fractional_counts": allow_fractional_counts,
+        },
+        tables={"results": df},
+    )
+    return ldata if copy else None
 
 
 def apa_test(
     ldata: LongData,
     groupby: str,
     *,
-    method: APATestMethod = "chi2",
-    reference: Optional[str] = None,
-    layer: Optional[str] = None,
+    method: CompositionMethod = "chi2",
+    reference: str | None = None,
+    layer: str | None = None,
     min_reads: int = 10,
     min_sites_per_gene: int = 2,
-    top_k_sites: int = 10,
     allow_fractional_counts: bool = False,
     key_added: str = "apa_test",
     copy: bool = False,
-) -> Optional[LongData]:
+) -> LongData | None:
     """Per-gene differential polyA-site usage between groups.
 
     Parameters
     ----------
     ldata
-        Target :class:`LongData`. ``mod["apa"]`` is required; build
-        it with :func:`sclr.read_scalpel` or
-        :func:`sclr.bam.recover_apa_from_bam`.
+        Container with an ``apa`` modality carrying ``var['gene_id']``.
     groupby
-        Cell-group column, resolved by :func:`sclr._resolvers.resolve_obs_groups`
-        (``ldata.obs`` → ``mod["apa"].obs`` → ``mod["gene"].obs``). Labels
-        are compared as strings, so integer / categorical columns work.
+        Cell-group column (``ldata.obs``, ``mod['apa'].obs`` or
+        ``mod['gene'].obs``).
     method
-        ``"chi2"`` — χ² on (groups × sites) contingency. Default.
-        ``"dirichlet_multinomial"`` or ``"em"`` — DM-LRT (handles
-        SCALPEL EM-fractional counts and sparse / shallow regimes).
-        ``"fisher"`` — Fisher exact on top-K sites + "other" column.
+        ``"chi2"`` on the (groups × sites) table of pooled counts, or
+        ``"dirichlet_multinomial"`` (the SCOTCH DM LRT; defined on
+        non-negative reals, so it accepts EM-fractional counts).
     reference
-        If given, one-vs-rest with ``reference`` as ``group_a``.
-        ``None`` → all unordered pairs.
+        Compare every other group against this one; ``None`` tests all
+        unordered pairs.
     layer
-        Layer on ``mod["apa"]`` to read counts from. ``None`` (default)
-        reads ``.X``. Must hold non-negative whole counts; ``"proportion"``
-        / ``"log1p"`` layers are rejected by the count gate. SCALPEL's
-        fractional EM counts need ``allow_fractional_counts=True``.
+        Layer holding counts; ``None`` reads ``.X``.
     min_reads
-        Minimum total counts at the gene IN EACH GROUP. Genes below
-        threshold on either side are skipped for that comparison and
-        counted in ``summary["n_skipped_untestable"]``.
+        Per-group read floor at the gene.
     min_sites_per_gene
-        Skip genes with fewer than this many registered polyA sites
-        (the test on a single site is meaningless — that's just gene
-        expression). Skips are counted in
-        ``summary["n_skipped_min_sites"]``.
-    top_k_sites
-        Only used when ``method="fisher"``: cap the contingency table
-        at top-K sites by pooled count, plus an "other" residual
-        column (same convention as :func:`sclr.tl.die`).
+        Skip genes with fewer registered sites.
     allow_fractional_counts
-        Accept non-integer counts. Off by default: the integer check is
-        what catches a layer that was normalised by mistake. Turn it on
-        for SCALPEL / EM output, whose fractions come from splitting a
-        read across sites — the Dirichlet-Multinomial likelihood is
-        defined on non-negative reals and evaluates it exactly. Rejected
-        with ``method="fisher"``, whose kernel rounds to whole reads.
+        Accept non-integer counts (EM output).
     key_added
-        Key under which results land: ``ldata.mod["apa"].uns[key_added]``.
+        Key under ``ldata.mod['apa'].uns``.
     copy
-        Standard semantics.
+        Return a modified copy instead of writing in place.
 
     Returns
     -------
-    LongData or None
-        ``ldata`` when ``copy=True``, else ``None``.
-
-    Results
-    -------
-    ``ldata.mod["apa"].uns[key_added]`` is the canonical payload
-    (``params`` / ``source_modality="apa"`` / ``feature_axis="gene"`` /
-    ``tables`` / ``summary``) whose ``tables["results"]`` is a DataFrame
-    indexed by ``(gene_id, group_a, group_b)`` with columns
+    ``None`` or the copy. ``ldata.mod['apa'].uns[key_added]['tables']
+    ['results']`` is indexed by ``(gene_id, group_a, group_b)`` with
     ``statistic``, ``p_value``, ``p_adj`` (BH within each pair),
-    ``delta_pi``, ``top_site_id``, ``n_sites_tested``, ``n_reads_a``,
-    ``n_reads_b``, ``test_used``.
-
-    A (gene, pair) that fails a coverage filter, or whose contingency
-    table is degenerate, is **absent** from the table rather than
-    recorded as NaN — so "not in the table" never means "tested and not
-    significant". ``summary`` carries the per-reason skip counts.
+    ``delta_pi`` (Δπ of the most-shifted site, positive = up in
+    ``group_b``), ``top_site_id``, ``n_sites_tested``, ``n_reads_a`` and
+    ``n_reads_b``. Untestable (gene, pair) combinations are absent.
     """
     return _composition_test(
-        ldata, groupby,
-        modality="apa",
-        caller="tl.apa_test",
-        gene_id_hint=(
-            "read_scalpel and bam.recover_apa_from_bam both populate it; "
-            "if you attached an apa AnnData manually, ensure the column "
-            "is present."
-        ),
-        method=method, reference=reference, layer=layer,
-        min_reads=min_reads, min_sites_per_gene=min_sites_per_gene,
-        top_k_sites=top_k_sites,
+        ldata, groupby, modality="apa", method=method, reference=reference,
+        layer=layer, min_reads=min_reads, min_sites_per_gene=min_sites_per_gene,
         allow_fractional_counts=allow_fractional_counts,
         key_added=key_added, copy=copy,
     )
 
 
-# ---------------------------------------------------------------------------
-# Shared kernel (also drives tl.alt_tss_test / tl.alt_tes_test)
-# ---------------------------------------------------------------------------
+def alt_tss_test(
+    ldata: LongData,
+    groupby: str,
+    *,
+    method: CompositionMethod = "chi2",
+    reference: str | None = None,
+    layer: str | None = None,
+    min_reads: int = 10,
+    min_sites_per_gene: int = 2,
+    allow_fractional_counts: bool = False,
+    key_added: str = "alt_tss",
+    copy: bool = False,
+) -> LongData | None:
+    """Per-gene differential transcription-start-site usage between groups.
+
+    The test of :func:`apa_test` on the ``tss`` modality; see there for
+    the parameters and the result columns. Writes
+    ``ldata.mod['tss'].uns[key_added]``.
+    """
+    return _composition_test(
+        ldata, groupby, modality="tss", method=method, reference=reference,
+        layer=layer, min_reads=min_reads, min_sites_per_gene=min_sites_per_gene,
+        allow_fractional_counts=allow_fractional_counts,
+        key_added=key_added, copy=copy,
+    )
+
+
+def alt_tes_test(
+    ldata: LongData,
+    groupby: str,
+    *,
+    method: CompositionMethod = "chi2",
+    reference: str | None = None,
+    layer: str | None = None,
+    min_reads: int = 10,
+    min_sites_per_gene: int = 2,
+    allow_fractional_counts: bool = False,
+    key_added: str = "alt_tes",
+    copy: bool = False,
+) -> LongData | None:
+    """Per-gene differential transcription-end-site usage between groups.
+
+    The test of :func:`apa_test` on the ``tes`` modality; see there for
+    the parameters and the result columns. Writes
+    ``ldata.mod['tes'].uns[key_added]``.
+    """
+    return _composition_test(
+        ldata, groupby, modality="tes", method=method, reference=reference,
+        layer=layer, min_reads=min_reads, min_sites_per_gene=min_sites_per_gene,
+        allow_fractional_counts=allow_fractional_counts,
+        key_added=key_added, copy=copy,
+    )

@@ -22,11 +22,10 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
-
 __all__ = [
-    "simulate_sc_isoform_data",
-    "simulate_confounded_data",
     "get_ground_truth",
+    "simulate_confounded_data",
+    "simulate_sc_isoform_data",
 ]
 
 
@@ -48,7 +47,7 @@ def _assign_cell_types(n_cells, cell_type_names, rng):
     sizes = np.round(raw * n_cells).astype(int)
     sizes[0] += n_cells - sizes.sum()
     labels = np.concatenate(
-        [np.full(s, name) for name, s in zip(cell_type_names, sizes)]
+        [np.full(s, name) for name, s in zip(cell_type_names, sizes, strict=False)]
     )
     return labels, sizes
 
@@ -84,8 +83,9 @@ def simulate_sc_isoform_data(
         ``coordination_pairs``, per-gene DM α, etc.
     """
     if abs(frac_deterministic + frac_stochastic + frac_coordinated - 1.0) >= 1e-6:
+        msg = "frac_deterministic + frac_stochastic + frac_coordinated must sum to 1."
         raise ValueError(
-            "frac_deterministic + frac_stochastic + frac_coordinated must sum to 1."
+            msg
         )
 
     rng = np.random.default_rng(seed)
@@ -106,8 +106,8 @@ def simulate_sc_isoform_data(
         cell_type_idx[offset:offset + s] = t
         offset += s
 
-    n_det = int(round(n_genes * frac_deterministic))
-    n_sto = int(round(n_genes * frac_stochastic))
+    n_det = round(n_genes * frac_deterministic)
+    n_sto = round(n_genes * frac_stochastic)
     n_coord = n_genes - n_det - n_sto
     gene_classes = (
         ["deterministic"] * n_det
@@ -229,7 +229,7 @@ def simulate_sc_isoform_data(
     adata.uns["ground_truth"] = {
         "gene_classification": gene_classification,
         "coordination_pairs": coord_pair_names,
-        "cell_type_sizes": dict(zip(cell_type_names, type_sizes.tolist())),
+        "cell_type_sizes": dict(zip(cell_type_names, type_sizes.tolist(), strict=False)),
         "dm_alpha_per_type": {
             gene_names[g]: [a.tolist() for a in al] for g, al in gt_alpha.items()
         },
@@ -335,7 +335,7 @@ def simulate_confounded_data(
     adata.uns["ground_truth"] = {
         "gene_classification": gene_classification,
         "coordination_pairs": [],
-        "cell_type_sizes": dict(zip(cell_type_names, type_sizes.tolist())),
+        "cell_type_sizes": dict(zip(cell_type_names, type_sizes.tolist(), strict=False)),
         "dm_alpha_per_type": {
             gene_names[g]: [a.tolist() for a in al] for g, al in gt_alpha.items()
         },
@@ -350,8 +350,11 @@ def simulate_confounded_data(
 def get_ground_truth(adata: anndata.AnnData) -> dict:
     """Return the ``uns["ground_truth"]`` dict, raising on a non-simulated input."""
     if "ground_truth" not in adata.uns:
-        raise KeyError(
+        msg = (
             "No ground truth in adata.uns. This fixture works only on objects "
             "returned by simulate_sc_isoform_data / simulate_confounded_data."
+        )
+        raise KeyError(
+            msg
         )
     return adata.uns["ground_truth"]

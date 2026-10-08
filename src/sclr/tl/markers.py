@@ -1,22 +1,8 @@
-"""Per-cluster transcript / event marker discovery.
-
-Thin adapter over :func:`scanpy.tl.rank_genes_groups`. Everything it
-adds over calling scanpy yourself is the container plumbing: it
-resolves the modality by name, copies the ``groupby`` column from
-``ldata.mod['gene'].obs`` onto the target modality (aligning by cell
-name and preserving a Categorical's level order), and leaves the
-result under ``ldata.mod[modality].uns[key_added]``. All statistics
-are scanpy's.
-"""
+"""Per-cluster marker discovery via :func:`scanpy.tl.rank_genes_groups`."""
 
 from __future__ import annotations
 
-from typing import Optional
-
-
-from sclr._resolvers import resolve_modality
 from lrdata import LongData
-
 
 __all__ = ["markers"]
 
@@ -30,65 +16,47 @@ def markers(
     n_top: int = 50,
     key_added: str = "markers",
     use_raw: bool = False,
-    layer: Optional[str] = None,
+    layer: str | None = None,
     copy: bool = False,
-) -> Optional[LongData]:
-    """Find marker transcripts / events per cluster.
+) -> LongData | None:
+    """Rank marker features per group on one modality.
 
     Parameters
     ----------
     ldata
-        Target container; the ranking runs on the named modality.
+        Container; the ranking runs on ``ldata.mod[modality]``.
     groupby
-        Column in ``ldata.mod['gene'].obs``. **Copied onto**
-        ``ldata.mod[modality].obs`` under the same name before
-        delegating (scanpy needs it there); an existing column of that
-        name on the target modality is overwritten. Categorical dtype
-        and level order survive the copy, so the group order in the
-        result matches the gene modality.
+        Column of ``ldata.mod['gene'].obs``; copied onto the target
+        modality's ``obs`` (Categorical level order preserved).
     modality
-        Any key in ``ldata.mod``. Default ``"transcript"``; ``"gene"``
-        is a sanity-check redirect to standard scanpy gene markers.
+        Modality to rank features on.
     method
-        Forwarded to scanpy. Common: ``"wilcoxon"`` (default), ``"t-test"``.
+        Forwarded to :func:`scanpy.tl.rank_genes_groups`.
     n_top
-        How many top markers per group to keep — scanpy's ``n_genes``.
+        Markers kept per group (scanpy's ``n_genes``).
     key_added
-        Result lives at ``ldata.mod[modality].uns[key_added]``, in
-        scanpy's ``rank_genes_groups`` record-array layout (``names``,
-        ``scores``, ``pvals``, ``pvals_adj``, ``logfoldchanges``), not
-        scLR's ``write_uns_payload`` table shape.
+        Key under ``ldata.mod[modality].uns``.
     use_raw, layer
-        Forwarded to scanpy. ``use_raw=False`` + ``layer=None`` reads
-        ``.X`` (which is typically normalized after pp.normalize_total).
+        Forwarded to scanpy.
     copy
-        Standard scLR semantics.
+        Return a modified copy instead of writing in place.
 
-    Raises
-    ------
-    ValueError
-        ``modality`` absent from ``ldata.mod``; ``groupby`` not a
-        column of ``ldata.mod['gene'].obs``.
+    Returns
+    -------
+    ``None`` or the copy. ``ldata.mod[modality].uns[key_added]`` holds
+    scanpy's ``rank_genes_groups`` record arrays (``names``, ``scores``,
+    ``pvals``, ``pvals_adj``, ``logfoldchanges``).
     """
     import scanpy as sc
+
     if copy:
         ldata = ldata.copy()
-
-    ad = resolve_modality(ldata, modality)
-    gene = resolve_modality(ldata, "gene")
-    if groupby not in gene.obs.columns:
-        raise ValueError(
-            f"tl.markers: groupby={groupby!r} not in gene.obs.columns."
-        )
-
-    # Assigning the Series (not a bare ndarray) aligns on obs_names and
-    # keeps a Categorical categorical — scanpy would otherwise re-derive
-    # the levels alphabetically and silently reorder the output groups.
-    ad.obs[groupby] = gene.obs[groupby]
-
+    ad = ldata.require(modality)
+    # Assigning the Series aligns on obs_names and keeps a Categorical's
+    # level order, which scanpy uses for the group order of the result.
+    ad.obs[groupby] = ldata.require("gene").obs[groupby]
     sc.tl.rank_genes_groups(
         ad, groupby=groupby, method=method, n_genes=n_top,
         key_added=key_added, use_raw=use_raw, layer=layer,
     )
-
     return ldata if copy else None

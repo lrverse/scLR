@@ -1,11 +1,10 @@
-"""Tests for IsoQuant, wf-single-cell, Scywalker, sicelore readers.
+"""Tests for the pipeline-output readers, the FLAMES QC sidecar and ``sclr.concat``.
 
-Each test constructs a tiny but format-faithful synthetic output
-directory in ``tmp_path`` and exercises the corresponding reader. We
-verify shape, modality contract, and round-trip of cell barcodes.
-
-These cover the readers we cannot easily test against real data
-(we have FLAMES output only on this machine).
+The readers covered are IsoQuant, wf-single-cell, Scywalker, sicelore,
+oarfish and targeted-panel. Each test constructs a tiny but format-faithful synthetic output
+directory in ``tmp_path`` and exercises the corresponding reader,
+checking shape, the modality contract and the round-trip of cell
+barcodes.
 """
 
 from __future__ import annotations
@@ -21,7 +20,6 @@ import scipy.io
 import scipy.sparse as sp
 
 import sclr
-
 
 # ---------------------------------------------------------------------------
 # Common helpers for synthesizing pipeline output
@@ -195,10 +193,11 @@ class TestWfSingleCell:
 
 
 def _make_scywalker_dir(tmp_path: Path, sample: str = "S1", filtered: bool = True) -> Path:
-    """Synthesize a scywalker output directory matching the documented
-    long-form schema (see scywalker README.md): one row per (cell, feature)
-    pair, with cell barcode in the ``cell`` column, the feature id in
-    ``gene_id`` / ``transcript_id``, and per-count-flavor count columns.
+    """Synthesize a scywalker output directory in the documented long-form schema.
+
+    Per scywalker README.md: one row per (cell, feature) pair, with the cell
+    barcode in the ``cell`` column, the feature id in ``gene_id`` /
+    ``transcript_id``, and per-count-flavor count columns.
     """
     d = tmp_path / "scywalker"
     d.mkdir()
@@ -337,3 +336,134 @@ class TestSicelore:
         d = _make_sicelore_dir(tmp_path)
         ld = sclr.read_sicelore(d)
         assert all(name.startswith("chr1:") for name in ld.mod["junction"].var_names[:5])
+
+
+# ---------------------------------------------------------------------------
+# IsoQuant linear TSV + FLAMES layouts for concat / sidecar / panel tests
+# ---------------------------------------------------------------------------
+
+
+def _make_isoquant_linear_dir(tmp_path: Path, label: str = "S1") -> Path:
+    r"""Minimal IsoQuant dir in the linear ``feature_id\\tgroup_id\\tcount`` format."""
+    d = tmp_path / f"isoquant_{label}"
+    d.mkdir()
+    for kind in ("gene", "transcript"):
+        prefix_id = "G" if kind == "gene" else "T"
+        rows = ["feature_id\tgroup_id\tcount"]
+        for i in range(3):
+            for c in range(5):
+                rows.append(f"{prefix_id}{i:03d}\tCB_{c:03d}\t{(i + c) * 2}")
+        _write_lines(d / f"{label}.{kind}_grouped_counts.linear.tsv", rows)
+    return d
+
+
+def _make_flames_dir(tmp_path: Path, label: str = "S1", with_sidecar: bool = False) -> Path:
+    """Minimal FLAMES layout: gene CSV + oarfish triplet (+ barcode_stats sidecar)."""
+    d = tmp_path / f"flames_{label}"
+    d.mkdir()
+    cells = [f"CB_{i:03d}" for i in range(5)]
+    gene_df = pd.DataFrame(
+        np.arange(3 * 5).reshape(3, 5) + (1 if label == "S1" else 100),
+        index=[f"G{i:03d}" for i in range(3)],
+        columns=cells,
+    )
+    gene_df.to_csv(d / "gene_count.csv")
+    tx_mat = sp.csr_matrix(np.arange(4 * 5).reshape(4, 5).astype(np.float32))
+    _write_mtx_gz(d / "oarfish.count.mtx.gz", tx_mat)
+    _write_lines(d / "oarfish.barcodes.txt", cells)
+    _write_lines(d / "oarfish.features.txt", [f"T{i:03d}" for i in range(4)])
+    if with_sidecar:
+        pd.DataFrame({
+            "barcode": cells,
+            "num_reads": [100, 200, 150, 80, 90],
+            "num_full_length": [70, 150, 100, 50, 60],
+        }).to_csv(d / "barcode_stats.csv", index=False)
+    return d
+
+
+class TestMultiSampleConcat:
+    def test_concat_explicit_keys(self, tmp_path):
+        ld1 = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S1"), sample_name="S1")
+        ld2 = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S2"), sample_name="S2")
+        ld = sclr.concat([ld1, ld2])
+        assert ld.n_obs == 10
+        assert set(ld.mod["gene"].obs["sample_name"].astype(str)) == {"S1", "S2"}
+        assert any(n.endswith("-S1") for n in ld.mod["gene"].obs_names)
+        assert any(n.endswith("-S2") for n in ld.mod["gene"].obs_names)
+
+    def test_concat_keys_must_match_inputs(self, tmp_path):
+        ld1 = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S1"), sample_name="S1")
+        ld2 = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S2"), sample_name="S2")
+        with pytest.raises(ValueError, match="does not match the number of inputs"):
+            sclr.concat([ld1, ld2], keys=["S1", "S2", "S3"])
+        with pytest.raises(ValueError, match="does not match keys"):
+            sclr.concat([ld1, ld2], keys=["S1", "other"])
+
+    def test_single_sample_has_no_sample_column(self, tmp_path):
+        ld = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S1"))
+        assert ld.n_obs == 5
+        assert "sample_name" not in ld.mod["gene"].obs.columns
+
+    def test_concat_mapping_form(self, tmp_path):
+        ld1 = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S1"))
+        ld2 = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S2"))
+        ld = sclr.concat({"S1": ld1, "S2": ld2})
+        assert set(ld.mod["gene"].obs["sample_name"].astype(str)) == {"S1", "S2"}
+        assert "sample_name" not in ld1.obs.columns
+        assert "sample_name" not in ld2.obs.columns
+
+
+class TestFlamesQCSidecar:
+    def test_barcode_stats_loaded_with_prefix(self, tmp_path):
+        ld = sclr.read_flames(_make_flames_dir(tmp_path, "S1", with_sidecar=True))
+        obs = ld.mod["gene"].obs
+        assert "upstream_num_reads" in obs.columns
+        assert obs.loc[obs.index[0], "upstream_num_reads"] == 100
+
+    def test_no_sidecar_adds_no_columns(self, tmp_path):
+        ld = sclr.read_flames(_make_flames_dir(tmp_path, "S1", with_sidecar=False))
+        assert not any(c.startswith("upstream_") for c in ld.mod["gene"].obs.columns)
+
+
+class TestReadOarfish:
+    def test_basic(self, tmp_path):
+        d = tmp_path / "oarfish_out"
+        d.mkdir()
+        _write_mtx_gz(d / "oarfish.count.mtx.gz",
+                      sp.csr_matrix(np.arange(3 * 4, dtype=np.float32).reshape(3, 4)))
+        _write_lines(d / "oarfish.barcodes.txt", [f"CB_{i:03d}" for i in range(4)])
+        _write_lines(d / "oarfish.features.txt", [f"T{i:03d}" for i in range(3)])
+        ad = sclr.read_oarfish(d)
+        assert (ad.n_obs, ad.n_vars) == (4, 3)
+
+    def test_missing_file_raises(self, tmp_path):
+        d = tmp_path / "empty"
+        d.mkdir()
+        with pytest.raises(FileNotFoundError, match="missing"):
+            sclr.read_oarfish(d)
+
+
+class TestReadTargetedPanel:
+    def test_panel_columns_populated(self, tmp_path):
+        d = _make_isoquant_linear_dir(tmp_path, "S1")
+        panel_bed = tmp_path / "panel.bed"
+        panel_bed.write_text("chr1\t100\t200\tG000\n")
+        ld = sclr.read_targeted_panel(d, panel_bed)
+        assert "on_panel" in ld.mod["gene"].var.columns
+        assert "on_panel" in ld.mod["transcript"].var.columns
+        assert ld.mod["gene"].var["on_panel"].to_dict()["G000"] == True  # noqa: E712
+        assert "on_target_frac" in ld.mod["gene"].obs.columns
+        assert "n_panel_genes" in ld.mod["gene"].obs.columns
+        assert ld.uns["panel"]["genes"] == ["G000"]
+
+    def test_missing_bed_raises(self, tmp_path):
+        d = _make_isoquant_linear_dir(tmp_path, "S1")
+        with pytest.raises(FileNotFoundError, match="panel BED"):
+            sclr.read_targeted_panel(d, tmp_path / "nonexistent.bed")
+
+    def test_empty_bed_raises(self, tmp_path):
+        d = _make_isoquant_linear_dir(tmp_path, "S1")
+        bed = tmp_path / "empty.bed"
+        bed.write_text("")
+        with pytest.raises(ValueError, match=r"No columns to parse|panel BED is empty"):
+            sclr.read_targeted_panel(d, bed)

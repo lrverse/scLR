@@ -1,5 +1,4 @@
-"""Tests for ``sclr.bam.intra_read_coupling`` and the matching
-``sclr.pl.intra_read_coupling_heatmap`` plot.
+"""Tests for ``sclr.bam.intra_read_coupling`` and ``sclr.pl.intra_read_coupling_heatmap``.
 
 Approach
 --------
@@ -36,24 +35,21 @@ known:
 
 from __future__ import annotations
 
-
 import numpy as np
 import pandas as pd
 import pytest
 import scipy.sparse as sp
 from anndata import AnnData
 
-pysam = pytest.importorskip("pysam")  # noqa: E402
+pytest.importorskip("pysam")
 
-from sclr import LongData, TranscriptCatalog, bam  # noqa: E402
-
+from sclr import LongData, TranscriptCatalog, bam
+from tests._fixtures.bam import write_bam
 
 # ---------------------------------------------------------------------------
 # Synthetic catalog
 # ---------------------------------------------------------------------------
 
-REF_NAME = "chr1"
-REF_LEN = 2000
 CELLS = ["cell_0001-1", "cell_0002-1", "cell_0003-1"]
 RAW_BCS = ["cell_0001", "cell_0002", "cell_0003"]
 
@@ -176,49 +172,8 @@ def _make_se_catalog() -> TranscriptCatalog:
 # ---------------------------------------------------------------------------
 
 
-def _make_header():
-    return {"HD": {"VN": "1.6", "SO": "coordinate"},
-            "SQ": [{"SN": REF_NAME, "LN": REF_LEN}]}
-
-
-def _make_read(name, ref_start_0based, cigar, cb, ub, *, mapq=40):
-    a = pysam.AlignedSegment()
-    a.query_name = name
-    # Reference span from CIGAR — pysam needs SEQ length to match the
-    # M/X/= consumption sum. We don't care about base identities, just
-    # block structure.
-    n_query = _query_len_from_cigar(cigar)
-    a.query_sequence = "A" * n_query
-    a.flag = 0
-    a.reference_id = 0
-    a.reference_start = ref_start_0based
-    a.mapping_quality = mapq
-    a.cigarstring = cigar
-    a.query_qualities = pysam.qualitystring_to_array("I" * n_query)
-    a.set_tag("CB", cb)
-    a.set_tag("UB", ub)
-    return a
-
-
-def _query_len_from_cigar(cigar: str) -> int:
-    """Sum of M/I/S/=/X length tokens (everything that consumes query)."""
-    consume = set("MIS=X")
-    total = 0
-    num = ""
-    for ch in cigar:
-        if ch.isdigit():
-            num += ch
-        else:
-            length = int(num)
-            num = ""
-            if ch in consume:
-                total += length
-    return total
-
-
 def _cigar_for_intron_chain(exon_indices, exon_coords):
-    """Build a CIGAR string and reference_start for a transcript that
-    spans the given exon indices.
+    """Build a CIGAR string and reference_start for a transcript spanning the given exons.
 
     Each exon contributes an M op of its full length;
     each intron between consecutive exons contributes an N op.
@@ -228,7 +183,7 @@ def _cigar_for_intron_chain(exon_indices, exon_coords):
     ref_start_0b = exon_coords[exon_indices[0]][0] - 1
     parts = []
     prev_end = None
-    for i, idx in enumerate(exon_indices):
+    for _i, idx in enumerate(exon_indices):
         s, e = exon_coords[idx]
         if prev_end is not None:
             intron = s - prev_end - 1
@@ -262,22 +217,14 @@ def coupling_bam(tmp_path):
             cb_raw = RAW_BCS[i % 3]
             ub = f"UMI{umi_counter:06d}"
             umi_counter += 1
-            reads.append(_make_read(
-                name=f"{tid}_r{i:03d}",
-                ref_start_0based=ref_start_0b,
-                cigar=cigar,
-                cb=cb_raw,  # raw form (no -1)
-                ub=ub,
-            ))
-    reads.sort(key=lambda r: r.reference_start)
-    bam_path = tmp_path / "coupling.bam"
-    with pysam.AlignmentFile(str(bam_path), "wb", header=_make_header()) as bf:
-        for r in reads:
-            bf.write(r)
-    sorted_path = tmp_path / "coupling.sorted.bam"
-    pysam.sort("-o", str(sorted_path), str(bam_path))
-    pysam.index(str(sorted_path))
-    return sorted_path
+            reads.append({
+                "name": f"{tid}_r{i:03d}",
+                "ref_start_0based": ref_start_0b,
+                "cigar": cigar,
+                "cb": cb_raw,  # raw form (no -1)
+                "ub": ub,
+            })
+    return write_bam(tmp_path / "coupling.bam", reads)
 
 
 @pytest.fixture
@@ -339,8 +286,10 @@ class TestIntraReadCoupling:
     def test_strong_coupling_pair_has_high_phi(
         self, ldata_for_coupling, coupling_bam,
     ):
-        """Event pair A↔B (co-included in TX_111/TX_110, co-excluded in
-        TX_001/TX_000) should have phi close to +1."""
+        """Event pair A↔B has phi close to +1.
+
+        It is co-included in TX_111/TX_110 and co-excluded in TX_001/TX_000.
+        """
         df = bam.intra_read_coupling(
             ldata_for_coupling,
             min_reads_per_pair=10,
@@ -403,7 +352,7 @@ class TestIntraReadCoupling:
     def test_unknown_gene_filter_raises(
         self, ldata_for_coupling, coupling_bam,
     ):
-        with pytest.raises(ValueError, match="not in the\n.*catalog|< 2 events"):
+        with pytest.raises(ValueError, match=r"not in the\n.*catalog|< 2 events"):
             bam.intra_read_coupling(
                 ldata_for_coupling,
                 genes=["NONEXISTENT_GENE"],
@@ -480,8 +429,9 @@ class TestHeatmap:
             )
 
     def test_log_or_value(self, ldata_for_coupling, coupling_bam):
-        from sclr.pl import intra_read_coupling_heatmap
         import matplotlib
+
+        from sclr.pl import intra_read_coupling_heatmap
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         self._run(ldata_for_coupling)
@@ -492,8 +442,9 @@ class TestHeatmap:
         plt.close(ax.figure)
 
     def test_mi_value(self, ldata_for_coupling, coupling_bam):
-        from sclr.pl import intra_read_coupling_heatmap
         import matplotlib
+
+        from sclr.pl import intra_read_coupling_heatmap
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         self._run(ldata_for_coupling)
@@ -507,6 +458,7 @@ class TestHeatmap:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+
         from sclr.pl import intra_read_coupling_heatmap
         self._run(ldata_for_coupling)
         fig = intra_read_coupling_heatmap(
@@ -519,3 +471,105 @@ class TestHeatmap:
         # Two stacked panels: heatmap + raster
         assert len(fig.axes) >= 2
         plt.close(fig)
+
+
+# ===========================================================================
+# The within-cell null — coupling beyond cell composition
+# ===========================================================================
+
+
+WITHIN_COLS = ("n_cells_multi", "n_molecules_multi", "phi_within_cell",
+               "p_value_within_cell", "p_adj_within_cell")
+
+
+@pytest.fixture
+def composition_bam(tmp_path):
+    """Write a BAM where cell 1 holds only TX_111 molecules and cell 2 only TX_000.
+
+    Every event pair is perfectly coupled over the pooled molecules, and
+    nothing can move under a within-cell shuffle.
+    """
+    exon_coords = [(100, 199), (300, 399), (500, 599), (700, 799), (900, 999)]
+    reads = []
+    umi = 0
+    for tid, indices, cb_raw in (("TX_111", [0, 1, 2, 3, 4], RAW_BCS[0]),
+                                 ("TX_000", [0, 4], RAW_BCS[1])):
+        ref_start_0b, cigar = _cigar_for_intron_chain(indices, exon_coords)
+        for i in range(40):
+            reads.append({"name": f"{tid}_r{i:03d}", "ref_start_0based": ref_start_0b,
+                                    "cigar": cigar, "cb": cb_raw, "ub": f"UMI{umi:06d}"})
+            umi += 1
+    return write_bam(tmp_path / "composition.bam", reads)
+
+
+@pytest.fixture
+def ldata_composition(composition_bam):
+    cat = _make_se_catalog()
+    obs = pd.DataFrame(index=CELLS)
+    gene_ad = AnnData(X=sp.csr_matrix(np.ones((3, 1), dtype=np.float32)), obs=obs,
+                      var=pd.DataFrame(index=["G"]))
+    tx_ad = AnnData(X=sp.csr_matrix(np.ones((3, 4), dtype=np.float32)), obs=obs,
+                    var=pd.DataFrame({"gene_id": ["G"] * 4},
+                                     index=["TX_111", "TX_110", "TX_001", "TX_000"]))
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat)
+    ld.obs["raw_barcode"] = RAW_BCS
+    ld.add_bam(str(composition_bam), sample_name="sample1")
+    return ld
+
+
+class TestWithinCellNull:
+    def test_columns_and_a_real_coupling_survives(self, ldata_for_coupling, coupling_bam):
+        df = bam.intra_read_coupling(ldata_for_coupling, min_reads_per_pair=10,
+                                     null="within_cell", n_permutations=199)
+        for col in WITHIN_COLS:
+            assert col in df.columns, f"missing {col}"
+        ok = df["p_value_within_cell"].notna()
+        assert ok.any()
+        assert df.loc[ok, "p_value_within_cell"].between(0, 1).all()
+        assert df.loc[ok, "p_adj_within_cell"].between(0, 1).all()
+        # reads were dealt to the three cells round-robin, so every cell
+        # holds every pattern: the A-B coupling is within-cell coupling
+        top = df["phi"].abs().idxmax()
+        assert df.loc[top, "n_cells_multi"] == 3
+        assert df.loc[top, "p_value_within_cell"] < 0.05
+        params = ldata_for_coupling.uns["intra_read_coupling"]["params"]
+        assert params["null"] == "within_cell"
+        assert params["n_permutations"] == 199
+
+    def test_composition_coupling_is_not_called(self, ldata_composition, composition_bam):
+        df = bam.intra_read_coupling(ldata_composition, min_reads_per_pair=10,
+                                     null="within_cell", n_permutations=199)
+        # with two patterns only, most implied events have an empty margin
+        # (phi undefined); every pair that is defined is perfectly coupled
+        defined = df[df["phi"].notna()]
+        assert len(defined) >= 1
+        # pooled: perfect coupling, tiny Fisher p
+        assert (defined["phi"].abs() == 1.0).all()
+        assert (defined["p_adj"] < 1e-6).all()
+        # within cells nothing can move: the permutation null is the observation
+        assert (defined["p_value_within_cell"] == 1.0).all()
+        assert (defined["n_cells_multi"] == 2).all()
+
+    def test_pooled_default_adds_no_columns(self, ldata_for_coupling, coupling_bam):
+        df = bam.intra_read_coupling(ldata_for_coupling, min_reads_per_pair=10)
+        assert not any(c in df.columns for c in WITHIN_COLS)
+
+    def test_bad_null_raises(self, ldata_for_coupling, coupling_bam):
+        with pytest.raises(ValueError, match="null="):
+            bam.intra_read_coupling(ldata_for_coupling, null="per_cell")
+
+    def test_collect_matrix_returns_cells(self, ldata_for_coupling, coupling_bam):
+        bam.intra_read_coupling(ldata_for_coupling, min_reads_per_pair=10)
+        payload = ldata_for_coupling.uns["intra_read_coupling"]
+        events = list(ldata_for_coupling.catalog.events.index)
+        m, _ids, cells = bam.collect_read_event_matrix(
+            ldata=ldata_for_coupling, gene_id="G", events=events,
+            sample_col="sample_name", payload_params=payload["params"], return_cells=True,
+        )
+        assert m.shape[0] == len(cells)
+        assert set(cells) <= set(CELLS)
+        m2, _ids2 = bam.collect_read_event_matrix(
+            ldata=ldata_for_coupling, gene_id="G", events=events,
+            sample_col="sample_name", payload_params=payload["params"],
+        )
+        assert m2.shape == m.shape

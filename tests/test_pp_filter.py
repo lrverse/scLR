@@ -6,9 +6,7 @@ import numpy as np
 import pytest
 from anndata import AnnData
 
-import sclr.pp as pp
-from sclr import LongData
-
+from sclr import LongData, pp
 
 # ---------------------------------------------------------------------------
 # fixtures
@@ -67,12 +65,8 @@ class TestFilterCellsCounts:
 
 class TestFilterCellsQcDependent:
     def test_max_pct_mito_without_qc_raises(self, ldata_full):
-        with pytest.raises(ValueError, match="pp.compute_qc"):
+        with pytest.raises(ValueError, match=r"pp\.compute_qc"):
             pp.filter_cells(ldata_full, max_pct_mito=10.0)
-
-    def test_min_full_length_without_qc_raises(self, ldata_full):
-        with pytest.raises(ValueError, match="pp.compute_qc"):
-            pp.filter_cells(ldata_full, min_full_length_ratio=0.5)
 
     def test_max_pct_mito_after_qc(self, ldata_full):
         _stamp_mito(ldata_full.mod["gene"], n=5)
@@ -86,18 +80,6 @@ class TestFilterCellsQcDependent:
         # surviving cells all satisfy threshold
         assert (ldata_full.mod["gene"].obs["pct_mito"].to_numpy() <= thr).all()
 
-    def test_min_full_length_ratio_after_qc(self, ldata_full):
-        _stamp_mito(ldata_full.mod["gene"])
-        rng = np.random.default_rng(7)
-        ldata_full.mod["transcript"].layers["full_length_ratio"] = rng.uniform(
-            0, 1, size=ldata_full.mod["transcript"].shape
-        ).astype(np.float32)
-        pp.compute_qc(ldata_full)
-        flr = ldata_full.mod["gene"].obs["full_length_ratio"].to_numpy()
-        thr = float(np.median(flr))
-        expected = int((flr >= thr).sum())
-        pp.filter_cells(ldata_full, min_full_length_ratio=thr)
-        assert ldata_full.n_obs == expected
 
 
 class TestFilterCellsAlignment:
@@ -178,33 +160,6 @@ class TestFilterTranscripts:
         pp.filter_transcripts(ldata_full, min_cells=0, min_counts=thr)
         assert ldata_full.mod["transcript"].n_vars == expected
 
-    def test_min_prevalence(self, ldata_full):
-        prev = (
-            np.asarray((ldata_full.mod["transcript"].X != 0).sum(axis=0)).ravel()
-            / ldata_full.mod["transcript"].n_obs
-        )
-        thr = float(np.median(prev)) + 0.01
-        expected = int((prev >= thr).sum())
-        pp.filter_transcripts(
-            ldata_full, min_cells=0, min_counts=0, min_prevalence=thr
-        )
-        assert ldata_full.mod["transcript"].n_vars == expected
-
-    def test_min_prevalence_out_of_range_raises(self, ldata_full):
-        with pytest.raises(ValueError, match="min_prevalence"):
-            pp.filter_transcripts(ldata_full, min_prevalence=1.5)
-
-    def test_drop_novel(self, ldata_full):
-        ldata_full.mod["transcript"].var["novel"] = [True] * 10 + [False] * (ldata_full.mod["transcript"].n_vars - 10)
-        n_kept_var_total = ldata_full.mod["transcript"].n_vars
-        pp.filter_transcripts(ldata_full, min_cells=0, min_counts=0, drop_novel=True)
-        assert ldata_full.mod["transcript"].n_vars == n_kept_var_total - 10
-
-    def test_drop_novel_missing_col_raises(self, ldata_full):
-        # tx_adata fixture has no 'novel' column
-        with pytest.raises(ValueError, match="novel"):
-            pp.filter_transcripts(ldata_full, drop_novel=True)
-
     def test_gene_modality_untouched(self, ldata_full):
         pre_gene_vars = list(ldata_full.mod["gene"].var_names)
         pp.filter_transcripts(ldata_full)
@@ -213,7 +168,7 @@ class TestFilterTranscripts:
     def test_missing_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
         del ld.mod["transcript"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="modality 'transcript' not present"):
             pp.filter_transcripts(ld)
 
 
@@ -228,31 +183,14 @@ class TestFilterJunctions:
         pp.filter_junctions(ldata_full)
         assert ldata_full.mod["junction"].n_vars <= pre
 
-    def test_canonical_only(self, ldata_full):
-        # fixture: all junctions canonical=True
-        ldata_full.mod["junction"].var.iloc[:10, ldata_full.mod["junction"].var.columns.get_loc("canonical")] = False
-        pre = ldata_full.mod["junction"].n_vars
-        pp.filter_junctions(
-            ldata_full, min_cells=0, min_counts=0, canonical_only=True
-        )
-        assert ldata_full.mod["junction"].n_vars == pre - 10
-
-    def test_drop_novel(self, ldata_full):
-        ldata_full.mod["junction"].var.iloc[:5, ldata_full.mod["junction"].var.columns.get_loc("novel")] = True
-        pre = ldata_full.mod["junction"].n_vars
-        pp.filter_junctions(
-            ldata_full, min_cells=0, min_counts=0, drop_novel=True
-        )
-        assert ldata_full.mod["junction"].n_vars == pre - 5
-
     def test_missing_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="modality 'junction' not present"):
             pp.filter_junctions(ld)
 
     def test_container_var_follows_the_filter(self, ldata_full):
-        ldata_full.mod["junction"].var.iloc[:5, ldata_full.mod["junction"].var.columns.get_loc("novel")] = True
-        pp.filter_junctions(ldata_full, min_cells=0, min_counts=0, drop_novel=True)
+        totals = np.asarray(ldata_full.mod["junction"].X.sum(axis=0)).ravel()
+        pp.filter_junctions(ldata_full, min_cells=0, min_counts=int(np.median(totals)) + 1)
         assert ldata_full.n_vars == sum(ad.n_vars for ad in ldata_full.mod.values())
         extra = ldata_full.mod["gene"].copy()
         extra.var_names = "sr:" + extra.var_names

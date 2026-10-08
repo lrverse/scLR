@@ -1,9 +1,4 @@
-"""Tests for ``sclr.pl.velocity_stream`` and ``sclr.pl.velocity_phase``.
-
-These are thin wrappers over scvelo.pl — the tests verify the wiring
-(modality routing, validation, layer/obsm prerequisites), not scvelo's
-internal plot correctness.
-"""
+"""Tests for ``sclr.pl.velocity_stream`` and ``sclr.pl.velocity_phase``."""
 
 from __future__ import annotations
 
@@ -11,9 +6,9 @@ import warnings
 
 import matplotlib
 
-matplotlib.use("Agg")  # noqa: E402
+matplotlib.use("Agg")
 
-import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
@@ -22,55 +17,38 @@ from anndata import AnnData
 
 scvelo = pytest.importorskip("scvelo")
 
-import sclr.pl as pl
-import sclr.tl as tl
-from sclr import LongData
+from sclr import (
+    LongData,
+    pl,
+    tl,
+)
 
 
-# ---------------------------------------------------------------------------
-# Fixture (re-builds same shape as test_tl_velocity but also adds UMAP)
-# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _quiet():
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        yield
+    plt.close("all")
 
 
 @pytest.fixture
 def ldata_after_velocity():
     rng = np.random.default_rng(7)
-    n_cells = 80
-    n_genes = 25
-    n_tx_per_gene = 3
-    n_tx = n_genes * n_tx_per_gene
-
+    n_cells, n_genes, per_gene = 80, 25, 3
     cells = [f"c_{i}" for i in range(n_cells)]
     genes = [f"G{i}" for i in range(n_genes)]
-    tx_ids = [f"T{g}_{j}" for g in range(n_genes) for j in range(n_tx_per_gene)]
+    tx_ids = [f"T{g}_{j}" for g in range(n_genes) for j in range(per_gene)]
 
-    gene_spliced = sp.csr_matrix(
-        rng.poisson(20, (n_cells, n_genes)).astype(np.float32),
-    )
-    gene_unspliced = sp.csr_matrix(
-        rng.poisson(5, (n_cells, n_genes)).astype(np.float32),
-    )
-    tx_spliced = sp.csr_matrix(
-        rng.poisson(8, (n_cells, n_tx)).astype(np.float32),
-    )
-    tx_unspliced = sp.csr_matrix(
-        rng.poisson(2, (n_cells, n_tx)).astype(np.float32),
-    )
+    def _ad(var, s_rate, u_rate):
+        s = sp.csr_matrix(rng.poisson(s_rate, (n_cells, len(var))).astype(np.float32))
+        u = sp.csr_matrix(rng.poisson(u_rate, (n_cells, len(var))).astype(np.float32))
+        return AnnData(X=s.copy(), obs=pd.DataFrame(index=cells), var=var,
+                       layers={"unspliced": u, "spliced": s})
 
-    gene_ad = AnnData(
-        X=gene_spliced.copy(),
-        obs=pd.DataFrame(index=cells),
-        var=pd.DataFrame(index=genes),
-        layers={"unspliced": gene_unspliced, "spliced": gene_spliced},
-    )
-    tx_gene_ids = [g for g in genes for _ in range(n_tx_per_gene)]
-    tx_ad = AnnData(
-        X=tx_spliced.copy(),
-        obs=pd.DataFrame(index=cells),
-        var=pd.DataFrame({"gene_id": tx_gene_ids}, index=tx_ids),
-        layers={"unspliced": tx_unspliced, "spliced": tx_spliced},
-    )
-
+    gene_ad = _ad(pd.DataFrame(index=genes), 20, 5)
+    tx_ad = _ad(pd.DataFrame({"gene_id": [g for g in genes for _ in range(per_gene)]},
+                             index=tx_ids), 8, 2)
     import scanpy as sc
     for ad in (gene_ad, tx_ad):
         sc.pp.normalize_total(ad, target_sum=1e4)
@@ -78,151 +56,53 @@ def ldata_after_velocity():
         sc.tl.pca(ad, n_comps=10)
         sc.pp.neighbors(ad, n_neighbors=15)
         sc.tl.umap(ad)
-
     ld = LongData({"gene": gene_ad, "transcript": tx_ad})
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        tl.gene_velocity(ld, n_pcs=10, n_neighbors=15, min_shared_counts=0)
-        tl.isoform_velocity(ld, n_pcs=10, n_neighbors=15, min_shared_counts=0)
+    tl.gene_velocity(ld, n_pcs=10, n_neighbors=15, min_shared_counts=0)
+    tl.isoform_velocity(ld, n_pcs=10, n_neighbors=15, min_shared_counts=0)
     return ld
 
 
-# ---------------------------------------------------------------------------
-# velocity_stream
-# ---------------------------------------------------------------------------
-
-
-class TestStreamSmoke:
-    def test_gene_level(self, ldata_after_velocity):
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            ax = pl.velocity_stream(
-                ldata_after_velocity, level="gene", show=False,
-            )
-        assert ax is not None
-        plt.close(ax.figure)
-
-    def test_transcript_level(self, ldata_after_velocity):
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            ax = pl.velocity_stream(
-                ldata_after_velocity, level="transcript", show=False,
-            )
-        assert ax is not None
-        plt.close(ax.figure)
-
-    def test_kind_grid(self, ldata_after_velocity):
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            ax = pl.velocity_stream(
-                ldata_after_velocity, kind="grid", show=False,
-            )
-        plt.close(ax.figure)
-
-    def test_kind_arrow(self, ldata_after_velocity):
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            ax = pl.velocity_stream(
-                ldata_after_velocity, kind="arrow", show=False,
-            )
-        plt.close(ax.figure)
-
-    def test_saves_file(self, ldata_after_velocity, tmp_path):
+class TestStream:
+    @pytest.mark.parametrize(("level", "kind"), [
+        ("gene", "stream"), ("transcript", "stream"), ("transcript", "grid"),
+        ("transcript", "arrow"),
+    ])
+    def test_returns_axes(self, ldata_after_velocity, level, kind, tmp_path):
         out = tmp_path / "s.png"
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            ax = pl.velocity_stream(
-                ldata_after_velocity, show=False, save=out,
-            )
-        assert out.exists() and out.stat().st_size > 0
-        plt.close(ax.figure)
+        ax = pl.velocity_stream(ldata_after_velocity, level=level, kind=kind,
+                                show=False, save=out)
+        assert isinstance(ax, matplotlib.axes.Axes)
+        assert out.stat().st_size > 0
 
+    @pytest.mark.parametrize(("kwargs", "exc", "match"), [
+        ({"level": "bogus"}, ValueError, "bogus"),
+        ({"kind": "bogus"}, ValueError, "kind"),
+        ({"basis": "X_nope"}, KeyError, "X_nope"),
+    ])
+    def test_bad_inputs_raise(self, ldata_after_velocity, kwargs, exc, match):
+        with pytest.raises(exc, match=match):
+            pl.velocity_stream(ldata_after_velocity, show=False, **kwargs)
 
-class TestStreamValidation:
-    def test_unknown_level(self, ldata_after_velocity):
-        with pytest.raises(ValueError, match="level"):
-            pl.velocity_stream(ldata_after_velocity, level="bogus", show=False)
-
-    def test_unknown_kind(self, ldata_after_velocity):
-        with pytest.raises(ValueError, match="kind"):
-            pl.velocity_stream(ldata_after_velocity, kind="bogus", show=False)
-
-    def test_missing_velocity_layer(self, ldata_after_velocity):
+    def test_missing_velocity_layer_raises(self, ldata_after_velocity):
         del ldata_after_velocity.mod["transcript"].layers["velocity"]
-        with pytest.raises(ValueError, match="layers\\['velocity'\\]"):
-            pl.velocity_stream(
-                ldata_after_velocity, level="transcript", show=False,
-            )
-
-    def test_missing_basis(self, ldata_after_velocity):
-        del ldata_after_velocity.mod["transcript"].obsm["X_umap"]
-        with pytest.raises(ValueError, match="obsm"):
-            pl.velocity_stream(
-                ldata_after_velocity, level="transcript",
-                basis="X_umap", show=False,
-            )
+        with pytest.raises(KeyError, match="velocity"):
+            pl.velocity_stream(ldata_after_velocity, level="transcript", show=False)
 
 
-# ---------------------------------------------------------------------------
-# velocity_phase
-# ---------------------------------------------------------------------------
+class TestPhase:
+    @pytest.mark.parametrize("level", ["gene", "transcript"])
+    def test_returns_figure(self, ldata_after_velocity, level):
+        feature = ldata_after_velocity.mod[level].var_names[0]
+        fig = pl.velocity_phase(ldata_after_velocity, feature, level=level, show=False)
+        assert isinstance(fig, matplotlib.figure.Figure)
 
+    def test_two_features(self, ldata_after_velocity):
+        features = list(ldata_after_velocity.mod["gene"].var_names[:2])
+        fig = pl.velocity_phase(ldata_after_velocity, features, level="gene", show=False)
+        assert len(fig.axes) >= 2
 
-class TestPhaseSmoke:
-    def test_single_feature_gene(self, ldata_after_velocity):
-        # Pick the first gene that scvelo accepted (velocity_genes=True
-        # if available; otherwise just first gene with non-NaN gamma)
-        var = ldata_after_velocity.mod["gene"].var
-        if "velocity_genes" in var.columns:
-            kept = var[var["velocity_genes"].astype(bool)].index
-        else:
-            kept = var.index
-        if len(kept) == 0:
-            pytest.skip("scvelo kept no genes for the fixture")
-        feature = kept[0]
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            fig = pl.velocity_phase(
-                ldata_after_velocity, feature, level="gene", show=False,
-            )
-        assert fig is not None
-        plt.close(fig)
-
-    def test_single_feature_transcript(self, ldata_after_velocity):
-        feature = list(ldata_after_velocity.mod["transcript"].var_names)[0]
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            fig = pl.velocity_phase(
-                ldata_after_velocity, feature,
-                level="transcript", show=False,
-            )
-        plt.close(fig)
-
-
-class TestPhaseValidation:
-    def test_unknown_feature(self, ldata_after_velocity):
-        with pytest.raises(ValueError, match="not in"):
-            pl.velocity_phase(
-                ldata_after_velocity, "not_a_gene", level="gene", show=False,
-            )
-
-    def test_empty_feature_list(self, ldata_after_velocity):
-        with pytest.raises(ValueError, match="empty"):
-            pl.velocity_phase(
-                ldata_after_velocity, [], level="gene", show=False,
-            )
-
-    def test_unknown_level(self, ldata_after_velocity):
-        feature = list(ldata_after_velocity.mod["gene"].var_names)[0]
-        with pytest.raises(ValueError, match="level"):
-            pl.velocity_phase(
-                ldata_after_velocity, feature, level="bogus", show=False,
-            )
-
-    def test_missing_velocity(self, ldata_after_velocity):
-        del ldata_after_velocity.mod["gene"].layers["velocity"]
-        feature = list(ldata_after_velocity.mod["gene"].var_names)[0]
-        with pytest.raises(ValueError, match="velocity"):
-            pl.velocity_phase(
-                ldata_after_velocity, feature, level="gene", show=False,
-            )
+    @pytest.mark.parametrize(("feature", "match"), [
+        ("not_a_gene", "not in"), ([], None), ])
+    def test_bad_features_raise(self, ldata_after_velocity, feature, match):
+        with pytest.raises(ValueError, match=match):
+            pl.velocity_phase(ldata_after_velocity, feature, level="gene", show=False)

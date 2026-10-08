@@ -1,30 +1,20 @@
-"""Visualisations for :func:`sclr.tl.isoform_diversity`.
+"""Plots for :func:`sclr.tl.isoform_diversity`.
 
-Two complementary views:
-
-- :func:`isoform_diversity_violin`  — per-cluster distribution of
-  per-(cell, gene) Shannon entropy. Optionally restricted to a
-  specific gene or to the per-cell summary
-  (``gene.obs['isoform_entropy_mean']``).
-- :func:`isoform_diversity_volcano` — for the differential test in
-  ``ldata.mod['gene'].uns['isoform_diversity']``: x-axis = ``delta_entropy``,
-  y-axis = ``-log10(p_adj)``, one point per (gene, pair).
+A per-group violin of isoform entropy and a volcano of the per-(gene, pair)
+entropy test.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional, Union
 
-import matplotlib.pyplot as plt
 import numpy as np
+from lrdata import LongData
 from matplotlib.axes import Axes
 
-from lrdata import LongData
 from sclr._resolvers import gene_modality, read_uns_payload
-from sclr.pl._palettes import PaletteSpec, resolve_palette
-from sclr.pl._utils import _finalize_ax, ordered_categories
-
+from sclr.pl._utils import _finalize, prepare_ax
+from sclr.pl._volcano import draw_volcano, select_pair
 
 __all__ = ["isoform_diversity_violin", "isoform_diversity_volcano"]
 
@@ -33,212 +23,123 @@ def isoform_diversity_violin(
     ldata: LongData,
     *,
     groupby: str,
-    gene: Optional[str] = None,
+    gene: str | None = None,
     layer: str = "isoform_entropy",
     obs_col: str = "isoform_entropy_mean",
-    palette: PaletteSpec = "scLR28",
-    showmedians: bool = True,
-    ax: Optional[Axes] = None,
+    figsize: tuple[float, float] = (3.5, 2.8),
+    ax: Axes | None = None,
     show: bool = True,
-    save: Union[str, Path, None] = None,
-) -> Optional[Axes]:
-    """Per-cluster violin of isoform-usage Shannon entropy.
+    save: str | Path | None = None,
+    **kwargs,
+) -> Axes | None:
+    """Per-group violin of isoform-usage Shannon entropy.
 
     Parameters
     ----------
     ldata
-        :class:`LongData` whose ``gene.layers[layer]`` carries the
-        per-(cell, gene) entropy from :func:`sclr.tl.isoform_diversity`.
+        Container after :func:`sclr.tl.isoform_diversity`.
     groupby
-        ``ldata.mod['gene'].obs`` column to split violins by.
+        ``mod['gene'].obs`` column splitting the violins.
     gene
-        When set, restrict the violin to that single gene's column of
-        the entropy layer (NaN-aware). When ``None`` (default), use
-        the per-cell mean column ``obs_col``.
-    layer
-        Name of the entropy layer on the gene modality.
-    obs_col
-        Per-cell summary column (used when ``gene is None``).
-    palette
-        Palette spec for the per-group violin colours.
-    showmedians
-        Forwarded to :func:`matplotlib.axes.Axes.violinplot`.
-    ax, show, save
-        Standard hooks.
+        Draw this gene's column of ``layers[layer]``; ``None`` draws the
+        per-cell mean in ``obs[obs_col]``.
+    layer, obs_col
+        Entropy layer and per-cell summary column written by the tool.
+    figsize, ax, show, save
+        Matplotlib finalisers; ``save`` writes the figure to that path.
+    kwargs
+        Forwarded to :func:`scanpy.pl.violin`.
 
     Returns
     -------
-    matplotlib.axes.Axes or None
-        ``None`` when ``show=True`` (the default); pass ``show=False``
-        to keep it and go on working on the figure.
+    :class:`~matplotlib.axes.Axes` or None
+        ``None`` when ``show=True``.
     """
-    if groupby not in gene_modality(ldata).obs.columns:
-        raise ValueError(
-            f"isoform_diversity_violin: groupby={groupby!r} not in "
-            "ldata.mod['gene'].obs.columns."
-        )
+    import scanpy as sc
 
+    gene_ad = gene_modality(ldata)
     if gene is None:
-        if obs_col not in gene_modality(ldata).obs.columns:
-            raise ValueError(
-                f"isoform_diversity_violin: obs[{obs_col!r}] missing; "
-                "run tl.isoform_diversity first."
-            )
-        values = gene_modality(ldata).obs[obs_col].to_numpy(dtype=float)
-        title_suffix = "(mean across genes)"
+        key = obs_col
+        ad = gene_ad
     else:
-        if layer not in gene_modality(ldata).layers:
-            raise ValueError(
-                f"isoform_diversity_violin: gene.layers[{layer!r}] missing; "
-                "run tl.isoform_diversity first."
-            )
-        if gene not in gene_modality(ldata).var_names:
-            raise ValueError(
-                f"isoform_diversity_violin: gene={gene!r} not in "
-                "ldata.mod['gene'].var_names."
-            )
-        g_idx = gene_modality(ldata).var_names.get_loc(gene)
-        values = np.asarray(gene_modality(ldata).layers[layer][:, g_idx]).ravel()
-        title_suffix = gene
-
-    groups = gene_modality(ldata).obs[groupby].astype(str).to_numpy()
-    group_labels = [
-        str(g) for g in ordered_categories(gene_modality(ldata).obs[groupby])
-    ]
-    per_group = []
-    plot_labels = []
-    for g in group_labels:
-        mask = (groups == g)
-        v = values[mask]
-        v = v[np.isfinite(v)]
-        if v.size == 0:
-            continue
-        per_group.append(v)
-        plot_labels.append(g)
-    if not per_group:
-        raise ValueError(
-            "isoform_diversity_violin: no finite entropy values in any group."
-        )
-
-    n_grp = len(plot_labels)
-    if ax is None:
-        _, ax = plt.subplots(
-            figsize=(max(3.5, 0.36 * n_grp + 1.4), 2.8),
-        )
-    parts = ax.violinplot(per_group, showmedians=showmedians)
-    color_map = resolve_palette(plot_labels, palette)
-    for body, label in zip(parts["bodies"], plot_labels):
-        body.set_facecolor(color_map[label])
-        body.set_edgecolor("none")
-        body.set_alpha(0.8)
-    for key in ("cbars", "cmins", "cmaxes", "cmedians"):
-        if key in parts:
-            parts[key].set_color("#4d4d4d")
-            parts[key].set_linewidth(0.7)
-    ax.set_xticks(range(1, len(plot_labels) + 1))
-    ax.set_xticklabels(plot_labels, rotation=45, ha="right")
-    ax.set_xlabel(groupby)
+        if gene not in gene_ad.var_names:
+            msg = f"gene={gene!r} not in mod['gene'].var_names."
+            raise ValueError(msg)
+        key = f"isoform_entropy:{gene}"
+        ad = gene_ad[:, [gene]].copy()
+        ad.obs[key] = np.asarray(gene_ad.layers[layer][:, gene_ad.var_names.get_loc(gene)]).ravel()
+    ax = prepare_ax(ax, figsize=figsize)
+    sc.pl.violin(ad, keys=key, groupby=groupby, ax=ax, show=False, **kwargs)
     ax.set_ylabel("isoform entropy (bits)")
-    ax.set_title(f"Isoform diversity — {title_suffix}")
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    return _finalize_ax(ax, show=show, save=save)
+    ax.set_title(f"isoform diversity — {gene if gene is not None else 'mean across genes'}")
+    return _finalize(ax, show=show, save=save)
 
 
-def isoform_diversity_volcano(
+def isoform_diversity_volcano(  # noqa: PLR0913
     ldata: LongData,
     *,
     key: str = "isoform_diversity",
-    p_threshold: float = 0.05,
-    delta_threshold: float = 0.1,
-    sig_color: str = "crimson",
-    bg_color: str = "lightgray",
-    label_top_n: int = 6,
-    ax: Optional[Axes] = None,
+    group_a: str | None = None,
+    group_b: str | None = None,
+    pvalue_thresh: float = 0.05,
+    effect_thresh: float = 0.1,
+    label_top: int = 6,
+    legend: bool = True,
+    title: str | None = None,
+    figsize: tuple[float, float] = (3.6, 3.2),
+    ax: Axes | None = None,
     show: bool = True,
-    save: Union[str, Path, None] = None,
-) -> Optional[Axes]:
+    save: str | Path | None = None,
+    **kwargs,
+) -> Axes | None:
     """Volcano of the per-(gene, pair) differential-entropy test.
 
-    Each point is one ``(gene, group_a, group_b)`` triple; x =
-    ``delta_entropy`` (group_b minus group_a), y =
-    ``-log10(p_adj)``. Significant points (p_adj < ``p_threshold``
-    AND ``|delta| >= delta_threshold``) are coloured; the top
-    ``label_top_n`` are annotated.
+    x is ``delta_entropy`` (``group_b`` minus ``group_a``, bits), y is
+    ``-log10(p_adj)``. Without ``group_a`` / ``group_b`` every tested pair
+    is drawn on one panel.
 
     Parameters
     ----------
     ldata
-        Container whose ``mod['gene'].uns[key]`` holds an
-        :func:`sclr.tl.isoform_diversity` payload from a run with
-        ``groupby=`` — a run without it produces no pairs to plot.
+        Container; reads ``mod['gene'].uns[key]['tables']['results']``
+        from a :func:`sclr.tl.isoform_diversity` run with ``groupby=``.
     key
-        ``uns`` key written by :func:`sclr.tl.isoform_diversity`.
-    p_threshold, delta_threshold
-        A point is called significant only if it clears **both**: the
-        BH-adjusted p and a minimum absolute entropy shift, so a
-        statistically clean but negligible change is not highlighted.
-    sig_color, bg_color
-        Colours for the significant and the remaining points.
-    label_top_n
-        Annotate this many of the most significant points.
-    ax, show, save
-        Standard overrides — ``ax=None`` creates a figure, ``save``
-        writes it to that path.
+        ``key_added`` of the tool run.
+    group_a, group_b
+        Restrict to one pair.
+    pvalue_thresh, effect_thresh
+        Cutoffs on ``p_adj`` and ``|delta_entropy|`` for the categories.
+    label_top
+        Number of ``up`` / ``down`` points to label; ``0`` disables.
+    legend
+        Draw the category legend.
+    title, figsize, ax, show, save
+        Matplotlib finalisers; ``save`` writes the figure to that path.
+    kwargs
+        Forwarded to :meth:`matplotlib.axes.Axes.scatter`.
 
     Returns
     -------
-    Axes or None
-        ``None`` when ``show=True`` (the default); pass ``show=False``
-        to keep it and go on working on the figure.
+    :class:`~matplotlib.axes.Axes` or None
+        ``None`` when ``show=True``.
     """
-    _, df = read_uns_payload(
-        ldata, key, caller="isoform_diversity_volcano",
-        hint="Run tl.isoform_diversity(groupby=...) first.",
-    )
+    _, df = read_uns_payload(ldata, key)
     if df.empty:
-        raise ValueError(
-            "isoform_diversity_volcano: no tested pairs — run "
-            "tl.isoform_diversity with groupby= so there are pairs to plot."
-        )
-
-    delta = df["delta_entropy"].to_numpy(dtype=float)
-    p_adj = df["p_adj"].to_numpy(dtype=float)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        neg_log_p = -np.log10(np.clip(p_adj, 1e-300, 1.0))
-    sig = (p_adj < p_threshold) & (np.abs(delta) >= delta_threshold)
-
-    if ax is None:
-        _, ax = plt.subplots(figsize=(3.6, 3.2))
-    ax.scatter(
-        delta[~sig], neg_log_p[~sig],
-        s=12, color=bg_color, alpha=0.6, linewidths=0,
+        msg = f"mod['gene'].uns[{key!r}] holds no tested pairs; run tl.isoform_diversity with groupby=."
+        raise ValueError(msg)
+    if group_a is not None or group_b is not None:
+        df, ga, gb = select_pair(df, group_a, group_b)
+        xlabel = f"Δ entropy ({gb} − {ga}, bits)"
+    else:
+        xlabel = "Δ entropy (group_b − group_a, bits)"
+    ax = prepare_ax(ax, figsize=figsize)
+    draw_volcano(
+        ax, df["delta_entropy"].to_numpy(), df["p_adj"].to_numpy(),
+        df.index.get_level_values("gene_id").astype(str).tolist(),
+        pvalue_thresh=pvalue_thresh, effect_thresh=effect_thresh,
+        label_top=label_top, legend=legend, xlabel=xlabel,
+        ylabel="−log10(p_adj)",
+        title=title if title is not None else "differential isoform diversity",
+        **kwargs,
     )
-    ax.scatter(
-        delta[sig], neg_log_p[sig],
-        s=18, color=sig_color, alpha=0.85, linewidths=0,
-    )
-
-    # Label top hits by -log10(p_adj).
-    if label_top_n > 0 and sig.any():
-        sig_idx = np.where(sig)[0]
-        order = np.argsort(neg_log_p[sig_idx])[::-1][:label_top_n]
-        for k in sig_idx[order]:
-            row = df.iloc[k]
-            gene_id = row.name[0] if isinstance(row.name, tuple) else row.name
-            ax.text(
-                delta[k], neg_log_p[k], str(gene_id),
-                fontsize=6.5, color="black",
-                ha="left", va="bottom",
-            )
-
-    ax.axhline(-np.log10(p_threshold), linestyle="--",
-               color="gray", linewidth=0.5)
-    ax.axvline(delta_threshold, linestyle="--", color="gray", linewidth=0.5)
-    ax.axvline(-delta_threshold, linestyle="--", color="gray", linewidth=0.5)
-    ax.set_xlabel("Δ entropy (group_b − group_a, bits)")
-    ax.set_ylabel("−log10(p_adj)")
-    ax.set_title("Differential isoform diversity")
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    return _finalize_ax(ax, show=show, save=save)
+    return _finalize(ax, show=show, save=save)

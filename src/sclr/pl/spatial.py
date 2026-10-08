@@ -1,484 +1,88 @@
-"""Spatial scatter overlay for :class:`LongData`.
-
-Auto-routes ``value`` to the right modality (gene / transcript /
-junction / event) or to a ``ldata.mod['gene'].obs`` column, then draws a 2-D
-scatter at ``ldata.mod['gene'].obsm[spatial_key]``. With
-``use_squidpy=True`` the call is delegated to
-:func:`squidpy.pl.spatial_scatter` on the modality that owns ``value``,
-so tissue images and the squidpy plotting surface come along; a missing
-squidpy raises.
-
-Coordinate convention: spatial obsm is ``(n_cells, 2)`` with
-``[:, 0] = x`` and ``[:, 1] = y``. Y-axis inversion is opt-in via
-``invert_y=`` since upstream tools' Y conventions differ; squidpy
-delegation handles its own image alignment.
-"""
+"""Spatial scatter of one feature or ``obs`` column over tissue coordinates."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from pathlib import Path
-from typing import Optional, Sequence, Union
 
-import numpy as np
-import pandas as pd
-import scipy.sparse as sp
-from matplotlib.axes import Axes
-from matplotlib.lines import Line2D
-
+import matplotlib.pyplot as plt
 from lrdata import LongData
-from sclr._resolvers import gene_modality
-from sclr.pl._palettes import CmapSpec, PaletteSpec, resolve_cmap, resolve_palette
-from sclr.pl._utils import (
-    _finalize_ax,
-    dispatch_value_to_modality,
-    is_categorical,
-    prepare_ax,
-)
+from matplotlib.axes import Axes
+
+from sclr.pl._utils import _finalize, dispatch_value_to_modality
+
+__all__ = ["spatial"]
 
 
-def spatial(
+def spatial(  # noqa: PLR0913
     ldata: LongData,
     value: str,
     *,
-    modality: Optional[str] = None,
+    modality: str | None = None,
+    layer: str | None = None,
     spatial_key: str = "spatial",
-    library_id: Optional[str] = None,
-    layer: Optional[str] = None,
-    use_squidpy: bool = False,
-    cmap: CmapSpec = None,
-    palette: PaletteSpec = "scLR28",
-    size: float = 18.0,
-    alpha: float = 1.0,
-    vmin: Optional[float] = None,
-    vmax: Optional[float] = None,
-    vcenter: Optional[float] = None,
-    groups: Optional[Sequence[str]] = None,
-    na_color: str = "#cccccc",
-    colorbar: bool = True,
-    colorbar_label: Optional[str] = None,
-    colorbar_kwargs: Optional[Mapping] = None,
+    title: str | None = None,
     legend: bool = True,
-    legend_loc: str = "right margin",
-    legend_fontsize: Optional[float] = None,
-    legend_kwargs: Optional[Mapping] = None,
-    scatter_kwargs: Optional[Mapping] = None,
-    sort_order: bool = True,
-    frameon: bool = False,
-    invert_y: bool = False,
-    aspect_equal: bool = True,
-    title: Optional[str] = None,
-    xlabel: Optional[str] = None,
-    ylabel: Optional[str] = None,
+    colorbar_label: str | None = None,
     figsize: tuple[float, float] = (3.5, 3.5),
-    ax: Optional[Axes] = None,
+    ax: Axes | None = None,
     show: bool = True,
-    save: Union[str, Path, None] = None,
-) -> Optional[Axes]:
+    save: str | Path | None = None,
+    **kwargs,
+) -> Axes | None:
     """Spatial overlay of one ``value`` across cells.
+
+    ``value`` is a feature id of any modality or a ``mod['gene'].obs``
+    column; coordinates come from ``mod['gene'].obsm[spatial_key]`` and
+    the panel is drawn by :func:`scanpy.pl.embedding`.
 
     Parameters
     ----------
     ldata
-        Container. ``ldata.mod['gene'].obsm[spatial_key]`` must exist as a
-        ``(n_cells, 2)`` array.
+        Container with ``mod['gene'].obsm[spatial_key]`` of shape ``(n_cells, 2)``.
     value
-        Anything that resolves to a single column of numbers or
-        categories: a feature ID (gene / transcript / junction / event)
-        or a ``ldata.mod['gene'].obs`` column name. Disambiguate with
-        ``modality=`` when collisions are possible.
+        Feature id (gene / transcript / junction / event) or ``obs`` column.
     modality
-        Explicit modality lookup. ``None`` (default) auto-routes via
-        :func:`sclr.pl._utils.dispatch_value_to_modality`.
-    spatial_key
-        Key under ``ldata.mod['gene'].obsm`` holding the ``(n_cells, 2)``
-        coordinate matrix.
-    library_id
-        Forwarded to squidpy when delegating; ignored by the matplotlib
-        fallback (single section only).
+        Only look ``value`` up in this modality.
     layer
-        Layer to read from when ``value`` resolves to a feature. ``None``
-        uses ``.X``.
-    use_squidpy
-        Delegate to :func:`squidpy.pl.spatial_scatter` (raises
-        :class:`ImportError` without squidpy). ``False`` (default) draws
-        the plain matplotlib scatter.
-    cmap
-        Continuous colormap spec. Forwarded to
-        :func:`sclr.pl._palettes.resolve_cmap`. Default is ``"viridis"``.
-    palette
-        Categorical palette spec. Forwarded to
-        :func:`sclr.pl._palettes.resolve_palette`. The default is the
-        28-colour house palette rather than matplotlib's small tab10
-        cycle.
-    size, alpha, vmin, vmax
-        :meth:`Axes.scatter` parity. ``vmin`` / ``vmax`` clip the
-        continuous-value range.
-    vcenter
-        If given (and value is continuous), uses
-        :class:`matplotlib.colors.TwoSlopeNorm` so the colormap is
-        anchored at this midpoint. Useful for log-fold-change overlays.
-    groups
-        Categorical filter: only color cells whose category is in
-        ``groups``; the rest get ``na_color``. Ignored for continuous.
-    na_color
-        Color for NaN values (continuous) and out-of-``groups`` cells
-        (categorical).
-    colorbar, colorbar_label, colorbar_kwargs
-        Continuous-only controls. ``colorbar_label`` defaults to
-        ``value`` (or ``f"{layer}({value})"`` when layer is set).
-    legend, legend_loc, legend_fontsize, legend_kwargs
-        Categorical-only controls. ``legend_loc`` accepts matplotlib
-        loc strings *or* ``"right margin"`` (place outside axes).
-    scatter_kwargs
-        Extra kwargs forwarded to :meth:`Axes.scatter` (e.g.
-        ``edgecolor``, ``linewidths``, ``marker``).
-    sort_order
-        Continuous-only. Draw lower values first so high-expression /
-        high-score spots are not hidden by the background cloud. This
-        mirrors scanpy's embedding default.
-    frameon
-        Hide spines + ticks when ``False`` (default — matches
-        ``sc.pl.spatial(frameon=False)``).
-    invert_y
-        Mirror y-axis. Default ``False``; set ``True`` if your
-        coordinate system has image-style top-left origin.
-    aspect_equal
-        Equal aspect ratio. Default ``True`` (spatial coordinates are
-        usually isotropic).
-    title, xlabel, ylabel
-        Auto-derived when ``None``.
+        Layer to read a feature from; ``None`` reads ``.X``.
+    spatial_key
+        ``obsm`` key holding the coordinates.
+    title
+        Panel title; ``None`` uses ``value``.
+    legend
+        Draw the categorical legend.
+    colorbar_label
+        Label of the continuous colourbar.
     figsize, ax, show, save
-        Standard scanpy-style finalize hooks.
+        Matplotlib finalisers; ``save`` writes the figure to that path.
+    kwargs
+        Forwarded to :func:`scanpy.pl.embedding` (``size``, ``cmap``,
+        ``palette``, ``vmin`` / ``vmax`` / ``vcenter``, ``groups``,
+        ``na_color``, ``legend_loc``, ``frameon``, ...).
 
     Returns
     -------
-    matplotlib.axes.Axes or None
-        ``None`` when ``show=True`` (the default); pass ``show=False``
-        to keep it and go on working on the figure.
+    :class:`~matplotlib.axes.Axes` or None
+        ``None`` when ``show=True``.
     """
-    coords = _get_spatial_coords(ldata, spatial_key)
+    import scanpy as sc
 
-    mod_name, source = dispatch_value_to_modality(
-        ldata, value, modality_override=modality,
-    )
-
-    values, value_is_cat = _extract_values(
-        ldata=ldata, value=value, mod_name=mod_name, source=source, layer=layer,
-    )
-
-    if use_squidpy:
-        return _delegate_to_squidpy(
-            ldata=ldata, value=value, mod_name=mod_name, source=source,
-            library_id=library_id, layer=layer,
-            cmap=cmap, palette=palette, ax=ax, show=show, save=save,
-            squidpy_kwargs={
-                "size": size, "alpha": alpha, "vmin": vmin, "vmax": vmax,
-                "groups": list(groups) if groups is not None else None,
-                "na_color": na_color, "title": title,
-                "legend_fontsize": legend_fontsize, "frameon": frameon,
-                "figsize": figsize,
-            },
-        )
-
-    ax = prepare_ax(
-        ax, figsize=figsize, frameon=frameon,
-        title=title if title is not None else value,
-        xlabel=xlabel if xlabel is not None else (None if not frameon else "spatial x"),
-        ylabel=ylabel if ylabel is not None else (None if not frameon else "spatial y"),
-    )
-    if aspect_equal:
-        ax.set_aspect("equal", adjustable="datalim")
-    if invert_y:
-        ax.invert_yaxis()
-
-    base_kwargs: dict = {"s": size, "alpha": alpha, "edgecolors": "none", "rasterized": True}
-    if scatter_kwargs:
-        base_kwargs.update(scatter_kwargs)
-
-    if value_is_cat:
-        _draw_categorical(
-            ax=ax, coords=coords, values=values, palette=palette,
-            groups=groups, na_color=na_color,
-            base_kwargs=base_kwargs, legend=legend, legend_loc=legend_loc,
-            legend_fontsize=legend_fontsize, legend_kwargs=legend_kwargs,
-            value_label=value,
-        )
-    else:
-        _draw_continuous(
-            ax=ax, coords=coords, values=values, cmap=cmap,
-            vmin=vmin, vmax=vmax, vcenter=vcenter, na_color=na_color,
-            base_kwargs=base_kwargs, colorbar=colorbar,
-            colorbar_label=colorbar_label if colorbar_label is not None
-                else (f"{layer}({value})" if layer else value),
-            colorbar_kwargs=colorbar_kwargs,
-            sort_order=sort_order,
-        )
-
-    return _finalize_ax(ax, show=show, save=save)
-
-
-def _get_spatial_coords(ldata: LongData, spatial_key: str) -> np.ndarray:
-    gene = gene_modality(ldata)
-    if spatial_key not in gene.obsm:
-        raise ValueError(
-            f"pl.spatial: ldata.mod['gene'].obsm has no key {spatial_key!r}; "
-            f"available: {list(gene.obsm)}. Spatial coordinates must be "
-            f"populated upstream (e.g. by the reader, or via "
-            f"`ldata.mod['gene'].obsm[{spatial_key!r}] = coords`)."
-        )
-    coords = np.asarray(gene.obsm[spatial_key])
-    if coords.ndim != 2 or coords.shape[1] < 2:
-        raise ValueError(
-            f"pl.spatial: obsm[{spatial_key!r}] must have shape "
-            f"(n_cells, ≥2); got {coords.shape}."
-        )
-    return coords[:, :2].astype(float)
-
-
-def _extract_values(
-    *,
-    ldata: LongData,
-    value: str,
-    mod_name: Optional[str],
-    source: str,
-    layer: Optional[str],
-) -> tuple[Union[np.ndarray, pd.Series], bool]:
-    """Return ``(values, is_cat)``."""
+    mod_name, source = dispatch_value_to_modality(ldata, value, modality_override=modality)
+    gene = ldata.require("gene")
     if source == "obs":
-        col = gene_modality(ldata).obs[value]
-        return col.copy(), is_categorical(col)
-
-    assert mod_name is not None
-    ad = ldata.mod[mod_name]
-    idx = ad.var_names.get_loc(value)
-    if layer is None:
-        mat = ad.X
+        ad = gene
     else:
-        if layer not in ad.layers:
-            raise ValueError(
-                f"pl.spatial: layer {layer!r} not found on mod[{mod_name!r}]; "
-                f"available: {sorted(ad.layers)}."
-            )
-        mat = ad.layers[layer]
-
-    if sp.issparse(mat):
-        col = np.asarray(mat[:, idx].todense()).ravel()
-    else:
-        col = np.asarray(mat[:, idx]).ravel()
-    # var data is always numeric.
-    return col.astype(float), False
-
-
-def _delegate_to_squidpy(
-    *,
-    ldata: LongData,
-    value: str,
-    mod_name: Optional[str],
-    source: str,
-    library_id: Optional[str],
-    layer: Optional[str],
-    cmap: CmapSpec,
-    palette: PaletteSpec,
-    ax: Optional[Axes],
-    show: bool,
-    save: Union[str, Path, None],
-    squidpy_kwargs: Mapping,
-) -> Axes:
-    """Hand off to ``squidpy.pl.spatial_scatter``.
-
-    squidpy operates on a single AnnData (not MuData). We pass the
-    AnnData that owns ``value`` (gene for obs lookups, otherwise the
-    matched modality).
-    """
-    try:
-        import squidpy as sq
-    except ImportError as exc:
-        raise ImportError(
-            "pl.spatial(use_squidpy=True) requires the `squidpy` package."
-        ) from exc
-
-    if source == "obs":
-        adata = gene_modality(ldata)
-    else:
-        assert mod_name is not None
-        adata = ldata.mod[mod_name]
-
-    resolved_cmap = resolve_cmap(cmap) if cmap is not None or _looks_continuous(adata, value, source) else None
-
-    sq_kw: dict = {k: v for k, v in squidpy_kwargs.items() if v is not None}
-    if resolved_cmap is not None:
-        sq_kw["cmap"] = resolved_cmap
-
-    out = sq.pl.spatial_scatter(
-        adata,
-        color=value,
-        layer=layer if source == "var" else None,
-        library_id=library_id,
-        ax=ax,
-        return_ax=True,
-        **sq_kw,
+        ad = ldata.mod[mod_name][:, [value]].copy()
+        ad.obsm[spatial_key] = gene.obsm[spatial_key]
+    if not legend:
+        kwargs.setdefault("legend_loc", None)
+    if ax is None:
+        _, ax = plt.subplots(figsize=figsize)
+    ax = sc.pl.embedding(
+        ad, basis=spatial_key, color=value, layer=layer, ax=ax, show=False,
+        title=value if title is None else title, **kwargs,
     )
-
-    return _finalize_ax(out, show=show, save=save)
-
-
-def _looks_continuous(adata, value: str, source: str) -> bool:
-    if source == "var":
-        return True
-    col = adata.obs[value]
-    return not is_categorical(col)
-
-
-def _draw_continuous(
-    *,
-    ax: Axes,
-    coords: np.ndarray,
-    values: np.ndarray,
-    cmap: CmapSpec,
-    vmin: Optional[float],
-    vmax: Optional[float],
-    vcenter: Optional[float],
-    na_color: str,
-    base_kwargs: dict,
-    colorbar: bool,
-    colorbar_label: str,
-    colorbar_kwargs: Optional[Mapping],
-    sort_order: bool,
-) -> None:
-    """Scatter with continuous coloring + colorbar + NaN handling."""
-    values = np.asarray(values, dtype=float)
-    nan_mask = ~np.isfinite(values)
-    finite = ~nan_mask
-
-    # Draw NaN cells first so they sit behind colored points.
-    if nan_mask.any():
-        ax.scatter(
-            coords[nan_mask, 0], coords[nan_mask, 1],
-            c=na_color, **base_kwargs,
-        )
-
-    if not finite.any():
-        return
-
-    draw_idx = np.flatnonzero(finite)
-    if sort_order:
-        draw_idx = draw_idx[np.argsort(values[draw_idx], kind="stable")]
-
-    resolved_cmap = resolve_cmap(cmap)
-    norm = _make_continuous_norm(values[finite], vmin=vmin, vmax=vmax, vcenter=vcenter)
-    sc = ax.scatter(
-        coords[draw_idx, 0], coords[draw_idx, 1],
-        c=values[draw_idx], cmap=resolved_cmap, norm=norm,
-        **base_kwargs,
-    )
-
-    if colorbar:
-        cbar_kw: dict = {"fraction": 0.046, "pad": 0.04, "label": colorbar_label}
-        if colorbar_kwargs:
-            cbar_kw.update(colorbar_kwargs)
-        ax.figure.colorbar(sc, ax=ax, **cbar_kw)
-
-
-def _draw_categorical(
-    *,
-    ax: Axes,
-    coords: np.ndarray,
-    values: np.ndarray,
-    palette: PaletteSpec,
-    groups: Optional[Sequence[str]],
-    na_color: str,
-    base_kwargs: dict,
-    legend: bool,
-    legend_loc: str,
-    legend_fontsize: Optional[float],
-    legend_kwargs: Optional[Mapping],
-    value_label: str,
-) -> None:
-    """Scatter with one color per category + legend + groups filter."""
-    s_raw = values.copy() if isinstance(values, pd.Series) else pd.Series(values)
-    missing = s_raw.isna().to_numpy()
-    s_vals = s_raw.astype(object).astype(str)
-
-    if groups is not None:
-        keep_set = set(map(str, groups))
-        bg_mask = (~s_vals.isin(keep_set)).to_numpy() | missing
-        if bg_mask.any():
-            ax.scatter(
-                coords[bg_mask, 0], coords[bg_mask, 1],
-                c=na_color, **base_kwargs,
-            )
-        levels = [str(g) for g in groups if str(g) in set(s_vals[~missing])]
-    else:
-        bg_mask = missing
-        if bg_mask.any():
-            ax.scatter(
-                coords[bg_mask, 0], coords[bg_mask, 1],
-                c=na_color, **base_kwargs,
-            )
-        levels_raw = _ordered_levels(s_raw[~missing])
-        levels = [str(lv) for lv in levels_raw]
-
-    color_map = resolve_palette(levels, palette)
-
-    handles = []
-    for lv in levels:
-        mask = ((s_vals == lv).to_numpy()) & ~missing
-        if not mask.any():
-            continue
-        ax.scatter(
-            coords[mask, 0], coords[mask, 1],
-            c=color_map[lv], label=lv, **base_kwargs,
-        )
-        handles.append(Line2D(
-            [0], [0], marker="o", linestyle="none",
-            markerfacecolor=color_map[lv], markeredgecolor="none",
-            markersize=max(4.0, np.sqrt(base_kwargs.get("s", 30.0))),
-            label=lv,
-        ))
-
-    if legend and handles:
-        lkw: dict = {"fontsize": legend_fontsize, "frameon": False, "title": value_label}
-        if legend_loc == "right margin":
-            lkw.update({"loc": "center left", "bbox_to_anchor": (1.02, 0.5)})
-        else:
-            lkw["loc"] = legend_loc
-        if legend_kwargs:
-            lkw.update(legend_kwargs)
-        ax.legend(handles=handles, **lkw)
-
-
-def _ordered_levels(s: pd.Series) -> list[str]:
-    """Return level order: use Categorical order if present, else sorted unique."""
-    if isinstance(s.dtype, pd.CategoricalDtype):
-        present = set(s.dropna().astype(object).tolist())
-        return [str(c) for c in s.cat.categories if c in present]
-    return [str(c) for c in pd.unique(s.dropna())]
-
-
-def _make_continuous_norm(
-    values: np.ndarray,
-    *,
-    vmin: Optional[float],
-    vmax: Optional[float],
-    vcenter: Optional[float],
-):
-    """Build a Normalize / TwoSlopeNorm given user clipping."""
-    import matplotlib.colors as mcolors
-
-    if values.size == 0:
-        return None
-
-    lo = float(np.min(values)) if vmin is None else float(vmin)
-    hi = float(np.max(values)) if vmax is None else float(vmax)
-    # avoid degenerate norm
-    if lo == hi:
-        hi = lo + 1e-12
-    if vcenter is not None:
-        center = float(vcenter)
-        if center <= lo:
-            lo = np.nextafter(center, -np.inf)
-        if center >= hi:
-            hi = np.nextafter(center, np.inf)
-        return mcolors.TwoSlopeNorm(vmin=lo, vcenter=center, vmax=hi)
-    return mcolors.Normalize(vmin=lo, vmax=hi)
+    if colorbar_label is not None:
+        cax = [a for a in ax.figure.axes if a.get_label() == "<colorbar>"][-1]
+        cax.set_ylabel(colorbar_label)
+    return _finalize(ax, show=show, save=save)

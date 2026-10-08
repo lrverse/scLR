@@ -1,50 +1,31 @@
-"""FASTA pre-flight checks shared by the FASTA-augmented ``tl`` tools.
-
-Lives outside the individual tools because a chromosome-naming mismatch
-between the annotation and the genome is the most common way a
-``fasta=`` run goes wrong, and every caller should report it the same
-way.
-"""
+"""FASTA contig pre-flight shared by the ``fasta=`` tools."""
 
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
+
+__all__ = ["require_contigs", "reverse_complement"]
+
+_COMPLEMENT = str.maketrans("ACGTNacgtn", "TGCANtgcan")
 
 
-__all__ = ["require_contigs"]
+def reverse_complement(seq: str) -> str:
+    """Reverse complement of a nucleotide string (case preserved)."""
+    return seq.translate(_COMPLEMENT)[::-1]
 
 
-def require_contigs(fa, needed: Iterable[str], path, caller: str) -> None:
-    """Raise unless ``fa`` holds every contig in ``needed``.
+def require_contigs(fa, needed: Iterable[str], path) -> None:
+    """Raise unless the open :class:`pysam.FastaFile` ``fa`` holds every contig in ``needed``.
 
-    Parameters
-    ----------
-    fa
-        An open :class:`pysam.FastaFile`.
-    needed
-        Contig names the caller is about to fetch from.
-    path
-        The FASTA path, quoted back in the error message.
-    caller
-        Public function name to prefix the error with (``"tl.x"``).
-
-    Notes
-    -----
-    pysam raises ``KeyError`` per fetch for an unknown contig, which is
-    easy to swallow one record at a time — and swallowing it turns a
-    naming mismatch into a plausible-looking biological result rather
-    than an error. Checking up front collapses that into one failure.
-    The message reports what the FASTA *does* hold, so ``chr1`` vs ``1``
-    is visible without going and grepping the file.
+    One up-front check instead of a ``KeyError`` per fetch; the message
+    lists what the FASTA does hold so a ``chr1`` / ``1`` mismatch is visible.
     """
     have = set(fa.references)
     missing = sorted(set(needed) - have)
-    if not missing:
-        return
-    raise ValueError(
-        f"{caller}: {len(missing)} chromosome(s) referenced by the catalog "
-        f"are absent from the FASTA {str(path)!r} (e.g. {missing[:5]}); the "
-        f"FASTA holds {len(have)} sequence(s), e.g. {sorted(have)[:5]}. The "
-        "FASTA and the annotation must use the same chromosome naming "
-        "(e.g. both 'chr1' or both '1')."
-    )
+    if missing:
+        msg = (
+            f"{len(missing)} chromosome(s) of the catalog are absent from the FASTA {str(path)!r} "
+            f"(e.g. {missing[:5]}); it holds {len(have)} sequence(s), e.g. {sorted(have)[:5]}. "
+            "The FASTA and the annotation must use the same chromosome naming."
+        )
+        raise ValueError(msg)

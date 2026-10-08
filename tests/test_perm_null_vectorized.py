@@ -48,8 +48,10 @@ def _reference_null_per_cell_multinomial(
     X, gene_groups, dominant_idx, candidates, pair_keys, cluster_labels,
     n_perms, rng, min_count=3, min_cells_per_cluster=5, min_shared=30,
 ):
-    """Per-cell K-dimensional multinomial reference (the pre-vectorized
-    semantics), kept here as the oracle for statistical equivalence."""
+    """Compute the per-cell K-dimensional multinomial null, the oracle for the vectorized kernel.
+
+    Statistical equivalence to the production null is asserted against it.
+    """
     n_cells = X.shape[0]
     if cluster_labels is not None:
         clusters = sorted(cluster_labels.dropna().unique(), key=str)
@@ -96,7 +98,7 @@ def _reference_null_per_cell_multinomial(
                 vcl = cell_cluster[vm]
                 draws = np.stack([
                     rng.multinomial(int(t), d["p_cluster"].get(c_, d["p_global"]))
-                    for t, c_ in zip(vt, vcl)
+                    for t, c_ in zip(vt, vcl, strict=False)
                 ])
             else:
                 draws = np.stack(
@@ -115,11 +117,11 @@ class TestMultinomialNullVectorized:
             np.repeat(["a", "b", "c"], X.shape[0] // 3),
             index=[f"c{i}" for i in range(X.shape[0])],
         )
-        kwargs = dict(
-            gene_groups=gg, dominant_idx=dom, candidates=["G0", "G1"],
-            pair_keys=[("G0", "G1")], cluster_labels=clusters,
-            min_shared=30,
-        )
+        kwargs = {
+            "gene_groups": gg, "dominant_idx": dom, "candidates": ["G0", "G1"],
+            "pair_keys": [("G0", "G1")], "cluster_labels": clusters,
+            "min_shared": 30,
+        }
         return X, kwargs
 
     def test_statistically_matches_per_cell_multinomial_reference(self):

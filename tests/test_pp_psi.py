@@ -1,4 +1,4 @@
-"""Tests for ``sclr.pp.compute_psi``.
+"""Tests for ``sclr.pp.compute_psi`` and ``sclr.pp.knn_impute_psi``.
 
 Contract:
 
@@ -27,9 +27,8 @@ import pytest
 import scipy.sparse as sp
 from anndata import AnnData
 
-import sclr.pp as pp
-from sclr import LongData, TranscriptCatalog
-
+from sclr import LongData, TranscriptCatalog, pp
+from tests._fixtures.planted import event_longdata
 
 _SE_GTF = """\
 chr1\tt\ttranscript\t100\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_A";
@@ -52,8 +51,7 @@ def real_se_catalog(tmp_path):
 
 
 def _attach_synthetic_junctions(ld: LongData) -> None:
-    """Build a cells × junctions modality from ``tx_X @ catalog.tx2junctions``
-    and attach it directly.
+    """Build a cells × junctions modality from ``tx_X @ catalog.tx2junctions`` and attach it.
 
     For the SE fixture (no novel transcripts, every read fully spans its
     transcript's intron chain) this is mathematically equivalent to a
@@ -77,8 +75,10 @@ def _attach_synthetic_junctions(ld: LongData) -> None:
 
 @pytest.fixture
 def ldata_for_psi(real_se_catalog):
-    """LongData wired to a small catalog whose two transcripts produce
-    exactly one SE event, with junctions already attached."""
+    """Build a LongData on a small catalog whose two transcripts produce exactly one SE event.
+
+    Junctions are already attached.
+    """
     n_cells = 20
     cell_names = [f"c_{i}" for i in range(n_cells)]
     tx_ids = list(real_se_catalog.transcripts.index)
@@ -128,17 +128,6 @@ class TestComputePsi:
         pp.compute_psi(ldata_for_psi, min_total=0)
         assert "inclusion" in ldata_for_psi.mod["event"].layers
         assert "exclusion" in ldata_for_psi.mod["event"].layers
-
-    def test_no_ri_approximate_column(self, ldata_for_psi):
-        """ψ here is junction-derived, so the flag has nothing to report.
-
-        Writing it as all-False would read as "checked, and this ψ is
-        coverage-based" — a claim compute_psi cannot make. Absent instead,
-        which is what makes tl.intron_retention's ``approximate`` column a
-        real signal when some producer does set it.
-        """
-        pp.compute_psi(ldata_for_psi, min_total=0)
-        assert "ri_approximate" not in ldata_for_psi.mod["event"].var.columns
 
     def test_se_psi_is_transcript_proportion_not_double_counted(
         self, real_se_catalog
@@ -228,12 +217,12 @@ class TestComputePsi:
         ld = LongData(
             {"gene": gene_ad, "transcript": tx_ad}, catalog=real_se_catalog,
         )
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="modality 'junction' not present"):
             pp.compute_psi(ld)
 
     def test_no_catalog_raises(self, ldata_for_psi):
         ldata_for_psi.catalog = None
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=r"ldata\.catalog is required"):
             pp.compute_psi(ldata_for_psi)
 
     def test_unknown_event_type_raises(self, ldata_for_psi):
@@ -242,5 +231,40 @@ class TestComputePsi:
 
     def test_copy_true_returns_new(self, ldata_for_psi):
         out = pp.compute_psi(ldata_for_psi, min_total=0, copy=True)
-        assert isinstance(out, LongData) and out is not ldata_for_psi
-        assert ("event" in out.mod) and "event" not in ldata_for_psi.mod
+        assert isinstance(out, LongData)
+        assert out is not ldata_for_psi
+        assert ("event" in out.mod)
+        assert "event" not in ldata_for_psi.mod
+
+
+# ===========================================================================
+# knn_impute_psi
+# ===========================================================================
+
+
+class TestKnnImputePsi:
+    def test_fills_nans_into_new_layer(self):
+        ld = event_longdata(n_cells=120, n_events=20, seed=0)
+        n_nan_before = int(np.isnan(ld.mod["event"].X).sum())
+        assert n_nan_before > 0
+        pp.knn_impute_psi(ld, on="event", n_neighbors=10, n_iter=3)
+        imputed = ld.mod["event"].layers["psi_imputed"]
+        assert np.isnan(imputed).sum() < n_nan_before
+        assert ld.mod["event"].uns["psi_imputation"]["n_originally_nan"] == n_nan_before
+
+    def test_writes_indicator_layer(self):
+        """The originally-NaN indicator sits next to the imputed values.
+
+        ``cluster_by_splicing`` feeds both to PCA.
+        """
+        ld = event_longdata(n_cells=80, n_events=15, seed=0)
+        pp.knn_impute_psi(ld, on="event", n_neighbors=5, n_iter=2)
+        ind = np.asarray(ld.mod["event"].layers["psi_observed_mask"])
+        assert ind.shape == ld.mod["event"].X.shape
+        np.testing.assert_array_equal(ind.astype(bool), np.isnan(np.asarray(ld.mod["event"].X)))
+
+    def test_x_is_left_intact(self):
+        ld = event_longdata(n_cells=80, n_events=15, seed=0)
+        X_before = ld.mod["event"].X.copy()
+        pp.knn_impute_psi(ld, on="event", n_neighbors=8, n_iter=2)
+        np.testing.assert_array_equal(np.isnan(X_before), np.isnan(ld.mod["event"].X))

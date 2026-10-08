@@ -1,0 +1,174 @@
+"""Tests for ``sclr.tl.spatial_isoform_test``."""
+
+from __future__ import annotations
+
+import functools
+import operator
+
+import numpy as np
+import pandas as pd
+import pytest
+import scipy.sparse as sp
+from anndata import AnnData
+
+import sclr
+from sclr import LongData
+from tests._fixtures.synthetic_longdata import make_synthetic_longdata
+
+
+class TestSpatialIsoformTest:
+    def test_moran_flags_spatial_gene(self):
+        # Visium-like grid: Gene0's dominant transcript flips between the
+        # top and bottom halves, so Moran's I must single it out.
+        rng = np.random.default_rng(0)
+        n_cells = 200
+        xs = np.tile(np.arange(20), 10)
+        ys = np.repeat(np.arange(10), 20)
+        coords = np.column_stack([xs, ys]).astype(np.float64)
+        cells = [f"cell_{i:04d}" for i in range(n_cells)]
+        tx_counts = rng.poisson(2, size=(n_cells, 30)).astype(np.int32)
+        for i in range(n_cells):
+            tx_counts[i, :3] = [12, 1, 1] if ys[i] < 5 else [1, 1, 12]
+        gene_var = pd.DataFrame(
+            {"gene_name": [f"G{i}" for i in range(10)]},
+            index=[f"ENSG{i:08d}" for i in range(10)],
+        )
+        tx_var = pd.DataFrame(
+            {"gene_id": functools.reduce(operator.iadd, [[gene_var.index[i]] * 3 for i in range(10)], [])},
+            index=[f"t{i}" for i in range(30)],
+        )
+        gene = AnnData(
+            X=sp.csr_matrix(rng.poisson(2, size=(n_cells, 10)).astype(np.float32)),
+            obs=pd.DataFrame(index=cells), var=gene_var,
+        )
+        gene.obsm["spatial"] = coords
+        tx = AnnData(
+            X=sp.csr_matrix(tx_counts.astype(np.float32)),
+            obs=pd.DataFrame(index=cells), var=tx_var,
+        )
+        tx.obsm["spatial"] = coords
+        ld = LongData({"gene": gene, "transcript": tx})
+        sclr.tl.spatial_isoform_test(
+            ld, modality="transcript", method="moran",
+            n_neighbors=6, n_permutations=150, random_state=0,
+            fdr_threshold=0.1,
+        )
+        res = ld.mod["gene"].uns["spatial_isoform_test"]["tables"]["per_feature"]
+        gene0 = res.loc["ENSG00000000"]
+        assert gene0["statistic"] > 0.5
+        assert gene0["p_value"] < 0.05
+
+    @staticmethod
+    def _sparse_pattern_ld(seed=0, frac_measured=0.15, n_side=30):
+        """Build a grid where Gene0's dominant-tx pattern is measured in few cells (NaN elsewhere).
+
+        This is the single-cell long-read regime where the global KNN
+        sub-graph is nearly edgeless.
+        """
+        rng = np.random.default_rng(seed)
+        n_cells = n_side * n_side
+        xs = np.tile(np.arange(n_side), n_side)
+        ys = np.repeat(np.arange(n_side), n_side)
+        coords = np.column_stack([xs, ys]).astype(np.float64)
+        cells = [f"cell_{i:04d}" for i in range(n_cells)]
+        tx_counts = np.zeros((n_cells, 6), dtype=np.int32)
+        measured = rng.random(n_cells) < frac_measured
+        for i in np.where(measured)[0]:
+            tx_counts[i, :3] = [12, 1, 1] if ys[i] < n_side // 2 else [1, 1, 12]
+            tx_counts[i, 3:] = rng.poisson(3, size=3)  # Gene1: no pattern
+        gene_var = pd.DataFrame({"gene_name": ["G0", "G1"]},
+                                index=["ENSG00000000", "ENSG00000001"])
+        tx_var = pd.DataFrame(
+            {"gene_id": ["ENSG00000000"] * 3 + ["ENSG00000001"] * 3},
+            index=[f"ENST{i:08d}" for i in range(6)],
+        )
+        gene = AnnData(X=sp.csr_matrix(np.column_stack(
+            [tx_counts[:, :3].sum(1), tx_counts[:, 3:].sum(1)]).astype(np.float32)),
+            obs=pd.DataFrame(index=cells), var=gene_var)
+        tx = AnnData(X=sp.csr_matrix(tx_counts.astype(np.float32)),
+                     obs=pd.DataFrame(index=cells), var=tx_var)
+        tx.obsm["spatial"] = coords
+        return LongData({"gene": gene, "transcript": tx}), int(measured.sum())
+
+    def test_moran_valid_neighbors_recovers_sparse_pattern(self):
+        ld, n_measured = self._sparse_pattern_ld()
+        sclr.tl.spatial_isoform_test(
+            ld, modality="transcript", method="moran", neighbors="valid",
+            n_neighbors=6, n_permutations=200, random_state=0,
+            min_total_count=3,
+        )
+        res = ld.mod["gene"].uns["spatial_isoform_test"]["tables"]["per_feature"]
+        assert ld.mod["gene"].uns["spatial_isoform_test"]["params"]["neighbors"] == "valid"
+        g0 = res.loc["ENSG00000000"]
+        assert g0["n_valid"] == n_measured
+        assert g0["statistic"] > 0.5
+        assert g0["p_value"] < 0.05
+        assert res.loc["ENSG00000001", "p_value"] > 0.05
+
+    def test_moran_min_valid_cells_skips_feature(self):
+        ld, n_measured = self._sparse_pattern_ld()
+        sclr.tl.spatial_isoform_test(
+            ld, modality="transcript", method="moran", neighbors="valid",
+            n_neighbors=6, n_permutations=50, random_state=0,
+            min_valid_cells=n_measured + 1,
+        )
+        res = ld.mod["gene"].uns["spatial_isoform_test"]["tables"]["per_feature"]
+        assert res["p_value"].isna().all()
+        assert not res["significant"].any()
+
+    def test_moran_n_jobs_is_reproducible(self):
+        ld, _ = self._sparse_pattern_ld(n_side=17, frac_measured=0.5)
+        out = []
+        for n_jobs in (1, 2):
+            sclr.tl.spatial_isoform_test(
+                ld, modality="transcript", method="moran", neighbors="valid",
+                n_neighbors=6, n_permutations=100, random_state=0, n_jobs=n_jobs,
+            )
+            out.append(ld.mod["gene"].uns["spatial_isoform_test"]["tables"]["per_feature"]
+                       [["statistic", "p_value", "n_valid"]].copy())
+        pd.testing.assert_frame_equal(out[0], out[1])
+
+    def test_moran_alternative_greater(self):
+        ld, _ = self._sparse_pattern_ld()
+        sclr.tl.spatial_isoform_test(
+            ld, modality="transcript", method="moran", neighbors="valid",
+            n_neighbors=6, n_permutations=200, random_state=0, alternative="greater",
+        )
+        res = ld.mod["gene"].uns["spatial_isoform_test"]["tables"]["per_feature"]
+        assert ld.mod["gene"].uns["spatial_isoform_test"]["params"]["alternative"] == "greater"
+        assert res.loc["ENSG00000000", "p_value"] < 0.05
+        # a feature with I <= 0 is p = 1 under the one-sided alternative
+        neg = res[res["statistic"] <= 0]
+        assert (neg["p_value"] == 1.0).all()
+        with pytest.raises(ValueError, match="alternative"):
+            sclr.tl.spatial_isoform_test(
+                ld, modality="transcript", method="moran", alternative="less",
+                n_permutations=10,
+            )
+
+    def test_moran_rejects_bad_neighbors(self):
+        ld, _ = self._sparse_pattern_ld()
+        with pytest.raises(ValueError, match="neighbors"):
+            sclr.tl.spatial_isoform_test(
+                ld, modality="transcript", method="moran", neighbors="all",
+                n_permutations=10,
+            )
+
+    def test_hsic_path_requires_splisosm(self):
+        ld = make_synthetic_longdata(
+            n_cells=60, n_genes=8, seed=0, add_gene_sr=False,
+        )
+        ld.mod["gene"].obsm["spatial"] = np.random.RandomState(0).rand(ld.n_obs, 2)
+        with pytest.raises(ImportError, match="splisosm"):
+            sclr.tl.spatial_isoform_test(
+                ld, modality="transcript", method="hsic-ir",
+                n_permutations=10, random_state=0,
+            )
+
+    def test_missing_spatial_coords_raises(self):
+        ld = make_synthetic_longdata(n_cells=60, n_genes=8, seed=0)
+        with pytest.raises(ValueError, match="spatial_key"):
+            sclr.tl.spatial_isoform_test(
+                ld, modality="transcript", method="moran",
+                n_permutations=10, random_state=0,
+            )

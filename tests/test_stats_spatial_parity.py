@@ -1,16 +1,11 @@
 """Moran's I and its KNN weights, against the canonical formula.
 
-``morans_I`` reproduces ``esda.Moran`` — ``n/S0 · z'Wz / z'z`` on
-mean-centred ``z`` — with a NaN policy esda does not have. The formula
-is pinned here against a direct transcription of esda's ``__calc``, so
-the two cannot drift; ``esda`` itself is not imported, since it is not a
-declared dependency.
-
-The duplicate-coordinate case is the one that bit: ``cKDTree`` breaks
-distance ties arbitrarily, so cells sharing a spot are not guaranteed to
-be their own nearest neighbour, and slicing self off by position left a
-self-loop. A self-loop adds ``w_ii·z_i² ≥ 0`` to Moran's numerator and
-inflates I unconditionally.
+``morans_I_permutation_p`` returns ``n/S0 · z'Wz / z'z`` on mean-centred ``z``
+(``esda.Moran``)
+with a NaN policy esda does not have; the formula is pinned against a
+transcription of esda's ``__calc`` so the two cannot drift. Cells sharing a
+coordinate must never become their own neighbour: a self-loop adds
+``w_ii·z_i² ≥ 0`` to the numerator and inflates I.
 """
 
 from __future__ import annotations
@@ -20,9 +15,13 @@ import pytest
 
 from sclr._stats._spatial import (
     knn_spatial_weights,
-    morans_I,
     morans_I_permutation_p,
 )
+
+
+def _morans_I(x: np.ndarray, W) -> float:
+    """Return the observed statistic alone: the kernel with no permutations."""
+    return morans_I_permutation_p(x, W=W, n_permutations=0, rng=np.random.default_rng(0))[0]
 
 
 def _esda_calc(x: np.ndarray, W) -> float:
@@ -49,7 +48,7 @@ class TestMoransI:
                 if trial % 2
                 else rng.normal(size=n)
             )
-            assert morans_I(x, W=W) == pytest.approx(
+            assert _morans_I(x, W=W) == pytest.approx(
                 _esda_calc(x, W), rel=0, abs=1e-10
             )
 
@@ -67,7 +66,7 @@ class TestMoransI:
         keep = rng.random(n) >= 0.25
         x_nan = x.copy()
         x_nan[~keep] = np.nan
-        assert morans_I(x_nan, W=W) == pytest.approx(
+        assert _morans_I(x_nan, W=W) == pytest.approx(
             _esda_calc(x[keep], W[keep][:, keep]), rel=0, abs=1e-10
         )
 
@@ -80,17 +79,17 @@ class TestMoransI:
         sub = np.zeros(150, dtype=bool)
         sub[:100] = True
         x_nan = np.where(sub, x, np.nan)
-        assert morans_I(x_nan, W=W) == pytest.approx(
+        assert _morans_I(x_nan, W=W) == pytest.approx(
             _esda_calc(x[sub], W[sub][:, sub]), rel=0, abs=1e-10
         )
 
     def test_degenerate_inputs_are_nan(self):
         rng = np.random.default_rng(3)
         W = knn_spatial_weights(rng.normal(size=(50, 2)), k=4)
-        assert np.isnan(morans_I(np.full(50, 2.0), W=W))          # zero variance
+        assert np.isnan(_morans_I(np.full(50, 2.0), W=W))          # zero variance
         x = np.full(50, np.nan)
         x[:2] = [1.0, 2.0]
-        assert np.isnan(morans_I(x, W=W))                          # n < 3
+        assert np.isnan(_morans_I(x, W=W))                          # n < 3
 
 
 class TestKnnWeights:

@@ -1,16 +1,7 @@
-"""Integration tests using real FLAMES Day 55 output.
+"""Tests on the real FLAMES Day 55 subset and its matching mini GTF.
 
-These tests exercise ``LongData`` on a small subset of the FLAMESv2 tutorial
-dataset (50 cells × 5000 genes × 1000 transcripts), confirming that real-shape
-data — versioned Ensembl IDs, sparse counts, GTF-derived ``gene_id`` mapping —
-flows through the data structure without surprises.
-
-The fixture is built by ``tests/data/build_fixture.py``. The resulting h5lr
-is committed to the repo (~2.5 MB); rebuild it manually only when the upstream
-FLAMES output changes.
-
-NOTE: no junction modality and no catalog yet — those depend on Open Question
-#9 (junction-source decision) and on TranscriptCatalog.from_gtf implementation.
+The fixture (50 cells × 5000 genes × 1000 transcripts) is built by
+``tests/data/build_fixture.py``.
 """
 
 from __future__ import annotations
@@ -19,18 +10,17 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.sparse import issparse
 
 import sclr
-from sclr import LongData
+from sclr import LongData, TranscriptCatalog
 
 FIXTURE = Path(__file__).parent / "data" / "flames_day55_mini.h5lr"
+MINI_GTF = Path(__file__).parent / "data" / "flames_day55_mini.gtf.gz"
 
 pytestmark = pytest.mark.skipif(
     not FIXTURE.exists(),
-    reason=(
-        "real-data fixture not built; run "
-        "`python tests/data/build_fixture.py` first"
-    ),
+    reason="real-data fixture not built; run `python tests/data/build_fixture.py`",
 )
 
 
@@ -39,9 +29,11 @@ def real_ld() -> LongData:
     return sclr.read_h5lr(str(FIXTURE))
 
 
-# ---------------------------------------------------------------------------
-# Modality contract on real data
-# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def reloaded(real_ld, tmp_path_factory) -> LongData:
+    out = tmp_path_factory.mktemp("real") / "roundtrip.h5lr"
+    sclr.write_h5lr(str(out), real_ld)
+    return sclr.read_h5lr(str(out))
 
 
 class TestRealModalities:
@@ -49,11 +41,10 @@ class TestRealModalities:
         assert isinstance(real_ld, LongData)
 
     def test_has_expected_modalities(self, real_ld):
-        # transcript is required, so it's always present; verify the rest
         assert "transcript" in real_ld.mod
-        assert ("junction" in real_ld.mod) is False
-        assert ("event" in real_ld.mod) is False
-        assert (real_ld.catalog is not None) is False
+        assert "junction" not in real_ld.mod
+        assert "event" not in real_ld.mod
+        assert real_ld.catalog is None
 
     def test_expected_dimensions(self, real_ld):
         assert real_ld.n_obs == 50
@@ -64,111 +55,44 @@ class TestRealModalities:
         assert list(real_ld.mod["gene"].obs_names) == list(real_ld.mod["transcript"].obs_names)
 
     def test_transcript_var_carries_gene_id(self, real_ld):
-        assert "gene_id" in real_ld.mod["transcript"].var.columns
         gene_ids = real_ld.mod["transcript"].var["gene_id"]
-        # every transcript in the FLAMES annotated GTF has a parent gene
         assert gene_ids.notna().all()
         assert (gene_ids != "").all()
 
-    def test_transcript_ids_carry_version_suffix(self, real_ld):
-        # FLAMES/Ensembl IDs come with ".N" — verify we don't silently strip
+    def test_ids_are_versioned_ensembl(self, real_ld):
         assert any("." in tx for tx in real_ld.mod["transcript"].var_names[:50])
+        assert all(g.startswith("ENSG") for g in real_ld.mod["gene"].var_names[:20])
 
-
-# ---------------------------------------------------------------------------
-# Modality presence against real data
-# ---------------------------------------------------------------------------
-
-
-class TestRealModalityPresence:
-    def test_transcript_present(self, real_ld):
-        assert "transcript" in real_ld.mod
-
-    def test_junction_absent(self, real_ld):
-        assert "junction" not in real_ld.mod
-
-
-# ---------------------------------------------------------------------------
-# h5lr round-trip on real data
-# ---------------------------------------------------------------------------
+    def test_counts_sparse_with_signal(self, real_ld):
+        assert issparse(real_ld.mod["gene"].X)
+        col_sums = np.asarray(real_ld.mod["transcript"].X.sum(axis=0)).ravel()
+        assert (col_sums > 0).all()
 
 
 class TestRealRoundTrip:
-    def test_write_then_read_preserves_shapes(self, real_ld, tmp_path):
-        out = tmp_path / "roundtrip.h5lr"
-        sclr.write_h5lr(str(out), real_ld)
-        reloaded = sclr.read_h5lr(str(out))
-
+    def test_preserves_shapes_and_modalities(self, real_ld, reloaded):
         assert reloaded.n_obs == real_ld.n_obs
         assert reloaded.mod["gene"].n_vars == real_ld.mod["gene"].n_vars
         assert reloaded.mod["transcript"].n_vars == real_ld.mod["transcript"].n_vars
-        assert "transcript" in reloaded.mod
         assert "junction" not in reloaded.mod
 
-    def test_write_then_read_preserves_data(self, real_ld, tmp_path):
-        out = tmp_path / "roundtrip.h5lr"
-        sclr.write_h5lr(str(out), real_ld)
-        reloaded = sclr.read_h5lr(str(out))
+    def test_preserves_data(self, real_ld, reloaded):
+        for mod in ("gene", "transcript"):
+            np.testing.assert_array_equal(
+                real_ld.mod[mod].X.toarray(), reloaded.mod[mod].X.toarray()
+            )
 
-        # gene-level X equality
-        np.testing.assert_array_equal(
-            real_ld.mod["gene"].X.toarray(), reloaded.mod["gene"].X.toarray()
-        )
-        # transcript-level X equality
-        np.testing.assert_array_equal(
-            real_ld.mod["transcript"].X.toarray(), reloaded.mod["transcript"].X.toarray()
-        )
-
-    def test_write_then_read_preserves_var(self, real_ld, tmp_path):
-        out = tmp_path / "roundtrip.h5lr"
-        sclr.write_h5lr(str(out), real_ld)
-        reloaded = sclr.read_h5lr(str(out))
-
-        assert list(reloaded.mod["gene"].var_names) == list(real_ld.mod["gene"].var_names)
-        assert list(reloaded.mod["transcript"].var_names) == list(real_ld.mod["transcript"].var_names)
-        # var["gene_id"] on transcript modality survives
+    def test_preserves_var(self, real_ld, reloaded):
+        for mod in ("gene", "transcript"):
+            assert list(reloaded.mod[mod].var_names) == list(real_ld.mod[mod].var_names)
         assert (
             reloaded.mod["transcript"].var["gene_id"].tolist()
             == real_ld.mod["transcript"].var["gene_id"].tolist()
         )
 
-    def test_write_then_read_preserves_obs_names(self, real_ld, tmp_path):
-        out = tmp_path / "roundtrip.h5lr"
-        sclr.write_h5lr(str(out), real_ld)
-        reloaded = sclr.read_h5lr(str(out))
-
-        assert list(reloaded.mod["gene"].obs_names) == list(real_ld.mod["gene"].obs_names)
-        assert list(reloaded.mod["transcript"].obs_names) == list(real_ld.mod["transcript"].obs_names)
-
-
-# ---------------------------------------------------------------------------
-# Realistic data properties (sanity checks; not contract enforcement)
-# ---------------------------------------------------------------------------
-
-
-class TestRealDataSanity:
-    def test_gene_counts_are_sparse(self, real_ld):
-        from scipy.sparse import issparse
-
-        assert issparse(real_ld.mod["gene"].X)
-
-    def test_transcript_counts_have_nonzero_signal(self, real_ld):
-        # the fixture builder selected the top 1000 transcripts; they should
-        # all have at least one read across the cell pool
-        col_sums = np.asarray(real_ld.mod["transcript"].X.sum(axis=0)).ravel()
-        assert (col_sums > 0).all()
-
-    def test_gene_ids_use_ensembl_format(self, real_ld):
-        # ENSG.../version
-        assert all(g.startswith("ENSG") for g in real_ld.mod["gene"].var_names[:20])
-
-
-# ---------------------------------------------------------------------------
-# Catalog + events on the real subsetted GTF
-# ---------------------------------------------------------------------------
-
-
-MINI_GTF = Path(__file__).parent / "data" / "flames_day55_mini.gtf.gz"
+    def test_preserves_obs_names(self, real_ld, reloaded):
+        for mod in ("gene", "transcript"):
+            assert list(reloaded.mod[mod].obs_names) == list(real_ld.mod[mod].obs_names)
 
 
 @pytest.mark.skipif(
@@ -178,98 +102,61 @@ MINI_GTF = Path(__file__).parent / "data" / "flames_day55_mini.gtf.gz"
 class TestRealCatalogAndEvents:
     @pytest.fixture(scope="class")
     def cat(self):
-        from sclr import TranscriptCatalog
-
         return TranscriptCatalog.from_gtf(MINI_GTF)
 
+    @pytest.fixture(scope="class")
+    def events(self, cat):
+        return cat.detect_events()
+
+    def test_loads_consistent_tables(self, cat):
+        assert len(cat.genes) > 0
+        assert len(cat.transcripts) > 0
+        assert len(cat.junctions) > 0
+        assert cat.tx2junctions.shape == (len(cat.transcripts), len(cat.junctions))
+        assert any("." in t for t in list(cat.transcripts.index)[:50])
+
     def test_catalog_contains_fixture_transcripts(self, real_ld, cat):
-        # The transcripts in the fixture's transcript modality should be a
-        # subset of the catalog (which also includes sibling transcripts).
-        fixture_tx = set(real_ld.mod["transcript"].var_names)
-        cat_tx = set(cat.transcripts.index)
-        missing = fixture_tx - cat_tx
-        assert not missing, (
-            f"{len(missing)} fixture transcripts not in catalog (e.g. "
-            f"{sorted(missing)[:3]})"
-        )
+        missing = set(real_ld.mod["transcript"].var_names) - set(cat.transcripts.index)
+        assert not missing, f"{len(missing)} fixture transcripts not in catalog"
 
     def test_catalog_gene_ids_match_fixture(self, real_ld, cat):
-        # Every transcript in fixture has a gene_id that points to a
-        # gene in the catalog.
-        for gid in real_ld.mod["transcript"].var["gene_id"].unique():
-            assert gid in cat.genes.index, f"gene {gid} missing from catalog"
+        missing = set(real_ld.mod["transcript"].var["gene_id"].unique()) - set(cat.genes.index)
+        assert not missing
 
-    def test_detect_events_on_real_catalog(self, cat):
-        ev = cat.detect_events()
-        # The subset of multi-transcript genes should produce events.
-        assert len(ev) > 0
-        types = set(ev["event_type"])
-        # We expect multiple event types — real isoform-rich annotation
+    def test_detects_events(self, events):
+        assert len(events) > 0
+        types = set(events["event_type"])
+        assert types <= {"SE", "A5SS", "A3SS", "RI", "MX", "AF", "AL"}
         assert len(types) >= 3
 
-    def test_event_id_format_is_suppa2(self, cat):
-        ev = cat.detect_events()
-        for eid in ev.index[:30]:
-            # `<gene>;<TYPE>:<chrom>:...:<strand>`
-            assert ";" in eid
-            parts = eid.split(";", 1)
-            assert parts[0].startswith("ENSG")
-            assert ":" in parts[1]
-            assert eid.endswith(":+") or eid.endswith(":-")
+    def test_event_id_format_is_suppa2(self, events):
+        for eid in events.index[:30]:
+            gene, rest = eid.split(";", 1)
+            assert gene.startswith("ENSG")
+            assert ":" in rest
+            assert eid.endswith((":+", ":-"))
 
-    def test_full_load_with_catalog(self, real_ld):
-        from sclr import TranscriptCatalog
-
-        cat = TranscriptCatalog.from_gtf(MINI_GTF)
-        # ``real_ld`` is module-scoped, so attaching a catalog to it would
-        # leak into every later test. Work on a copy instead of mutating
-        # and restoring: a restore is skipped if the test fails midway.
+    def test_attach_catalog_to_copy(self, real_ld, cat):
         ld = real_ld.copy()
         ld.catalog = cat
-        assert ld.catalog is not None
-        # Spot-check: query junctions for a fixture transcript
-        any_tx = ld.mod["transcript"].var_names[0]
-        if any_tx in cat.transcripts.index:
-            _ = cat.get_junctions(any_tx)  # no raise
-        assert real_ld.catalog is None, "the shared fixture must stay clean"
+        assert ld.catalog is cat
+        cat.get_junctions(ld.mod["transcript"].var_names[0])
+        assert real_ld.catalog is None
 
-    def test_h5lr_round_trip_with_real_catalog(self, real_ld, tmp_path):
-        """End-to-end: build catalog from the real mini GTF, detect events,
-        write to .h5lr (catalog included), read back, and verify the
-        catalog survived intact at production scale."""
-        from sclr import LongData, TranscriptCatalog
-
-        cat = TranscriptCatalog.from_gtf(MINI_GTF)
-        cat.detect_events()
-        assert cat.events is not None and len(cat.events) > 0
-
-        # Build a fresh LongData (don't mutate the module-scoped fixture)
+    def test_h5lr_round_trip_with_real_catalog(self, real_ld, cat, events, tmp_path):
         ld = LongData(
             {"gene": real_ld.mod["gene"].copy(), "transcript": real_ld.mod["transcript"].copy()},
             catalog=cat,
         )
         out = tmp_path / "with_real_catalog.h5lr"
-        sclr.write_h5lr(str(out), ld)  # default on_catalog="serialize"
-        assert out.exists()
-
-        # Round-trip
-        reloaded = sclr.read_h5lr(str(out))
-        assert reloaded.catalog is not None
-        rc = reloaded.catalog
-        # Tables shapes match
-        assert len(rc.genes) == len(cat.genes)
-        assert len(rc.transcripts) == len(cat.transcripts)
-        assert len(rc.exons) == len(cat.exons)
-        assert len(rc.junctions) == len(cat.junctions)
-        assert len(rc.events) == len(cat.events)
-        # Specific transcripts / junctions survive
+        sclr.write_h5lr(str(out), ld)
+        rc = sclr.read_h5lr(str(out)).catalog
+        assert rc is not None
         assert list(rc.transcripts.index) == list(cat.transcripts.index)
         assert list(rc.junctions.index) == list(cat.junctions.index)
-        # Sparse map preserved
+        assert len(rc.genes) == len(cat.genes)
+        assert len(rc.exons) == len(cat.exons)
+        assert len(rc.events) == len(events)
         assert (rc.tx2junctions != cat.tx2junctions).nnz == 0
-        # List-of-str event cols preserved
-        sample_event = cat.events.index[0]
-        assert (
-            rc.events.loc[sample_event, "inclusion_junctions"]
-            == cat.events.loc[sample_event, "inclusion_junctions"]
-        )
+        eid = events.index[0]
+        assert rc.events.loc[eid, "inclusion_junctions"] == events.loc[eid, "inclusion_junctions"]

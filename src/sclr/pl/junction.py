@@ -1,148 +1,91 @@
-"""Junction-aware plots: sashimi arcs, built on the Biobabel grammar.
-
-Arcs are drawn by :class:`ggtracks.GeomJunction` — a curve per
-junction whose geometry comes from grid's X-spline control points (the
-same ``calcControlPoints`` ggtranscript uses; verified byte-identical to
-R). Arc apex height scales with junction read count (``height_by="count"``),
-panels are faceted by group, and the x axis is the shared intron-compressed
-genomic axis.
-
-These are Biobabel (ggplot2-python) figures returning a composable
-``ggplot``. The per-group count extraction is unchanged from the historic
-matplotlib version; only the render moved off matplotlib. To overlay arcs
-*on the gene model*, compose with :func:`sclr.pl.tracks` via
-:func:`sclr.pl.browser`.
-"""
+"""Sashimi arcs per group, drawn by :class:`ggtracks.GeomJunction`."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Literal, Optional, Union
 
-import numpy as np
-import pandas as pd
-
-import ggplot2_py as gg
 import ggh4x
-
-from ggtracks import GenomicMapper
-from sclr.pl._coords import mapper_from_gene
+import ggplot2_py as gg
+import pandas as pd
+from ggrepel_py import geom_text_repel
+from ggtracks import (
+    PUB_BASE_SIZE,
+    GenomicMapper,
+    finalize_gg,
+    geom_junction,
+    natural_height,
+    scale_x_genomic,
+    theme_tracks,
+    track_palettes,
+)
 from lrdata import LongData
-from sclr.pl._utils import get_groupby_values, ordered_categories, require_catalog
-from ggtracks import geom_junction, scale_x_genomic, track_palettes, theme_tracks, PUB_BASE_SIZE
-from ggtracks import finalize_gg, natural_height
+
+from sclr._resolvers import dense_subframe
+from sclr.pl._coords import mapper_from_gene
+from sclr.pl._utils import get_obs_column, ordered_categories
 
 _REGION_RE = re.compile(r"^(?P<chrom>[^:]+):(?P<start>[\d,]+)-(?P<end>[\d,]+)$")
+_MAX_COUNT_LABELS = 18
 
 
 def _junctions_for_gene(ldata: LongData, gene: str) -> pd.DataFrame:
-    """Junctions assigned to ``gene`` (incl. antisense overlaps via the
-    list-valued ``gene_ids_all``)."""
+    """Catalog junctions of ``gene``, including overlaps listed in ``gene_ids_all``."""
     j = ldata.catalog.junctions
-    primary = j["gene_id"] == gene
+    mask = j["gene_id"] == gene
     if "gene_ids_all" in j.columns:
-        secondary = j["gene_ids_all"].apply(lambda gene_ids: gene in gene_ids)
-        mask = primary | secondary
-    else:
-        mask = primary
+        mask |= j["gene_ids_all"].apply(lambda ids: gene in ids)
     return j[mask]
 
 
-def _group_counts(ldata: LongData, junction_ids, groupby: str):
-    """``(group_labels, matrix[n_groups, n_junctions])`` of summed junction reads."""
-    eligible = [j for j in junction_ids if j in ldata.mod["junction"].var_names]
-    if not eligible:
-        raise ValueError("no junctions present in the junction modality (after filtering).")
-    groups = get_groupby_values(ldata, groupby)
-    group_labels = ordered_categories(groups)
-    if not group_labels:
-        raise ValueError(f"groupby={groupby!r} has no groups to plot.")
-    jc_idx = [ldata.mod["junction"].var_names.get_loc(j) for j in eligible]
-    sub = ldata.mod["junction"].X[:, jc_idx]
-    rows = []
-    for g in group_labels:
-        mask = (groups == g).to_numpy()
-        rows.append(np.asarray(sub[mask].sum(axis=0)).ravel() if mask.any()
-                    else np.zeros(len(eligible)))
-    return eligible, group_labels, np.vstack(rows)
+def _group_counts(ldata: LongData, junction_ids, groupby: str) -> pd.DataFrame:
+    """Sum junction reads per group into a groups × junctions frame.
+
+    Junctions absent from the modality are dropped.
+    """
+    jc = ldata.require("junction")
+    counts = dense_subframe(jc, jc.X, list(junction_ids))
+    if counts.shape[1] == 0:
+        msg = "none of the requested junctions are in mod['junction'].var_names."
+        raise ValueError(msg)
+    groups = get_obs_column(ldata, groupby)
+    labels = ordered_categories(groups)
+    return counts.groupby(groups.to_numpy()).sum().reindex(labels, fill_value=0.0)
 
 
-def _junction_df(cat, eligible, group_labels, matrix, *, min_junction_reads):
-    """Long-form per-(group, junction) frame: xstart/xend/count/group."""
-    keep = matrix.max(axis=0) >= min_junction_reads
+def _junction_df(cat, counts: pd.DataFrame, *, min_junction_reads: int) -> pd.DataFrame:
+    """Long frame ``group, junction, count, xstart, xend`` of the arcs to draw."""
+    keep = counts.max(axis=0) >= min_junction_reads
     if not keep.any():
-        raise ValueError(
-            f"every junction has max read support < {min_junction_reads}; "
-            "loosen min_junction_reads."
-        )
-    eligible = [j for j, k in zip(eligible, keep) if k]
-    matrix = matrix[:, keep]
-    starts = np.array([int(cat.junctions.loc[j, "start"]) for j in eligible])
-    ends = np.array([int(cat.junctions.loc[j, "end"]) for j in eligible])
-    rows = []
-    for gi, g in enumerate(group_labels):
-        for ji, j in enumerate(eligible):
-            c = float(matrix[gi, ji])
-            if c <= 0:
-                continue
-            rows.append({"group": str(g), "junction": j, "xstart": int(starts[ji]),
-                         "xend": int(ends[ji]), "count": c})
-    return pd.DataFrame(rows)
+        msg = f"every junction has max read support < {min_junction_reads}; lower min_junction_reads."
+        raise ValueError(msg)
+    long = counts.loc[:, keep].melt(ignore_index=False, var_name="junction", value_name="count")
+    long = long[long["count"] > 0].reset_index(names="group")
+    coords = cat.junctions.loc[long["junction"], ["start", "end"]].astype(int).to_numpy()
+    return long.assign(group=long["group"].astype(str), xstart=coords[:, 0], xend=coords[:, 1] + 1)
 
 
-def _dodge_count_labels(lab, mapper, *, base=0.96, step=0.18, min_frac=0.075):
-    """Stack arc count labels onto lanes (per facet group) so neighbours that
-    crowd in display space don't overprint. Returns ``lab`` with a ``ymid``
-    column: within any lane the kept labels are >= ``min_frac`` of the display
-    width apart, and crowded ones are bumped to a higher lane."""
-    g0, g1 = mapper.genomic_extent
-    span = abs(float(mapper.to_display(g1)) - float(mapper.to_display(g0))) or 1.0
-    min_gap = min_frac * span
-    out = []
-    for _, sub in lab.groupby("group", sort=False, observed=True):
-        sub = sub.sort_values("xmid").copy()
-        xs = mapper.to_display_array(sub["xmid"].to_numpy(dtype=float))
-        lane_last: dict = {}
-        ymid = []
-        for x in xs:
-            k = 0
-            while k in lane_last and (x - lane_last[k]) < min_gap:
-                k += 1
-            lane_last[k] = x
-            ymid.append(base + k * step)
-        sub["ymid"] = ymid
-        out.append(sub)
-    return pd.concat(out, ignore_index=True)
-
-
-def _sashimi_plot(df, group_labels, mapper, *, title, palette, annotate_counts,
-                  save, base_size=PUB_BASE_SIZE):
-    """Assemble the faceted GeomJunction figure."""
-    cats = [str(g) for g in group_labels if str(g) in set(df["group"])]
-    df = df.copy()
-    df["group"] = pd.Categorical(df["group"], categories=cats, ordered=True)
-    df["y"] = 0.0
-    fill_values = dict(zip(cats, track_palettes(palette, n=len(cats))))
-
+def _sashimi_plot(df, mapper, *, title, palette, base_size, save):
+    """Faceted GeomJunction figure; arcs are labelled with their counts when few."""
+    cats = list(dict.fromkeys(df["group"]))
+    df = df.assign(group=pd.Categorical(df["group"], categories=cats, ordered=True), y=0.0)
     p = (
         gg.ggplot(df, gg.aes(xstart="xstart", xend="xend", y="y", count="count"))
         + geom_junction(gg.aes(colour="group"), height_by="count", arc_height_max=0.9,
                         orientation="top", style="line", linewidth=0.8)
         + scale_x_genomic(mapper)
-        + gg.scale_colour_manual(values=fill_values, name="group", guide="none")
+        + gg.scale_colour_manual(values=dict(zip(cats, track_palettes(palette, n=len(cats)), strict=False)),
+                                 name="group", guide="none")
         + ggh4x.facet_grid2(rows="group", scales="fixed")
         + gg.labs(title=title, x="Genomic position", y="")
         + theme_tracks(base_size)
         + gg.theme(axis_text_y=gg.element_blank(), axis_ticks_y=gg.element_blank())
     )
-    if annotate_counts:
-        lab = df.copy()
-        lab["xmid"] = (lab["xstart"] + lab["xend"]) / 2.0
-        lab["label"] = lab["count"].astype(int).astype(str)
-        lab = _dodge_count_labels(lab, mapper)
-        p = p + gg.geom_text(gg.aes(x="xmid", y="ymid", label="label"),
-                             data=lab, inherit_aes=False, size=1.85)
+    if df["junction"].nunique() <= _MAX_COUNT_LABELS:
+        lab = df.assign(xmid=(df["xstart"] + df["xend"]) / 2.0, ymid=0.96,
+                        label=df["count"].astype(int).astype(str))
+        p = p + geom_text_repel(gg.aes(x="xmid", y="ymid", label="label"),
+                                data=lab, inherit_aes=False, size=1.85)
     return finalize_gg(p, save=save, height=natural_height(p) + 0.72 * len(cats))
 
 
@@ -153,79 +96,48 @@ def sashimi(
     *,
     min_junction_reads: int = 5,
     palette: str = "ggtracks",
-    mapper: Optional[GenomicMapper] = None,
-    intron_mode: Literal["scale", "clamp"] = "scale",
-    intron_scale: float = 0.15,
-    target_gap_width: int = 100,
-    collapse_introns: bool = True,
-    annotate_counts: Union[bool, Literal["auto"]] = "auto",
-    max_count_labels: int = 18,
+    mapper: GenomicMapper | None = None,
     base_size: float = PUB_BASE_SIZE,
-    save: Union[str, Path, None] = None,
+    save: str | Path | None = None,
 ):
-    """Per-group sashimi arc panels; arc height scales with junction count.
-
-    Returns a ``ggplot``. Compose with :func:`sclr.pl.tracks` via
-    :func:`sclr.pl.browser` to draw arcs over the gene model.
+    """Per-group sashimi arcs for one gene; arc height scales with junction count.
 
     Parameters
     ----------
     ldata
         Container with a ``junction`` modality and a catalog.
     gene
-        Gene to draw, as a ``gene_id`` present in ``catalog.genes``.
+        Gene id in ``catalog.genes``.
     groupby
         ``obs`` column; one arc panel per category.
     min_junction_reads
-        Hide junctions below this pooled count — the main control for
-        how cluttered the panel gets.
+        Hide junctions whose largest per-group count is below this.
     palette
-        ggtracks palette name for the groups.
+        ggtracks palette for the groups.
     mapper
-        Pre-built :class:`GenomicMapper` to share an x-axis with other
-        panels. ``None`` derives one from the gene span.
-    intron_mode, intron_scale, target_gap_width, collapse_introns
-        Intron-compression controls, so long introns do not squash the
-        exons: ``"scale"`` shrinks introns by ``intron_scale``,
-        ``"clamp"`` caps each at ``target_gap_width`` bp.
-    annotate_counts
-        Print read counts on the arcs. ``"auto"`` labels only while
-        there are at most ``max_count_labels`` arcs.
-    max_count_labels
-        The cut-off ``annotate_counts="auto"`` uses.
+        Shared :class:`~ggtracks.GenomicMapper`; ``None`` builds one from the gene.
     base_size
         ggtracks base font size.
     save
-        Write the figure to this path; sizing matches what the
-        notebook renders. There is no ``show=``: the ``ggplot`` is
-        always returned and renders itself once as the cell result.
+        Write the figure to this path.
 
     Returns
     -------
-    GGPlot
+    ggplot2_py.ggplot
     """
-    if "junction" not in ldata.mod:
-        raise ValueError("pl.sashimi requires modality 'junction'.")
-    require_catalog(ldata, "sashimi")
+    if ldata.catalog is None:
+        msg = "ldata.catalog is required."
+        raise ValueError(msg)
     cat = ldata.catalog
     if gene not in cat.genes.index:
-        raise ValueError(f"pl.sashimi: gene={gene!r} not in catalog.genes.")
+        msg = f"gene {gene!r} not in catalog."
+        raise ValueError(msg)
     if mapper is None:
-        mapper = mapper_from_gene(
-            cat, gene, intron_mode=intron_mode, intron_scale=intron_scale,
-            target_gap_width=target_gap_width, collapse_introns=collapse_introns,
-        )
-    eligible, group_labels, matrix = _group_counts(
-        ldata, list(_junctions_for_gene(ldata, gene).index), groupby
-    )
-    df = _junction_df(cat, eligible, group_labels, matrix,
-                      min_junction_reads=min_junction_reads)
-    do_labels = annotate_counts is True or (
-        annotate_counts == "auto" and df["junction"].nunique() <= max_count_labels
-    )
-    return _sashimi_plot(df, group_labels, mapper, title=f"{gene} — sashimi",
-                         palette=palette, annotate_counts=do_labels, base_size=base_size,
-                         save=save)
+        mapper = mapper_from_gene(cat, gene)
+    counts = _group_counts(ldata, list(_junctions_for_gene(ldata, gene).index), groupby)
+    df = _junction_df(cat, counts, min_junction_reads=min_junction_reads)
+    return _sashimi_plot(df, mapper, title=f"{gene} — sashimi", palette=palette,
+                         base_size=base_size, save=save)
 
 
 def junction_arc(
@@ -235,82 +147,48 @@ def junction_arc(
     *,
     min_junction_reads: int = 5,
     palette: str = "ggtracks",
-    intron_mode: Literal["scale", "clamp"] = "scale",
-    intron_scale: float = 0.15,
-    target_gap_width: int = 100,
-    annotate_counts: Union[bool, Literal["auto"]] = "auto",
-    max_count_labels: int = 18,
     base_size: float = PUB_BASE_SIZE,
-    save: Union[str, Path, None] = None,
+    save: str | Path | None = None,
 ):
-    """Per-group junction arcs over a free-form ``chrom:start-end`` region.
-
-    No transcript tracks (use :func:`sashimi` for a gene). Returns a ``ggplot``.
+    """Per-group junction arcs over a ``chrom:start-end`` region (1-based inclusive).
 
     Parameters
     ----------
     ldata
         Container with a ``junction`` modality and a catalog.
     region
-        ``"chrom:start-end"``, 1-based inclusive. Unlike
-        :func:`sashimi` this is not tied to an annotated gene, so it
-        also reaches intergenic and novel junctions.
+        ``"chrom:start-end"``; reaches intergenic and novel junctions too.
     groupby
         ``obs`` column; one arc panel per category.
     min_junction_reads
-        Hide junctions below this pooled count.
+        Hide junctions whose largest per-group count is below this.
     palette
-        ggtracks palette name for the groups.
-    intron_mode, intron_scale, target_gap_width
-        Intron-compression controls — ``"scale"`` shrinks introns by
-        ``intron_scale``, ``"clamp"`` caps each at ``target_gap_width``
-        bp.
-    annotate_counts
-        Print read counts on the arcs. ``"auto"`` labels only while
-        there are at most ``max_count_labels`` arcs.
-    max_count_labels
-        The cut-off ``annotate_counts="auto"`` uses.
+        ggtracks palette for the groups.
     base_size
         ggtracks base font size.
     save
-        Write the figure to this path; sizing matches what the
-        notebook renders. There is no ``show=``: the ``ggplot`` is
-        always returned and renders itself once as the cell result.
+        Write the figure to this path.
 
     Returns
     -------
-    GGPlot
+    ggplot2_py.ggplot
     """
-    if "junction" not in ldata.mod:
-        raise ValueError("pl.junction_arc requires modality 'junction'.")
-    require_catalog(ldata, "junction_arc")
+    if ldata.catalog is None:
+        msg = "ldata.catalog is required."
+        raise ValueError(msg)
     m = _REGION_RE.match(region)
     if not m:
-        raise ValueError(
-            f"pl.junction_arc: region={region!r} must be 'chrom:start-end' (1-based)."
-        )
+        msg = f"region={region!r} must be 'chrom:start-end'."
+        raise ValueError(msg)
     chrom = m.group("chrom")
-    r_start = int(m.group("start").replace(",", ""))
-    r_end = int(m.group("end").replace(",", ""))
-    cat = ldata.catalog
-    j = cat.junctions
-    in_region = (
-        (j["chrom"].astype(str) == chrom)
-        & (j["end"] >= r_start) & (j["start"] <= r_end)
-    )
-    jids = list(j.index[in_region])
-    if not jids:
-        raise ValueError(f"pl.junction_arc: no junctions in region {region!r}.")
-    eligible, group_labels, matrix = _group_counts(ldata, jids, groupby)
-    df = _junction_df(cat, eligible, group_labels, matrix,
-                      min_junction_reads=min_junction_reads)
-    mapper = GenomicMapper.from_intervals(
-        [(r_start, r_end + 1)], intron_mode=intron_mode, intron_scale=intron_scale,
-        target_gap_width=target_gap_width, collapse_introns=False,
-    )
-    do_labels = annotate_counts is True or (
-        annotate_counts == "auto" and df["junction"].nunique() <= max_count_labels
-    )
-    return _sashimi_plot(df, group_labels, mapper, title=f"{region} — junctions",
-                         palette=palette, annotate_counts=do_labels, base_size=base_size,
-                         save=save)
+    r_start, r_end = (int(m.group(k).replace(",", "")) for k in ("start", "end"))
+    j = ldata.catalog.junctions
+    in_region = (j["chrom"].astype(str) == chrom) & (j["end"] >= r_start) & (j["start"] <= r_end)
+    if not in_region.any():
+        msg = f"no junctions in region {region!r}."
+        raise ValueError(msg)
+    counts = _group_counts(ldata, list(j.index[in_region]), groupby)
+    df = _junction_df(ldata.catalog, counts, min_junction_reads=min_junction_reads)
+    mapper = GenomicMapper.from_intervals([(r_start, r_end + 1)], collapse_introns=False)
+    return _sashimi_plot(df, mapper, title=f"{region} — junctions", palette=palette,
+                         base_size=base_size, save=save)

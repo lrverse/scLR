@@ -1,539 +1,248 @@
-"""Recover per-(cell, "tss"-or-"tes") usage counts from an upstream BAM.
+"""Per-(cell, TSS-or-TES peak) molecule counts from an upstream BAM.
 
-Long-read scRNA-seq's most direct ``5'``- and ``3'``-end signal:
-each read's first aligned position (``reference_start`` in 0-based;
-``reference_start + 1`` in 1-based) is a candidate **"tss"** for that
-molecule when the read's transcript is on the ``+`` strand, or a
-candidate **"tes"** when on the ``-`` strand — and symmetrically for
-the read's last aligned position. Short reads cannot do this
-faithfully because each fragment only covers a sub-region of the
-transcript; long reads see the whole molecule.
-
-Algorithm (per gene)
---------------------
-1. Fetch reads aligned to the gene's locus.
-2. Per ``(cell, UMI)`` molecule, collect the read positions on the
-   chosen end (``5'`` or ``3'``). The strand to pick comes from the
-   gene's annotated strand, NOT ``read.is_reverse`` — the molecule's
-   5' end is at a fixed genomic position regardless of how each PCR
-   copy was sequenced.
-3. Consensus position per molecule = ``int(median(positions))`` after
-   an ``RN`` filter (``min_reads_per_umi``). Median is the right
-   operator for continuous-valued evidence — majority vote is for
-   discrete outcomes (used by editing / APA where the outcome IS a
-   base / a site index).
-4. **Peak calling** on the molecule consensus positions:
-
-   - ``sites=None`` (default) — *de novo* greedy clustering with a
-     ``cluster_window`` (50 bp by default). A new peak starts when a
-     position is > ``cluster_window`` past the previous one. Clusters
-     with fewer than ``min_reads_per_peak`` supporters are dropped.
-   - ``sites=<DataFrame>`` — *annotated* mode. Each consensus position
-     is assigned to the nearest annotated site (within
-     ``cluster_window``); molecules with no site in range are dropped.
-
-5. Build a per-``(cell, peak)`` count matrix. Each peak gets a row in
-   ``var`` carrying genomic coordinates + peak-cluster bounds +
-   ``n_supporting_reads`` + ``distance_to_annotated_tss`` (signed bp
-   to the nearest catalog-annotated "tss" for that gene, NaN when no
-   annotated end is reachable).
-
-The contract mirrors :func:`sclr.bam.recover_apa_from_bam` — both
-produce cells × per-site sparse-int modalities under the addon §4.7
-convention, with each var indexed by ``"<gene_id>:<tss|tes>:<position>:<strand>"``.
-That symmetry lets the DTU machinery in :func:`sclr.tl.alt_tss_test`
-reuse the same per-gene compositional test framework as
-:func:`sclr.tl.apa_test`.
-
-Sicelore-2 BAMs
----------------
-sicelore-2 outputs use ``BC`` / ``U8`` tags rather than 10x's
-``CB`` / ``UB``. Pass ``cb_tag="BC", ub_tag="U8"`` explicitly when
-the BAM was produced by sicelore-2's ``umifound.bam`` stage.
+Each molecule's 5' (or 3') end is the median over its reads of the
+strand-appropriate alignment end; peaks are called de novo by greedy
+clustering or assigned to annotated sites. The 5' end of a 3'-anchored
+library (10x, Visium) is a truncation point, so use ``sites="annotated"``
+for ``end="5p"`` on such data.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Literal, Optional, Sequence
+from collections.abc import Sequence
+from typing import Literal
 
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
-
-from sclr.bam._resolve import resolve_bam_context
-from sclr.bam._io import iter_reads, open_bam
-from sclr.bam._pysam import require_pysam
 from lrdata import LongData
 
+from sclr.bam._io import iter_gene_reads
+from sclr.bam._pysam import require_pysam
+from sclr.bam._resolve import resolve_bam_context, resolve_gene_ids
+from sclr.bam.apa import _proportion_within_gene
 
 VAR_TSS_COLS: tuple[str, ...] = (
-    "gene_id",
-    "chrom",
-    "tss_position",
-    "strand",
-    "peak_start",
-    "peak_end",
-    "n_supporting_reads",
-    "distance_to_annotated_tss",
+    "gene_id", "chrom", "tss_position", "strand", "peak_start", "peak_end",
+    "n_supporting_reads", "distance_to_annotated_tss",
 )
-
-
-VAR_TES_COLS: tuple[str, ...] = (
-    "gene_id",
-    "chrom",
-    "tes_position",
-    "strand",
-    "peak_start",
-    "peak_end",
-    "n_supporting_reads",
-    "distance_to_annotated_tes",
-)
-
+VAR_TES_COLS: tuple[str, ...] = tuple(c.replace("tss", "tes") for c in VAR_TSS_COLS)
 
 __all__ = ["recover_tss_tes_from_bam"]
-
 
 _END_MODE = Literal["5p", "3p"]
 
 
-def recover_tss_tes_from_bam(
+def recover_tss_tes_from_bam(  # noqa: PLR0913
     ldata: LongData,
-    sample_col: str = "sample_name",
     *,
+    sample_col: str = "sample_name",
     end: _END_MODE = "5p",
-    sites: Optional[pd.DataFrame] = None,
+    sites: pd.DataFrame | Literal["annotated"] | None = None,
     cluster_window: int = 50,
     min_reads_per_peak: int = 5,
     min_reads_per_umi: int = 1,
     cb_tag: str = "CB",
     ub_tag: str = "UB",
     min_mapq: int = 0,
-    genes: Optional[Sequence[str]] = None,
-    key: Optional[str] = None,
+    genes: Sequence[str] | None = None,
     write: bool = True,
 ) -> AnnData:
-    """Walk the BAM(s) and produce / attach ``mod['tss']`` or ``mod['tes']``.
+    """Count molecules per transcript-end peak and build ``mod["tss"]`` / ``mod["tes"]``.
 
     Parameters
     ----------
-    sample_col
-        Column in ``ldata.obs`` naming which BAM each cell came from.
-        Resolved against ``ldata.bams``; the default suits a
-        single-sample container.
     ldata
-        :class:`LongData` with a :class:`TranscriptCatalog`. Cells come
-        from ``ldata.mod["gene"].obs_names``.
+        Container with a catalog and BAM provenance; cells are
+        ``ldata.mod["gene"].obs_names``.
+    sample_col
+        ``ldata.obs`` column naming the BAM each cell came from.
     end
-        Which end of each molecule to recover. ``"5p"`` (default)
-        produces a "tss" modality; ``"3p"`` produces a "tes" modality.
-        Strand-aware: for ``"5p"`` on a ``+`` gene the read's
-        ``reference_start`` is the candidate position, while for a
-        ``-`` gene it's ``reference_end`` (the genomic "5' end" of
-        the transcript flips with strand, independent of the read's
-        ``is_reverse`` flag).
+        ``"5p"`` recovers transcription start sites into ``mod["tss"]``,
+        ``"3p"`` transcription end sites into ``mod["tes"]``. The genomic
+        end is chosen from the gene's strand, not the read's orientation.
     sites
-        Optional annotated-site table with columns ``gene_id``,
-        ``chrom``, ``position`` (1-based), and optionally ``strand``.
-        When provided, molecules are assigned to the nearest site of
-        the same ``gene_id`` within ``cluster_window`` bp; molecules
-        without a site in range are dropped. When ``None`` (default),
-        peaks are called de-novo from the molecule consensus positions.
+        ``None`` calls peaks de novo. A DataFrame with ``gene_id`` /
+        ``chrom`` / ``position`` (1-based) assigns molecules to the
+        nearest listed site of their gene within ``cluster_window``;
+        ``"annotated"`` builds that table from the catalog's transcript
+        starts (or ends), clustered within ``cluster_window``.
     cluster_window
-        Maximum distance (bp) between consecutive molecule consensus
-        positions for them to be grouped into the same peak (de-novo
-        mode) OR the maximum distance from a molecule's consensus
-        position to an annotated site (annotated mode). Default 50 bp,
-        the conventional CAGE-style "tss" clustering window.
+        Maximum gap (bp) between consecutive molecule ends in one de novo
+        peak, or the capture radius of an annotated site.
     min_reads_per_peak
-        Drop peaks with fewer than this many supporting molecules.
-        De-novo mode only — annotated peaks are kept regardless of
-        support (so users can compare to a sparse panel).
+        Minimum molecules per de novo peak; annotated sites are kept at any support.
     min_reads_per_umi
-        Per-UMI RN filter; molecules with fewer than this many reads
-        are dropped before the median position is taken.
-    cb_tag, ub_tag
-        BAM tags for cell barcode and UMI. 10x default ``CB`` / ``UB``;
-        sicelore-2 uses ``BC`` / ``U8``.
-    min_mapq
-        Skip reads below this MAPQ.
+        Minimum reads per molecule.
+    cb_tag, ub_tag, min_mapq
+        BAM tags and MAPQ floor.
     genes
-        Optional subset of gene IDs to process. ``None`` (default)
-        processes every gene in ``ldata.catalog.genes``.
-    key
-        Modality key to write into. ``None`` defaults to ``"tss"``
-        when ``end="5p"`` and ``"tes"`` when ``end="3p"``.
+        Catalog gene ids to process (default: all).
     write
-        When True (default), attach the result as ``ldata.mod[key]``
-        in place. Always returns the AnnData regardless.
+        Attach the result as ``ldata.mod["tss"]`` / ``["tes"]``.
 
     Returns
     -------
     AnnData
-        ``cells × sites`` sparse int32 with the contract-compliant
-        ``var`` columns from :data:`VAR_TSS_COLS` /
-        :data:`VAR_TES_COLS`. Layers ``"counts"`` (alias of ``X``) and
-        ``"proportion"`` (per-(cell, gene)-normalized within-gene
-        fraction) are populated.
-
-    Raises
-    ------
-    ValueError
-        No catalog attached.
-    ValueError
-        ``end`` not in ``{'5p', '3p'}``, ``cluster_window`` or
-        ``min_reads_per_*`` not positive, ``sites`` malformed,
-        ``genes`` contains unknown IDs, BAM provenance is missing.
+        Cells x peaks, int32 ``X`` (also ``layers["counts"]``), per-gene
+        ``layers["proportion"]``, ``var`` per :data:`VAR_TSS_COLS` /
+        :data:`VAR_TES_COLS` and ``uns["recover_metrics"]``.
     """
     if end not in ("5p", "3p"):
-        raise ValueError(
-            f"recover_tss_tes_from_bam: end={end!r}; expected '5p' or '3p'."
-        )
-    if cluster_window <= 0:
-        raise ValueError(
-            f"recover_tss_tes_from_bam: cluster_window={cluster_window}; "
-            "must be > 0."
-        )
-    if min_reads_per_peak < 1:
-        raise ValueError(
-            f"recover_tss_tes_from_bam: min_reads_per_peak={min_reads_per_peak}; "
-            "must be ≥ 1."
-        )
-    if min_reads_per_umi < 1:
-        raise ValueError(
-            f"recover_tss_tes_from_bam: min_reads_per_umi={min_reads_per_umi}; "
-            "must be ≥ 1."
-        )
-
+        msg = f"end={end!r}; expected '5p' or '3p'"
+        raise ValueError(msg)
+    for name, value, floor in (("cluster_window", cluster_window, 1), ("min_reads_per_peak", min_reads_per_peak, 1),
+                               ("min_reads_per_umi", min_reads_per_umi, 1)):
+        if value < floor:
+            msg = f"{name}={value}; must be >= {floor}"
+            raise ValueError(msg)
     require_pysam()
-    if not (ldata.catalog is not None):
-        raise ValueError(
-            "recover_tss_tes_from_bam: ldata has no catalog. Build one "
-            "via `TranscriptCatalog.from_gtf(...)` and assign to "
-            "`ldata.catalog`."
-        )
+    if ldata.catalog is None:
+        msg = "ldata has no catalog; assign TranscriptCatalog.from_gtf(...) to ldata.catalog"
+        raise ValueError(msg)
     cat = ldata.catalog
+    key = "tss" if end == "5p" else "tes"
+    gene_list = resolve_gene_ids(cat, genes)
 
-    # Resolve target modality key.
-    if key is None:
-        key = "tss" if end == "5p" else "tes"
-    elif key not in ("tss", "tes"):
-        raise ValueError(
-            f"recover_tss_tes_from_bam: key={key!r}; expected one of "
-            f"{'tss'!r}, {'tes'!r}, or None."
-        )
+    if isinstance(sites, str):
+        if sites != "annotated":
+            msg = f"sites={sites!r}; expected a DataFrame, the string 'annotated', or None"
+            raise ValueError(msg)
+        sites = _catalog_sites_table(cat, gene_list, end=end, cluster_window=cluster_window)
+    elif sites is not None:
+        missing = [c for c in ("gene_id", "chrom", "position") if c not in sites.columns]
+        if missing:
+            msg = f"annotated `sites` is missing column(s) {missing!r}"
+            raise ValueError(msg)
 
-    pos_col = "tss_position" if end == "5p" else "tes_position"
-    dist_col = (
-        "distance_to_annotated_tss" if end == "5p"
-        else "distance_to_annotated_tes"
-    )
-
-    # Resolve gene list (and validate sub-selection if given).
-    if genes is None:
-        gene_list = [str(g) for g in cat.genes.index]
-    else:
-        gene_list = [str(g) for g in genes]
-        unknown = [g for g in gene_list if g not in cat.genes.index]
-        if unknown:
-            raise ValueError(
-                f"recover_tss_tes_from_bam: {len(unknown)} unknown gene_id(s) "
-                f"(first: {unknown[:3]!r})."
-            )
-
-    # Validate annotated sites table.
-    if sites is not None:
-        _validate_sites_table(sites)
-
-    # Build BC + chrom lookups (chrom lookup built per-BAM below).
     ctx = resolve_bam_context(ldata, sample_col=sample_col)
-
-    # ------------------------------------------------------------------
-    # Pass 1 — walk BAM(s), accumulate per-(gene, cell, UMI) → [positions]
-    # ------------------------------------------------------------------
-    gene_strand: dict[str, str] = {}
-    gene_chrom: dict[str, str] = {}
-    gene_umi_positions: dict[str, dict[tuple[str, str], list[int]]] = {
-        g: defaultdict(list) for g in gene_list
-    }
+    genes_df = cat.genes.loc[gene_list]
+    strand_of = genes_df["strand"].astype(str).to_dict()
+    chrom_of = genes_df["chrom"].astype(str).to_dict()
     metrics: dict[str, int] = defaultdict(int)
 
-    for bam_path in ctx.paths:
-        with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
-            chrom_user_set = {
-                str(cat.genes.loc[g, "chrom"]) for g in gene_list
-            }
-            chrom_map = bh.chrom_map(chrom_user_set)
-            for gene_id in gene_list:
-                gene_row = cat.genes.loc[gene_id]
-                chrom_user = str(gene_row["chrom"])
-                strand = str(gene_row["strand"])
-                gene_strand[gene_id] = strand
-                gene_chrom[gene_id] = chrom_user
-                bam_chrom = chrom_map.get(chrom_user)
-                if bam_chrom is None:
-                    metrics[f"gene_chrom_unmapped:{chrom_user}"] += 1
-                    continue
-                gene_start = int(gene_row["start"])
-                gene_end = int(gene_row["end"])
-                fetch_start = max(0, gene_start - 1)
-                fetch_end = gene_end
-                store = gene_umi_positions[gene_id]
-                for read, cell, umi in iter_reads(
-                    bh,
-                    region=(bam_chrom, fetch_start, fetch_end),
-                    bam_bc_to_cell=ctx.bc_map_for(bam_path),
-                    min_mapq=min_mapq,
-                    drop_no_umi=True,
-                    metrics=metrics,
-                ):
-                    pos = _compute_end_position(read, strand=strand, end=end)
-                    store[(cell, umi)].append(pos)
-                    metrics["reads_kept"] += 1
+    # (gene, cell, UMI) -> end positions of its reads
+    positions: dict[str, dict[tuple[str, str], list[int]]] = defaultdict(lambda: defaultdict(list))
+    for gene_id, read, cell, umi in iter_gene_reads(
+        ctx, genes_df, cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq,
+        dedupe_umi=False, drop_no_umi=True, metrics=metrics,
+    ):
+        positions[gene_id][(cell, umi)].append(_end_position(read, strand=strand_of[gene_id], end=end))
+        metrics["reads_kept"] += 1
 
-    # ------------------------------------------------------------------
-    # Pass 2 — per gene: consensus → peak calling → matrix
-    # ------------------------------------------------------------------
-    coo_rows: list[int] = []
-    coo_cols: list[int] = []
-    coo_data: list[int] = []
-    var_records: list[dict] = []
-
-    site_counter = 0
+    pos_col, dist_col = f"{key}_position", f"distance_to_annotated_{key}"
+    rows, cols, data, var_records = [], [], [], []
     for gene_id in gene_list:
-        umi_positions = gene_umi_positions[gene_id]
-        if not umi_positions:
-            continue
-        # Per-(cell, UMI) consensus position.
         consensus: list[tuple[str, int]] = []
-        for (cell, _umi), positions in umi_positions.items():
-            if len(positions) < min_reads_per_umi:
+        for (cell, _umi), ends in positions.get(gene_id, {}).items():
+            if len(ends) < min_reads_per_umi:
                 metrics["umi_below_min_reads"] += 1
-                continue
-            # Median over an integer sample → integer position.
-            consensus.append((cell, int(np.median(positions))))
+            else:
+                consensus.append((cell, int(np.median(ends))))
         if not consensus:
             continue
-
-        chrom = gene_chrom[gene_id]
-        strand = gene_strand[gene_id]
-        anno_positions = _annotated_end_positions(cat, gene_id, end=end)
-
-        # Peak calling.
+        chrom, strand = chrom_of[gene_id], strand_of[gene_id]
+        annotated = _annotated_end_positions(cat, gene_id, end=end)
         if sites is None:
-            peaks = _greedy_peaks(
-                positions=[p for _, p in consensus],
-                cluster_window=cluster_window,
-                min_reads_per_peak=min_reads_per_peak,
-            )
+            peaks = _greedy_peaks([p for _, p in consensus], cluster_window=cluster_window,
+                                  min_reads_per_peak=min_reads_per_peak)
         else:
-            peaks = _annotated_peaks_for_gene(
-                sites=sites, gene_id=gene_id,
-                cluster_window=cluster_window,
-            )
-        if not peaks:
-            continue
-
-        # Assign molecules to peaks.
-        per_peak_cell_counts: list[dict[str, int]] = [
-            defaultdict(int) for _ in peaks
-        ]
-        per_peak_support = [0] * len(peaks)
+            peaks = _annotated_peaks_for_gene(sites, gene_id, cluster_window=cluster_window)
+        per_peak: list[dict[str, int]] = [defaultdict(int) for _ in peaks]
         for cell, pos in consensus:
-            idx = _assign_to_peak(pos, peaks)
-            if idx is None:
+            k = _assign_to_peak(pos, peaks)
+            if k is None:
                 metrics["molecule_outside_peaks"] += 1
+            else:
+                per_peak[k][cell] += 1
+        for peak, cell_counts in zip(peaks, per_peak, strict=False):
+            if not cell_counts:
                 continue
-            per_peak_cell_counts[idx][cell] += 1
-            per_peak_support[idx] += 1
-
-        # Write rows. Skip peaks that ended up with zero support
-        # after assignment (annotated peaks with no molecules in range).
-        for k, peak in enumerate(peaks):
-            if per_peak_support[k] == 0:
-                continue
-            site_id = (
-                f"{gene_id}:{'tss' if end == '5p' else 'tes'}:"
-                f"{peak['center']}:{strand}"
-            )
-            distance = _nearest_distance(peak["center"], anno_positions)
+            col = len(var_records)
             var_records.append({
-                "site_id": site_id,
-                "gene_id": gene_id,
-                "chrom": chrom,
-                pos_col: int(peak["center"]),
-                "strand": strand,
-                "peak_start": int(peak["start"]),
-                "peak_end": int(peak["end"]),
-                "n_supporting_reads": int(per_peak_support[k]),
-                dist_col: distance,
+                "site_id": f"{gene_id}:{key}:{peak['center']}:{strand}",
+                "gene_id": gene_id, "chrom": chrom, pos_col: int(peak["center"]), "strand": strand,
+                "peak_start": int(peak["start"]), "peak_end": int(peak["end"]),
+                "n_supporting_reads": int(sum(cell_counts.values())),
+                dist_col: _nearest_distance(peak["center"], annotated),
             })
-            for cell, c in per_peak_cell_counts[k].items():
-                coo_rows.append(ctx.cell_to_idx[cell])
-                coo_cols.append(site_counter)
-                coo_data.append(c)
-            site_counter += 1
+            for cell, c in cell_counts.items():
+                rows.append(ctx.cell_to_idx[cell])
+                cols.append(col)
+                data.append(c)
 
-    # ------------------------------------------------------------------
-    # Assemble AnnData
-    # ------------------------------------------------------------------
-    if site_counter == 0:
-        # Empty result. Build a 0-column AnnData so downstream callers
-        # can still index ldata.mod[key] without conditionals.
-        X = sp.csr_matrix((ctx.n_cells, 0), dtype=np.int32)
-        ordered_cols = list(VAR_TSS_COLS if end == "5p" else VAR_TES_COLS)
-        var = pd.DataFrame(columns=ordered_cols)
-        var.index.name = None
-    else:
-        X = sp.coo_matrix(
-            (coo_data, (coo_rows, coo_cols)),
-            shape=(ctx.n_cells, site_counter), dtype=np.int32,
-        ).tocsr()
+    contract = list(VAR_TSS_COLS if end == "5p" else VAR_TES_COLS)
+    if var_records:
         var = pd.DataFrame(var_records).set_index("site_id")
         var.index.name = None
-        # Order columns to match the modality contract; preserve any extras.
-        contract_cols = list(VAR_TSS_COLS if end == "5p" else VAR_TES_COLS)
-        ordered = [c for c in contract_cols if c in var.columns]
-        extras = [c for c in var.columns if c not in contract_cols]
-        var = var[ordered + extras]
-
-    layers = {
-        "counts": X.copy(),
-        "proportion": _per_gene_proportion(X, var, end=end),
-    }
+    else:
+        var = pd.DataFrame(columns=contract, index=pd.Index([], dtype=str))
+    X = sp.coo_matrix((data, (rows, cols)), shape=(ctx.n_cells, len(var)), dtype=np.int32).tocsr()
     ad = AnnData(
         X=X,
         obs=pd.DataFrame(index=ctx.cells),
         var=var,
-        layers=layers,
+        layers={"counts": X.copy(), "proportion": _proportion_within_gene(X, var["gene_id"].astype(str).to_numpy())},
     )
-    ad.uns["recovery_metrics"] = dict(metrics)
-    ad.uns["recovery_params"] = {
-        "end": end,
-        "cluster_window": int(cluster_window),
-        "min_reads_per_peak": int(min_reads_per_peak),
-        "min_reads_per_umi": int(min_reads_per_umi),
-        "cb_tag": cb_tag, "ub_tag": ub_tag,
-        "min_mapq": int(min_mapq),
-        "annotated_sites": sites is not None,
-    }
-
+    ad.uns["recover_metrics"] = dict(metrics)
     if write:
         ldata.mod[key] = ad
-        ldata.update()
     return ad
 
 
-# ===========================================================================
-# Internals
-# ===========================================================================
+def _catalog_sites_table(catalog, gene_list: Sequence[str], *, end: _END_MODE, cluster_window: int) -> pd.DataFrame:
+    """Annotated sites from the catalog: each gene's transcript starts (or ends), clustered within ``cluster_window``."""
+    rows: list[dict] = []
+    for gene_id in gene_list:
+        clusters: list[list[int]] = []
+        for pos in _annotated_end_positions(catalog, gene_id, end=end):
+            if clusters and pos - clusters[-1][-1] <= cluster_window:
+                clusters[-1].append(pos)
+            else:
+                clusters.append([pos])
+        for c in clusters:
+            rows.append({
+                "gene_id": gene_id, "chrom": str(catalog.genes.loc[gene_id, "chrom"]),
+                "position": round(float(np.median(c))), "strand": str(catalog.genes.loc[gene_id, "strand"]),
+                "n_annotated_ends": len(c),
+            })
+    return pd.DataFrame(rows, columns=["gene_id", "chrom", "position", "strand", "n_annotated_ends"])
 
 
-def _validate_sites_table(sites: pd.DataFrame) -> None:
-    """Ensure the user-supplied annotated-sites table has the right shape."""
-    required = ("gene_id", "chrom", "position")
-    missing = [c for c in required if c not in sites.columns]
-    if missing:
-        raise ValueError(
-            f"recover_tss_tes_from_bam: annotated `sites` is missing "
-            f"columns {missing!r}. Required: {list(required)!r}."
-        )
-
-
-def _compute_end_position(read, *, strand: str, end: _END_MODE) -> int:
-    """Genomic position (1-based) of the molecule's chosen end.
-
-    Strand-aware:
-
-    - end='5p', strand='+': first aligned base   → reference_start + 1
-    - end='5p', strand='-': last  aligned base   → reference_end
-      (pysam's reference_end is 0-based exclusive == 1-based inclusive last)
-    - end='3p', strand='+': last  aligned base   → reference_end
-    - end='3p', strand='-': first aligned base   → reference_start + 1
-    """
+def _end_position(read, *, strand: str, end: _END_MODE) -> int:
+    """1-based genomic position of the molecule's chosen end: the first aligned base when the end is on the left."""
     if (end == "5p" and strand == "+") or (end == "3p" and strand == "-"):
         return int(read.reference_start) + 1
     return int(read.reference_end)
 
 
-def _greedy_peaks(
-    *,
-    positions: list[int],
-    cluster_window: int,
-    min_reads_per_peak: int,
-) -> list[dict]:
-    """Greedy 1-D peak calling.
-
-    Sort positions, walk left-to-right, start a new peak when the
-    current position is more than ``cluster_window`` past the previous
-    one. Peaks with fewer than ``min_reads_per_peak`` supporters are
-    dropped.
-
-    Each peak dict has ``start`` (leftmost position), ``end`` (rightmost
-    position), ``center`` (int median of positions), and ``n_supporting``
-    (cluster size).
-    """
-    if not positions:
-        return []
-    sorted_pos = sorted(positions)
+def _greedy_peaks(positions: list[int], *, cluster_window: int, min_reads_per_peak: int) -> list[dict]:
+    """Sorted positions split where consecutive ones are more than ``cluster_window`` apart."""
     peaks: list[dict] = []
-    cluster: list[int] = [sorted_pos[0]]
-    for p in sorted_pos[1:]:
-        if p - cluster[-1] <= cluster_window:
-            cluster.append(p)
-        else:
-            peak = _finalize_cluster(cluster)
-            if peak["n_supporting"] >= min_reads_per_peak:
-                peaks.append(peak)
-            cluster = [p]
-    peak = _finalize_cluster(cluster)
-    if peak["n_supporting"] >= min_reads_per_peak:
-        peaks.append(peak)
-    return peaks
+    cluster: list[int] = []
+    for p in sorted(positions):
+        if cluster and p - cluster[-1] > cluster_window:
+            peaks.append(cluster)
+            cluster = []
+        cluster.append(p)
+    if cluster:
+        peaks.append(cluster)
+    return [
+        {"start": int(min(c)), "end": int(max(c)), "center": int(np.median(c))}
+        for c in peaks if len(c) >= min_reads_per_peak
+    ]
 
 
-def _finalize_cluster(cluster: list[int]) -> dict:
-    return {
-        "start": int(min(cluster)),
-        "end": int(max(cluster)),
-        "center": int(np.median(cluster)),
-        "n_supporting": len(cluster),
-    }
-
-
-def _annotated_peaks_for_gene(
-    *,
-    sites: pd.DataFrame,
-    gene_id: str,
-    cluster_window: int,
-) -> list[dict]:
-    """For annotated mode: derive a peaks list from the user table.
-
-    Each annotated site becomes a peak with ``[position − window/2,
-    position + window/2]`` capture range; ``center`` is the annotated
-    position itself.
-    """
-    sub = sites[sites["gene_id"].astype(str) == str(gene_id)]
-    if sub.empty:
-        return []
+def _annotated_peaks_for_gene(sites: pd.DataFrame, gene_id: str, *, cluster_window: int) -> list[dict]:
+    """One peak of radius ``cluster_window // 2`` around each listed site of ``gene_id``."""
     half = cluster_window // 2
-    peaks: list[dict] = []
-    for _, row in sub.iterrows():
-        pos = int(row["position"])
-        peaks.append({
-            "start": pos - half,
-            "end": pos + half,
-            "center": pos,
-            "n_supporting": 0,
-        })
-    return peaks
+    pos = sites.loc[sites["gene_id"].astype(str) == str(gene_id), "position"].astype(int)
+    return [{"start": p - half, "end": p + half, "center": p} for p in pos]
 
 
-def _assign_to_peak(pos: int, peaks: list[dict]) -> Optional[int]:
-    """Return the index of the peak whose ``[start, end]`` window
-    contains ``pos``, or None if no peak does. Linear scan since the
-    per-gene peak count is small (~ 1-20)."""
+def _assign_to_peak(pos: int, peaks: list[dict]) -> int | None:
     for i, peak in enumerate(peaks):
         if peak["start"] <= pos <= peak["end"]:
             return i
@@ -541,59 +250,18 @@ def _assign_to_peak(pos: int, peaks: list[dict]) -> Optional[int]:
 
 
 def _annotated_end_positions(catalog, gene_id: str, *, end: _END_MODE) -> list[int]:
-    """Catalog-annotated "tss"/"tes" positions for this gene (1-based)."""
+    """Sorted distinct transcript starts (or ends) of ``gene_id``, 1-based."""
     tx = catalog.transcripts
     sub = tx[tx["gene_id"].astype(str) == str(gene_id)]
     if sub.empty:
         return []
-    starts = sub["start"].astype(int).to_numpy()
-    ends = sub["end"].astype(int).to_numpy()
     strand = str(catalog.genes.loc[gene_id, "strand"])
-    if (end == "5p" and strand == "+") or (end == "3p" and strand == "-"):
-        return sorted(set(int(s) for s in starts))
-    return sorted(set(int(e) for e in ends))
+    col = "start" if (end == "5p" and strand == "+") or (end == "3p" and strand == "-") else "end"
+    return sorted(set(sub[col].astype(int).tolist()))
 
 
 def _nearest_distance(pos: int, annotated: list[int]) -> float:
-    """Signed bp from ``pos`` to the nearest annotated position; NaN
-    if no annotation is available."""
+    """Signed bp from ``pos`` to the nearest annotated position; NaN without annotation."""
     if not annotated:
         return float("nan")
-    diffs = [pos - a for a in annotated]
-    nearest = min(diffs, key=abs)
-    return float(nearest)
-
-
-def _per_gene_proportion(
-    X: sp.csr_matrix, var: pd.DataFrame, *, end: _END_MODE,
-) -> sp.csr_matrix:
-    """Per-(cell, gene) within-gene proportion layer.
-
-    Each site is normalised by the sum of sibling sites' counts in
-    the same gene for the same cell. Sites with zero per-cell total
-    stay 0 in this layer (not NaN — sparse storage convention).
-    """
-    if X.shape[1] == 0:
-        return sp.csr_matrix(X.shape, dtype=np.float32)
-    # Group columns by gene_id.
-    gene_arr = var["gene_id"].astype(str).to_numpy()
-    unique_genes, inv = np.unique(gene_arr, return_inverse=True)
-    # Build a per-gene sum projector M (n_sites × n_genes).
-    M = sp.csr_matrix(
-        (np.ones(len(gene_arr), dtype=np.float32),
-         (np.arange(len(gene_arr)), inv)),
-        shape=(len(gene_arr), len(unique_genes)),
-    )
-    # cells × genes = X @ M (sum sibling-site counts per cell-gene).
-    cell_gene_total = (X.astype(np.float32) @ M).toarray()
-    # Expand back to cells × sites by inverse-of-inv.
-    cell_total_per_site = cell_gene_total[:, inv]
-    # Safe divide.
-    X_dense = X.astype(np.float32).toarray()
-    with np.errstate(divide="ignore", invalid="ignore"):
-        prop = np.where(
-            cell_total_per_site > 0,
-            X_dense / cell_total_per_site,
-            0.0,
-        )
-    return sp.csr_matrix(prop)
+    return float(min((pos - a for a in annotated), key=abs))

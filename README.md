@@ -85,5 +85,5 @@ cells in the same order. The keys scLR reads and writes:
 | `gene_sr` | short-read gene counts | `attach_gene_sr`, the spatial readers |
 
 Only `gene` is assumed to exist package-wide; each tool resolves what
-it needs through `sclr._resolvers.resolve_modality`, which raises with
-the available keys rather than a bare `KeyError`.
+it needs through `LongData.require(name)`, which raises with the
+available keys rather than a bare `KeyError`.

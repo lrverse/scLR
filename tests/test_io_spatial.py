@@ -1,10 +1,9 @@
-"""Tests for the four spatial readers (T3.1, T3.2a/b/c).
+"""Tests for the spatial + long-read joint readers.
 
-Each reader is exercised via a fixture-style LR reader + a small
-on-disk coords / Visium output. We avoid scanpy.read_visium for the
-T3.1 tests by going through a low-level stub: the read_visium_lr
-function calls scanpy.read_visium internally, so we generate the
-files it expects.
+Each reader is exercised with a stub LR reader and a small on-disk
+coords / Space Ranger layout. ``read_visium_lr`` calls
+``scanpy.read_visium`` internally, so the files it expects are written
+to ``tmp_path``.
 """
 
 from __future__ import annotations
@@ -25,7 +24,6 @@ from sclr.core.spatial_io import (
     read_stereo_lr,
     read_visium_lr,
 )
-
 
 # ---------------------------------------------------------------------------
 # Common: tiny LR reader factory
@@ -55,7 +53,7 @@ def _stub_lr_reader(cells):
 
 
 # ---------------------------------------------------------------------------
-# T3.2a — read_slide_seq_lr
+# read_slide_seq_lr
 # ---------------------------------------------------------------------------
 
 
@@ -145,7 +143,7 @@ class TestSlideSeqLr:
 
 
 # ---------------------------------------------------------------------------
-# T3.2b — read_stereo_lr
+# read_stereo_lr
 # ---------------------------------------------------------------------------
 
 
@@ -165,7 +163,7 @@ class TestStereoLr:
 
 
 # ---------------------------------------------------------------------------
-# T3.2c — read_slide_tags
+# read_slide_tags
 # ---------------------------------------------------------------------------
 
 
@@ -223,7 +221,7 @@ class TestSlideTags:
         coords_path = tmp_path / "coords.csv"
         pd.DataFrame({"barcode": ["X"], "x": [1.0], "y": [1.0]}).to_csv(
             coords_path, index=False)
-        # Backwards arg: lr_path supplied but lr_reader missing → still
+        # lr_path supplied but lr_reader missing → still
         # works as SR-only path because we only check both when one is given.
         # Reverse: lr_reader without lr_path must raise.
         with pytest.raises(ValueError, match="lr_path"):
@@ -232,7 +230,7 @@ class TestSlideTags:
 
 
 # ---------------------------------------------------------------------------
-# T3.1 — read_visium_lr (using scanpy.read_visium directly)
+# read_visium_lr (using scanpy.read_visium directly)
 # ---------------------------------------------------------------------------
 
 
