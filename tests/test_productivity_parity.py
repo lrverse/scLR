@@ -82,8 +82,6 @@ class TestFlairPtcByteParity:
         n_exons = int(rng.integers(1, 6))
         exon_sizes = [int(rng.integers(20, 300)) for _ in range(n_exons)]
         total = sum(exon_sizes)
-        if total <= 1:
-            pytest.skip("no room for an ORF")
         orf_end = int(rng.integers(1, total + 1))
         oracle = _flair_checkPTC_oracle(orf_end, exon_sizes)
         scLR = _flair_ptc_rule(

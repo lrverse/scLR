@@ -13,13 +13,14 @@ from sklearn.decomposition import PCA
 __all__ = ["cluster_by_splicing"]
 
 
-def cluster_by_splicing(
+def cluster_by_splicing(  # noqa: PLR0913 -- retain existing API while exposing the spectral graph size
     ldata: LongData,
     *,
     on: Literal["event", "junction"] = "event",
     cluster: Literal["spectral", "agglomerative", "kmeans"] = "spectral",
     k: int = 5,
     n_pca: int = 20,
+    n_neighbors: int = 10,
     layer: str = "psi_imputed",
     indicator_layer: str | None = "psi_observed_mask",
     random_state: int = 7,
@@ -45,6 +46,13 @@ def cluster_by_splicing(
         Number of clusters.
     n_pca
         PCA components (SCASL: 20).
+    n_neighbors
+        Neighbors in the spectral affinity graph, including the cell itself
+        (SCASL default: 10). Only used for ``cluster="spectral"``; must be
+        between 1 and the number of cells. A disconnected graph triggers
+        scikit-learn's warning. Inspect whether its components reflect real
+        groups or sparse sampling before changing this value; cells are not
+        automatically linked across components.
     layer
         Imputed layer on ``mod[on]``.
     indicator_layer
@@ -76,7 +84,8 @@ def cluster_by_splicing(
 
     if cluster == "spectral":
         model = sk_cluster.SpectralClustering(
-            n_clusters=k, affinity="nearest_neighbors", random_state=random_state,
+            n_clusters=k, affinity="nearest_neighbors", n_neighbors=n_neighbors,
+            random_state=random_state,
         )
     elif cluster == "agglomerative":
         model = sk_cluster.AgglomerativeClustering(n_clusters=k)

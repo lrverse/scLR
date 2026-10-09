@@ -353,6 +353,7 @@ class TestClusterBySplicingSCASLParity:
             n_pca=4, random_state=7,
         )
         assert captured.get("affinity") == "nearest_neighbors"
+        assert captured.get("n_neighbors") == 10
         assert captured.get("random_state") == 7
 
     def test_indicator_features_default_on(self):

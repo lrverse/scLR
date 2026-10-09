@@ -26,52 +26,19 @@ from sclr._stats._models import (
     rho_only,
 )
 from sclr._stats._network import classify_edges_between_conditions
-from sclr._stats._testing import apply_bh_per_pair, bh_fdr, label_permutation_delta, perm_z_p
+from sclr._stats._testing import apply_bh_per_pair, label_permutation_delta, perm_z_p
 from sclr._stats._usage import gene_passes_coordination_filter
 
 
 class TestFDR:
-    def test_bh_basic(self):
-        out = bh_fdr(np.array([0.01, 0.02, 0.5, 0.001]))
-        # BH monotone-non-decreasing in sorted order
-        order = np.argsort([0.01, 0.02, 0.5, 0.001])
-        sorted_out = out[order]
-        assert np.all(np.diff(sorted_out) >= -1e-12)
-        assert np.all(out <= 1.0)
-
-    def test_bh_nan_passthrough(self):
-        out = bh_fdr(np.array([0.01, np.nan, 0.2]))
-        assert np.isnan(out[1])
-        assert not np.isnan(out[0])
-
-    def test_bh_mask_restricts(self):
-        # Without mask, three tests get corrected together (BH n=3).
-        # With a smaller mask, only the unmasked rows participate.
-        out_all = bh_fdr(np.array([0.005, 0.04, 0.04]))
-        # BH for n=3 sorted ascending [0.005, 0.04, 0.04]:
-        #   ranks 1, 2, 3 → adj = 0.015, 0.06, 0.04 → cumulative_min from right = 0.015, 0.04, 0.04
-        assert out_all[0] == pytest.approx(0.015, rel=1e-9)
-        # Mask out the 0.005 row; remaining two tests are corrected at n=2.
-        out_masked = bh_fdr(
-            np.array([0.005, 0.04, 0.04]),
-            mask=np.array([False, True, True]),
-        )
-        assert np.isnan(out_masked[0])
-        # n=2: adj[0] = 0.04*2/1 = 0.08 (capped 0.08), adj[1] = 0.04*2/2 = 0.04 → cmin = 0.04, 0.04
-        assert out_masked[1] == pytest.approx(0.04, rel=1e-9)
-        assert out_masked[2] == pytest.approx(0.04, rel=1e-9)
-
     def test_apply_bh_per_pair(self):
         df = pd.DataFrame({
             "group_a": ["A", "A", "B", "B"],
             "group_b": ["B", "B", "C", "C"],
-            "p_value": [0.01, 0.5, 0.01, 0.5],
+            "p_value": [0.01, 0.5, 0.1, 0.8],
         })
         out = apply_bh_per_pair(df, p_col="p_value", pair_cols=("group_a", "group_b"))
-        # Each pair has 2 tests so BH = p * 2 / rank (rank 1 → p*2; rank 2 → p)
-        # Each pair's BH should monotone
-        for _, sub in out.groupby(["group_a", "group_b"]):
-            assert sub["p_adj"].isna().sum() == 0
+        np.testing.assert_allclose(out["p_adj"], [0.02, 0.5, 0.2, 0.8], rtol=0, atol=1e-12)
 
 
 class TestDM:

@@ -134,8 +134,8 @@ class TestPreprocessingParity:
         counts_b = _simulate_dm_counts(120, K, alpha * rng.uniform(0.6, 1.4, size=K), 15, seed + 100)
         oracle = _oracle_LRT_test(counts_a, counts_b)
         res = _dtu_dirichlet_multinomial(*_stack(counts_a, counts_b))
-        if oracle is None or res is None:
-            pytest.skip("oracle or kernel returned None on this seed")
+        assert oracle is not None, f"SCOTCH reference fit failed for seed={seed}"
+        assert res is not None, f"scLR fit failed for seed={seed}"
         assert res["n_active_isoforms"] == oracle["K_post"] - 1
 
 
@@ -150,8 +150,8 @@ class TestGeneLevelStatistic:
         counts_b = _simulate_dm_counts(150, K, alpha_b, 20, seed + 999)
         oracle = _oracle_LRT_test(counts_a, counts_b)
         res = _dtu_dirichlet_multinomial(*_stack(counts_a, counts_b))
-        if oracle is None or res is None:
-            pytest.skip("oracle or kernel returned None on this seed")
+        assert oracle is not None, f"SCOTCH reference fit failed for seed={seed}"
+        assert res is not None, f"scLR fit failed for seed={seed}"
         # Minka fixed-point vs L-BFGS-B reach the same likelihood plateau.
         assert abs(res["statistic"] - oracle["statistic_gene"]) < 0.5
         assert (res["p_value"] < 0.05) == (oracle["p_DTU_gene"] < 0.05)

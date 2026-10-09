@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -151,13 +153,8 @@ class TestJointEmbedding:
                 method="concat_pca",
             )
 
-    def test_mofa_without_mofapy2_raises_pointing_at_extras(self, ldata_event):
-        try:
-            import mofapy2  # noqa: F401
-        except ImportError:
-            pass
-        else:
-            pytest.skip("mofapy2 is installed; the ImportError path cannot fire.")
+    def test_mofa_without_mofapy2_raises_pointing_at_extras(self, ldata_event, monkeypatch):
+        monkeypatch.setitem(sys.modules, "mofapy2.run.entry_point", None)
         with pytest.raises(ImportError, match=r"sclr\[mofa\]"):
             tl.joint_embedding(
                 ldata_event, modalities=("gene", "transcript"), method="mofa",

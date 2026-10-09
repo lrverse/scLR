@@ -106,8 +106,7 @@ class TestMLEParity:
         rng = np.random.default_rng(seed)
         k, n = _bb_sample(rng, rng.uniform(0.5, 5.0), rng.uniform(0.5, 5.0), int(rng.integers(40, 120)), 15)
         oracle = _oracle_mle_bb(k, n)
-        if oracle is None:
-            pytest.skip("oracle did not converge")
+        assert oracle is not None, f"Longcell reference fit failed for seed={seed}"
         assert abs(fit_bb_nll(k, n) - oracle["fun"]) < 0.05
 
 
@@ -124,8 +123,7 @@ class TestGLRTParity:
         scLR = _dsplice_bb(np.full(2 * n_cells, np.nan), incl, excl, mask_a, ~mask_a)
         assert scLR is not None
         oracle = _oracle_GLRT(k_a, n_a, k_b, n_b)
-        if oracle is None:
-            pytest.skip("oracle did not converge")
+        assert oracle is not None, f"Longcell reference fit failed for seed={seed}"
         assert abs(scLR["statistic"] - oracle["statistic"]) < 1.0
         assert (scLR["p_value"] < 0.05) == (oracle["p_value"] < 0.05)
 
