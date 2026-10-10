@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/_static/img/sclr_logo_dark.svg">
+  <img src="docs/_static/img/sclr_logo.svg" align="right" width="280" alt="scLR logo">
+</picture>
+
 # scLR
 
 A scverse-native, junction-first Python framework for long-read

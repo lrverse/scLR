@@ -1,5 +1,8 @@
 # scLR
 
+<img src="_static/img/sclr_logo.svg#only-light" alt="scLR logo" align="right" width="280" markdown>
+<img src="_static/img/sclr_logo_dark.svg#only-dark" alt="scLR logo" align="right" width="280" markdown>
+
 **scLR** is a scverse-native, junction-first framework for **long-read
 single-cell transcriptomics**. It is a *downstream* analysis layer: it
 consumes isoform and junction quantifications from FLAMES, IsoQuant,
