@@ -323,7 +323,81 @@ class TestTinyCatalogIntron:
 
     def test_min_intron_size_one_keeps_it_and_pins_the_asymmetry(self, ld_tiny, order_bam):
         df = bam.splicing_order(ld_tiny, min_reads_per_pair=10, min_informative_per_pair=5,
-                                min_intron_size=1, write=False)
+                                min_intron_size=1, min_spliced_fraction=0.0, write=False)
         tiny = df[df.index.get_level_values("intron_j") == "chr1:541-542:+"]
         assert len(tiny) == 1
         assert tiny["order_asymmetry"].iloc[0] == 1.0   # retained on every molecule
+        assert tiny["frac_spliced_j"].iloc[0] == 0.0
+
+    def test_default_spliced_fraction_drops_it_even_at_min_intron_size_one(self, ld_tiny, order_bam):
+        df = bam.splicing_order(ld_tiny, min_reads_per_pair=10, min_informative_per_pair=5,
+                                min_intron_size=1, write=False)
+        introns = set(df.index.get_level_values("intron_i")) | set(df.index.get_level_values("intron_j"))
+        assert "chr1:541-542:+" not in introns
+
+
+# ===========================================================================
+# An alternative intron of a minor isoform
+# ===========================================================================
+
+
+@pytest.fixture
+def ld_minor_isoform(cat_gene_2_introns, order_bam):
+    """Add the exon-2-skipping intron (201..899) of a minor isoform.
+
+    No read in the BAM splices it, so the major form's molecules span it
+    unspliced: isoform choice, not an intron the molecules are waiting to
+    excise.
+    """
+    j = cat_gene_2_introns.junctions.copy()
+    skip = pd.DataFrame({
+        "chrom": ["chr1"], "start": [201], "end": [899], "strand": ["+"],
+        "motif": ["GT-AG"], "canonical": [True], "novel": [False],
+        "gene_id": ["G"], "gene_ids_all": [["G"]],
+        "donor_site": [201], "acceptor_site": [899],
+    }, index=pd.Index(["chr1:201-899:+"], name="junction_id"))
+    cat = TranscriptCatalog(
+        genes=cat_gene_2_introns.genes, transcripts=cat_gene_2_introns.transcripts,
+        exons=cat_gene_2_introns.exons, junctions=pd.concat([j, skip]),
+        tx2junctions=sp.csr_matrix(np.array([[True, True, False]]), dtype=bool),
+    )
+    obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS)
+    gene_ad = AnnData(X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
+                      obs=obs, var=pd.DataFrame(index=["G"]))
+    tx_ad = AnnData(X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
+                    obs=obs, var=pd.DataFrame({"gene_id": ["G"]}, index=["TX1"]))
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat)
+    ld.obs["raw_barcode"] = RAW_BCS
+    ld.add_bam(str(order_bam), sample_name="sample1")
+    return ld
+
+
+class TestMinorIsoformIntron:
+    def test_unspliced_alternative_intron_is_left_out_by_default(self, ld_minor_isoform):
+        df = bam.splicing_order(ld_minor_isoform, min_reads_per_pair=10, min_informative_per_pair=5, write=False)
+        introns = set(df.index.get_level_values("intron_i")) | set(df.index.get_level_values("intron_j"))
+        assert "chr1:201-899:+" not in introns
+        assert len(df) == 1
+        assert df["intron_j_order"].iloc[0] == 1          # ranks are over the kept introns
+        assert df["frac_spliced_i"].iloc[0] == pytest.approx(60 / 70)   # (s,s) + (s,r) of 70 spanning
+        assert df["frac_spliced_j"].iloc[0] == pytest.approx(35 / 70)   # (s,s) + (r,s)
+
+    def test_molecules_that_chose_the_other_introns_are_not_observed_for_it(self, ld_minor_isoform):
+        # with the major-form filter off, the skipping intron still yields no
+        # pair: a molecule that excised intron 1 or 2 made an isoform choice
+        # there, so only the 5 fully retained (r, r) molecules observe it
+        df = bam.splicing_order(ld_minor_isoform, min_reads_per_pair=5, min_informative_per_pair=1,
+                                min_spliced_fraction=0.0, write=False)
+        is_i = df.index.get_level_values("intron_i") == "chr1:201-899:+"
+        is_j = df.index.get_level_values("intron_j") == "chr1:201-899:+"
+        skip = df[is_i | is_j]
+        assert len(skip) == 2                              # it ranks between the two real introns
+        assert (skip["n_observed"] == 5).all()
+        assert (skip["n_informative"] == 0).all()          # never "retained while the other is spliced"
+        assert skip["order_asymmetry"].isna().all()
+        assert df.loc[is_j, "frac_spliced_j"].eq(0.0).all()
+        assert df.loc[is_i, "frac_spliced_i"].eq(0.0).all()
+
+    def test_bad_fraction_raises(self, ld_minor_isoform):
+        with pytest.raises(ValueError, match="min_spliced_fraction"):
+            bam.splicing_order(ld_minor_isoform, min_spliced_fraction=1.5, write=False)

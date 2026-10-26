@@ -1,11 +1,20 @@
-"""Co-transcriptional splicing order from molecules that span two introns.
+"""Spliced / retained states of intron pairs on molecules that span both introns.
 
 For each ordered intron pair ``(i, j)`` of a gene (``i`` 5' of ``j``), the
 molecules spanning both fall into spliced/spliced, spliced/retained,
-retained/spliced and retained/retained; the two mixed states are kinetically
-informative, and ``order_asymmetry = (n_sr - n_rs) / (n_sr + n_rs)`` with a
-two-sided binomial p-value (BH over pairs). Results land on
-``ldata.uns[key_added]``.
+retained/spliced and retained/retained; the two mixed states carry the
+signal, and ``order_asymmetry = (n_sr - n_rs) / (n_sr + n_rs)`` with a
+two-sided binomial p-value (BH over pairs). A molecule *retains* an intron
+when it spans it without excising it or any intron overlapping it; a
+molecule that excised an overlapping alternative intron (another splice
+site, a skipped exon) made an isoform choice there, not an order, and is
+not observed for that intron. Only introns of the gene's major form enter
+the pairs: one spliced in fewer than ``min_spliced_fraction`` of the
+molecules that splice or retain it is an intron of a minor isoform (or a
+gap the aligner never opens) and would set every pair it enters to ±1.
+On nascent RNA the asymmetry reads splicing order; on poly(A)-captured RNA
+nearly every constitutive intron is excised, and it reads which intron of
+the pair is retained. Results land on ``ldata.uns[key_added]``.
 """
 
 from __future__ import annotations
@@ -28,8 +37,8 @@ from sclr.bam._resolve import resolve_bam_context
 __all__ = ["splicing_order"]
 
 _INDEX = ["gene_id", "intron_i", "intron_j"]
-_COLUMNS = ["intron_i_order", "intron_j_order", "n_ss", "n_sr", "n_rs", "n_rr", "n_informative",
-            "n_observed", "order_asymmetry", "p_value", "p_adj"]
+_COLUMNS = ["intron_i_order", "intron_j_order", "frac_spliced_i", "frac_spliced_j", "n_ss", "n_sr", "n_rs",
+            "n_rr", "n_informative", "n_observed", "order_asymmetry", "p_value", "p_adj"]
 
 
 def splicing_order(  # noqa: PLR0913
@@ -43,10 +52,11 @@ def splicing_order(  # noqa: PLR0913
     ub_tag: str = "UB",
     min_mapq: int = 0,
     min_intron_size: int = 30,
+    min_spliced_fraction: float = 0.5,
     key_added: str = "splicing_order",
     write: bool = True,
 ) -> pd.DataFrame:
-    """Test every intron pair of every gene for which intron is spliced first.
+    """Test every intron pair of every gene for which intron is excised while the other is retained.
 
     Parameters
     ----------
@@ -67,6 +77,15 @@ def splicing_order(  # noqa: PLR0913
         CIGAR-N skips shorter than this are not introns, and catalog
         introns shorter than this are left out: an annotated gap the
         aligner never opens would read as retained on every molecule.
+    min_spliced_fraction
+        An intron enters the pairs only when at least this fraction of
+        the molecules that splice or retain it splice it (molecules that
+        excised an overlapping intron instead are not counted on either
+        side). Catalog junctions are the union over isoforms, so this is
+        what keeps a minor isoform's intron — spliced by few molecules,
+        fully retained by the unspliced ones — out of the order; ``0.0``
+        keeps every intron. Ranks (``intron_*_order``) are over the kept
+        introns.
     key_added, write
         Write the payload to ``ldata.uns[key_added]``.
 
@@ -75,6 +94,8 @@ def splicing_order(  # noqa: PLR0913
     pandas.DataFrame
         Indexed by ``(gene_id, intron_i, intron_j)`` (``chrom:start-end:strand``)
         with ``intron_i_order`` / ``intron_j_order`` (0-based 5'->3' rank),
+        ``frac_spliced_i`` / ``frac_spliced_j`` (share of the molecules
+        that splice or retain the intron which splice it),
         ``n_ss``, ``n_sr``, ``n_rs``, ``n_rr``, ``n_informative``,
         ``n_observed``, ``order_asymmetry`` (positive: ``i`` first),
         ``p_value`` and ``p_adj``.
@@ -84,6 +105,9 @@ def splicing_order(  # noqa: PLR0913
         if value < 1:
             msg = f"{name}={value}; must be >= 1"
             raise ValueError(msg)
+    if not 0.0 <= min_spliced_fraction <= 1.0:
+        msg = f"min_spliced_fraction={min_spliced_fraction}; must be in [0, 1]"
+        raise ValueError(msg)
     require_pysam()
     if ldata.catalog is None:
         msg = "ldata has no catalog; assign TranscriptCatalog.from_gtf(...) to ldata.catalog"
@@ -91,7 +115,8 @@ def splicing_order(  # noqa: PLR0913
     cat = ldata.catalog
     gene_introns = _gene_intron_lists(cat, genes=genes, min_intron_size=min_intron_size)
     params = {"genes": genes, "min_reads_per_pair": min_reads_per_pair, "min_informative_per_pair": min_informative_per_pair,
-                  "cb_tag": cb_tag, "ub_tag": ub_tag, "min_mapq": min_mapq, "min_intron_size": min_intron_size}
+                  "cb_tag": cb_tag, "ub_tag": ub_tag, "min_mapq": min_mapq, "min_intron_size": min_intron_size,
+                  "min_spliced_fraction": min_spliced_fraction}
 
     rows: list[dict] = []
     metrics: dict[str, int] = defaultdict(int)
@@ -109,7 +134,8 @@ def splicing_order(  # noqa: PLR0913
         for gene_id, info in gene_introns.items():
             rows.extend(_pair_rows(gene_id, info, isets[gene_id], spans[gene_id],
                                    min_reads_per_pair=min_reads_per_pair,
-                                   min_informative_per_pair=min_informative_per_pair))
+                                   min_informative_per_pair=min_informative_per_pair,
+                                   min_spliced_fraction=min_spliced_fraction))
 
     df = pd.DataFrame(rows)
     if rows:
@@ -133,9 +159,16 @@ def splicing_order(  # noqa: PLR0913
 
 def _pair_rows(
     gene_id: str, info: dict, isets: list[set], spans: list[tuple[int, int]], *,
-    min_reads_per_pair: int, min_informative_per_pair: int,
+    min_reads_per_pair: int, min_informative_per_pair: int, min_spliced_fraction: float,
 ) -> list[dict]:
-    """2x2 counts and the binomial test for every intron pair of one gene."""
+    """2x2 counts and the binomial test for every intron pair of one gene.
+
+    Per molecule and catalog intron: spliced (the molecule excises exactly
+    it), retained (spanned, nothing overlapping it excised), or not
+    observed (an overlapping intron was excised instead). Introns spliced
+    in fewer than ``min_spliced_fraction`` of their spliced + retained
+    molecules are dropped first, and the ranks are over the rest.
+    """
     introns = info["introns_5p_3p"]
     if len(introns) < 2 or not isets:
         return []
@@ -145,14 +178,30 @@ def _pair_rows(
     re_ = np.array([b for _, b in spans])
     spanned = (rs[:, None] <= starts[None, :]) & (re_[:, None] >= ends[None, :])
     col = {iv: k for k, iv in enumerate(introns)}
+    cat_s = np.array([s for s, _ in introns])
+    cat_e = np.array([e for _, e in introns])
     spliced = np.zeros_like(spanned)
+    alt = np.zeros_like(spanned)            # an overlapping, different intron was excised
     for m, iset in enumerate(isets):
-        for iv in iset:
-            k = col.get(iv)
+        for a, b in iset:
+            ov = (cat_s <= b) & (a <= cat_e)
+            k = col.get((a, b))
             if k is not None:
                 spliced[m, k] = True
-    S = (spanned & spliced).astype(np.int64)
-    R = (spanned & ~spliced).astype(np.int64)
+                ov[k] = False
+            alt[m] |= ov                    # every *other* catalog intron this excision overlaps
+    S_all = spanned & spliced
+    R_all = spanned & ~spliced & ~alt
+    n_sr_ = S_all.sum(axis=0) + R_all.sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        frac = np.where(n_sr_ > 0, S_all.sum(axis=0) / np.maximum(n_sr_, 1), np.nan)
+    keep = np.flatnonzero((n_sr_ > 0) & (frac >= min_spliced_fraction))
+    if len(keep) < 2:
+        return []
+    introns = [introns[k] for k in keep]
+    frac = frac[keep]
+    S = S_all[:, keep].astype(np.int64)
+    R = R_all[:, keep].astype(np.int64)
     n_ss, n_sr, n_rs, n_rr = S.T @ S, S.T @ R, R.T @ S, R.T @ R
 
     rows = []
@@ -172,6 +221,7 @@ def _pair_rows(
             "intron_i": _intron_id(info["chrom"], introns[i], info["strand"]),
             "intron_j": _intron_id(info["chrom"], introns[j], info["strand"]),
             "intron_i_order": int(i), "intron_j_order": int(j),
+            "frac_spliced_i": float(frac[i]), "frac_spliced_j": float(frac[j]),
             "n_ss": counts[0], "n_sr": counts[1], "n_rs": counts[2], "n_rr": counts[3],
             "n_informative": n_inf, "n_observed": n_observed,
             "order_asymmetry": asymmetry, "p_value": p_value,

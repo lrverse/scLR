@@ -1,4 +1,4 @@
-"""Per-gene splicing-order arrows, the companion of :func:`sclr.bam.splicing_order`."""
+"""Per-gene intron-pair arrows, the companion of :func:`sclr.bam.splicing_order`."""
 
 from __future__ import annotations
 
@@ -33,7 +33,9 @@ def splicing_order_arrows(
 ):
     """Draw the introns of one gene as nodes 5′→3′ with arrows for every ordered pair.
 
-    Each arrow points from the intron spliced first to the one spliced later.
+    Each arrow points from the intron that is excised to the one that stays
+    retained on the same molecules (on nascent RNA: from the intron spliced
+    first to the one spliced later).
 
     Parameters
     ----------

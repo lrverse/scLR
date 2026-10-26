@@ -21,12 +21,22 @@ LongData -> scLR
 
 ## Install
 
+`lrdata`, `ggtracks-python` and `sclr` are not on PyPI. Clone the three
+repositories and install them editable, dependencies first; everything
+else (scanpy, the ggplot2-python stack) comes from PyPI.
+
 ```bash
-pip install lrdata
+git clone git@github.com:jefferyUstc/lrdata.git
+git clone git@github.com:jefferyUstc/ggtracks-python.git
 git clone git@github.com:jefferyUstc/scLR.git
-cd scLR
-pip install -e .
+pip install -e lrdata/
+pip install -e ggtracks-python/
+pip install -e "scLR/[bam]"
 ```
+
+The extras, defined in `pyproject.toml`, are `bam`, `coordination`,
+`spatial`, `mofa`, `velocity` and `spliceai`; a function that needs one
+raises an `ImportError` naming it.
 
 ## Quick look
 
@@ -47,7 +57,7 @@ ld.mod["transcript"]      # AnnData of cells × transcripts
 ld.catalog                # TranscriptCatalog
 ld.bams                   # one row per (sample_col, sample_name, path)
 
-# scLR enrichment on the catalog (module-level, mirroring muon):
+# Catalog-annotation tools take the catalog, not the LongData:
 sclr.tl.classify_sqanti(ld.catalog, reference_catalog)
 sclr.tl.predict_productivity(ld.catalog)
 sclr.tl.score_motifs(ld.catalog, fasta="path/to/ref.fa")
@@ -56,7 +66,7 @@ sclr.tl.score_motifs(ld.catalog, fasta="path/to/ref.fa")
 sclr.bam.derive_junction_matrix(ld)
 sclr.bam.classify_nascent_mature(ld)
 
-# Multi-sample concat (scanpy-style; merges uns["bams"] automatically):
+# Multi-sample concat (union of features; merges the catalogs and uns["bams"]):
 merged = sclr.concat(
     [
         sclr.read_flames("flames_A", sample_name="A", bam_path="A.bam"),

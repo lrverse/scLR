@@ -6,8 +6,9 @@
 **scLR** is a scverse-native, junction-first framework for **long-read
 single-cell transcriptomics**. It is a *downstream* analysis layer: it
 consumes isoform and junction quantifications from FLAMES, IsoQuant,
-oarfish, sicelore, wf-single-cell and Scywalker — plus the BAMs behind
-them — and does not do fastq → align → barcode/UMI → isoform discovery.
+oarfish, sicelore, wf-single-cell, Scywalker and SCALPEL — plus the BAMs
+behind them — and does not do fastq → align → barcode/UMI → isoform
+discovery.
 
 ```python
 import sclr
@@ -15,8 +16,8 @@ import sclr
 ld = sclr.read_flames("flames_out", gtf="annotation.gtf", build_catalog=True)
 sclr.pp.compute_qc(ld)
 sclr.pp.filter_cells(ld, min_genes=200, max_pct_mito=15)
-sclr.tl.dtu(ld, "cell_type", method="dirichlet_multinomial")
-sclr.pl.dtu_volcano(ld)
+sclr.tl.dtu(ld, "cell_type", method="dirichlet_multinomial")   # every pair of cell types
+sclr.pl.dtu_volcano(ld, group_a="astrocyte", group_b="neuron")  # one of those pairs
 ```
 
 The mental model is the scverse one, one level down:
@@ -25,13 +26,13 @@ The mental model is the scverse one, one level down:
 ## The container
 
 `LongData` and `TranscriptCatalog` live in
-[lrdata](https://jefferyUstc.github.io/lrdata/) and are re-exported here
+[lrdata](https://github.com/jefferyUstc/lrdata) and are re-exported here
 (`sclr.LongData is lrdata.LongData`) — scLR defines no second container.
 A `LongData` holds several `cells × features` modalities that all carry
 the same cells in the same order, a `TranscriptCatalog` of annotation
 tables, and a BAM provenance table.
 
-Read lrdata's [data model](https://jefferyUstc.github.io/lrdata/concepts/data-model.html)
+Read lrdata's [data model](https://github.com/jefferyUstc/lrdata/blob/main/docs/concepts/data-model.md)
 for the container itself. What scLR adds is the vocabulary of modality
 keys and the tools that consume them.
 
@@ -67,20 +68,31 @@ sclr.tl.dtu(ld, "cell_type")
 ld.mod["gene"].uns["dtu"]["tables"]["results"]   # canonical access path
 ```
 
-Each payload carries `params`, `source_modality`, `feature_axis`,
-`tables` and `summary`. Every table is self-identifying — its index or a
-column is one of the reserved IDs (`gene_id`, `tx_id`, `event_id`,
-`junction_id`, …) — so downstream code never has to guess what a row is.
+Each payload carries `params`, `tables` and `summary`. Tables are indexed
+by the features or contrasts they describe — `gene_id`, `event_id`,
+`(gene_id, group_a, group_b)`, … — so a row identifies itself.
 
 ## Installing
+
+`lrdata`, `ggtracks-python` and `sclr` are not on PyPI; install the
+three clones editable, in that order:
+
+```bash
+pip install -e lrdata/ && pip install -e ggtracks-python/ && pip install -e scLR/
+```
+
+Optional extras, from the `scLR/` directory:
 
 ```bash
 pip install -e ".[bam]"          # BAM-derived modalities (pysam, pyranges)
 pip install -e ".[coordination]" # Leiden module detection
-pip install -e ".[spatial]"      # HSIC / GLMM spatial tests
-pip install -e ".[velocity]"     # RNA velocity
+pip install -e ".[spatial]"      # HSIC spatial tests (splisosm)
+pip install -e ".[mofa]"         # joint_embedding(method="mofa")
+pip install -e ".[velocity]"     # RNA velocity (scvelo)
+pip install -e ".[spliceai]"     # score_motifs(method="spliceai")
 ```
 
 Optional dependencies are imported at call time and raise an
-`ImportError` naming the extra to install, so the base install stays
-light and `import sclr` pulls in neither matplotlib nor scanpy.
+`ImportError` naming the extra to install. `import sclr` loads neither
+matplotlib nor scanpy; `sclr.pl` brings in the plotting stack on first
+access.
