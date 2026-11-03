@@ -3,13 +3,14 @@
 Built on `lrdata <https://github.com/jefferyUstc/lrdata>`_:
 ``LongData`` and ``TranscriptCatalog`` are re-exported from there
 (``sclr.LongData is lrdata.LongData``); this package provides the
-analysis layer — readers, ``pp`` / ``tl`` / ``pl`` / ``bam`` / ``ext``
-functions, plus the multi-sample :func:`sclr.concat`.
+analysis layer — readers and the ``pp`` / ``tl`` / ``pl`` / ``bam`` /
+``ext`` functions; the multi-sample :func:`concat` is lrdata's as well.
 """
 
 from lrdata import (
     LongData,
     TranscriptCatalog,
+    concat,
     read_h5lr,
     read_zarr,
     write_h5lr,
@@ -17,7 +18,6 @@ from lrdata import (
 )
 
 from sclr._version import __version__
-from sclr.concat import concat
 from sclr.core.readers import (
     attach_gene_sr,
     read_flames,
