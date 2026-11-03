@@ -20,6 +20,7 @@ import pandas as pd
 from lrdata import LongData
 from scipy.stats import chi2_contingency, fisher_exact
 
+from sclr._resolvers import distinct_events
 from sclr._stats._testing import bh_fdr
 from sclr.bam._blocks import _iter_introns, aligned_blocks
 from sclr.bam._io import iter_gene_reads
@@ -59,6 +60,9 @@ def intra_read_coupling(  # noqa: PLR0913
 ) -> pd.DataFrame:
     """Test every event pair of every gene for co-splicing on the same molecule.
 
+    Events of a gene with the same inclusion and exclusion junctions are one
+    measurement and enter once, as the first in catalog order.
+
     Parameters
     ----------
     ldata
@@ -67,12 +71,13 @@ def intra_read_coupling(  # noqa: PLR0913
     sample_col
         ``ldata.obs`` column naming the BAM each cell came from.
     genes
-        Gene ids to test (default: every gene with enough events); a
-        requested gene with too few events raises.
+        Gene ids to test (default: every gene); an id not in the catalog
+        raises.
     event_types
         Event types to keep (default: all).
     min_events_per_gene
-        Genes with fewer events after filtering are skipped.
+        Genes with fewer events (one per junction set, after
+        ``event_types``) are skipped.
     min_reads_per_pair
         Minimum molecules observed on both events of a pair.
     cb_tag, ub_tag, min_mapq
@@ -253,12 +258,13 @@ def _events_by_gene(catalog, genes, event_types, min_events_per_gene) -> dict[st
     events = catalog.events
     if event_types is not None:
         events = events[events["event_type"].isin(set(event_types))]
+    events = distinct_events(events)
     out = {str(g): sub for g, sub in events.groupby("gene_id") if len(sub) >= min_events_per_gene}
     if genes is not None:
         wanted = {str(g) for g in genes}
-        missing = wanted - set(out)
-        if missing:
-            msg = f"{len(missing)} requested gene(s) have < {min_events_per_gene} events or are not in the catalog (e.g. {sorted(missing)[:3]!r})"
+        unknown = wanted - set(catalog.genes.index.astype(str))
+        if unknown:
+            msg = f"{len(unknown)} requested gene(s) are not in the catalog (e.g. {sorted(unknown)[:3]!r})"
             raise ValueError(msg)
         out = {g: sub for g, sub in out.items() if g in wanted}
     return out

@@ -3,23 +3,25 @@
 Approach
 --------
 Build a tiny synthetic catalog with **one gene G** carrying **3
-cassette exons**, which yields **3 SE events**.
+cassette exons** between constitutive ones, which yields **3 SE events**
+(an SE needs a transcript splicing its two flanking exons together, so
+the cassettes are not adjacent).
 
   Gene layout (1-based GTF inclusive):
     exon 0 :  100 - 199
     exon 1 :  300 - 399   (cassette A → event A)
-    exon 2 :  500 - 599   (cassette B → event B)
-    exon 3 :  700 - 799   (cassette C → event C)
+    exon 2 :  500 - 599
+    exon 3 :  700 - 799   (cassette B → event B)
     exon 4 :  900 - 999
+    exon 5 : 1100 - 1199  (cassette C → event C)
+    exon 6 : 1300 - 1399
 
-  Four transcripts encoding all 8 inclusion / exclusion combinations
-  (we use only the 4 we need to make every event observable):
+  Four transcripts, every event observable on every molecule:
 
-    tx_111  includes A, B, C  → all 3 cassettes in
-    tx_000  skips    A, B, C  → all 3 cassettes out
+    tx_111  includes A, B, C
+    tx_000  skips    A, B, C
     tx_110  includes A, B; skips C
     tx_001  skips A, B; includes C
-    (and so on as needed)
 
 Then we synthesize **N long reads per molecule pattern** with the
 appropriate CIGAR-N intron set, write a sorted indexed BAM, and call
@@ -52,6 +54,14 @@ from tests._fixtures.bam import write_bam
 
 CELLS = ["cell_0001-1", "cell_0002-1", "cell_0003-1"]
 RAW_BCS = ["cell_0001", "cell_0002", "cell_0003"]
+EXON_COORDS = [(100, 199), (300, 399), (500, 599), (700, 799), (900, 999), (1100, 1199), (1300, 1399)]
+# inclusion bits of cassettes A, B, C
+TX_PATTERNS = {
+    "TX_111": [0, 1, 2, 3, 4, 5, 6],
+    "TX_110": [0, 1, 2, 3, 4, 6],
+    "TX_001": [0, 2, 4, 5, 6],
+    "TX_000": [0, 2, 4, 6],
+}
 
 
 def _make_se_catalog() -> TranscriptCatalog:
@@ -60,27 +70,14 @@ def _make_se_catalog() -> TranscriptCatalog:
         {
             "chrom": ["chr1"],
             "start": [100],
-            "end": [999],
+            "end": [1399],
             "strand": ["+"],
             "biotype": ["protein_coding"],
             "name": ["G"],
         },
         index=pd.Index(["G"], name="gene_id"),
     )
-    # Four transcripts. Inclusion bits IxJxK encode (cassette A, B, C).
-    tx_patterns = {
-        "TX_111": [0, 1, 2, 3, 4],  # all exons
-        "TX_110": [0, 1, 2, 4],     # skip C
-        "TX_001": [0, 3, 4],        # skip A, B
-        "TX_000": [0, 4],           # skip all 3 cassettes
-    }
-    exon_coords = [
-        (100, 199),  # 0
-        (300, 399),  # 1 (cassette A)
-        (500, 599),  # 2 (cassette B)
-        (700, 799),  # 3 (cassette C)
-        (900, 999),  # 4
-    ]
+    tx_patterns, exon_coords = TX_PATTERNS, EXON_COORDS
     tx_rows = []
     exon_rows = []
     for tid, indices in tx_patterns.items():
@@ -202,18 +199,11 @@ def coupling_bam(tmp_path):
       - A ↔ C: ~independent
       - B ↔ C: ~independent
     """
-    exon_coords = [(100, 199), (300, 399), (500, 599), (700, 799), (900, 999)]
-    patterns = {
-        "TX_111": ([0, 1, 2, 3, 4], 60),
-        "TX_110": ([0, 1, 2, 4],    60),
-        "TX_001": ([0, 3, 4],       60),
-        "TX_000": ([0, 4],          60),
-    }
     reads = []
     umi_counter = 0
-    for tid, (indices, n) in patterns.items():
-        ref_start_0b, cigar = _cigar_for_intron_chain(indices, exon_coords)
-        for i in range(n):
+    for tid, indices in TX_PATTERNS.items():
+        ref_start_0b, cigar = _cigar_for_intron_chain(indices, EXON_COORDS)
+        for i in range(60):
             cb_raw = RAW_BCS[i % 3]
             ub = f"UMI{umi_counter:06d}"
             umi_counter += 1
@@ -318,6 +308,14 @@ class TestIntraReadCoupling:
         assert (df["event_i_type"] == "SE").all()
         assert (df["event_j_type"] == "SE").all()
 
+    def test_events_with_identical_junctions_enter_once(self, ldata_for_coupling, coupling_bam):
+        ev = ldata_for_coupling.catalog.events
+        twin = ev.iloc[[0]].rename(index=lambda i: f"{i}_twin")
+        ldata_for_coupling.catalog.events = pd.concat([ev, twin])
+        df = bam.intra_read_coupling(ldata_for_coupling, min_reads_per_pair=10)
+        tested = set(df.index.get_level_values("event_i")) | set(df.index.get_level_values("event_j"))
+        assert tested == set(ev.index)
+
     def test_genes_filter(self, ldata_for_coupling, coupling_bam):
         df = bam.intra_read_coupling(
             ldata_for_coupling,
@@ -352,11 +350,16 @@ class TestIntraReadCoupling:
     def test_unknown_gene_filter_raises(
         self, ldata_for_coupling, coupling_bam,
     ):
-        with pytest.raises(ValueError, match=r"not in the\n.*catalog|< 2 events"):
+        with pytest.raises(ValueError, match="not in the catalog"):
             bam.intra_read_coupling(
                 ldata_for_coupling,
                 genes=["NONEXISTENT_GENE"],
             )
+
+    def test_requested_gene_with_too_few_events_is_skipped(self, ldata_for_coupling, coupling_bam):
+        df = bam.intra_read_coupling(ldata_for_coupling, genes=["G"], min_events_per_gene=4,
+                                     min_reads_per_pair=10)
+        assert df.empty
 
     def test_chi2_method(self, ldata_for_coupling, coupling_bam):
         df = bam.intra_read_coupling(
@@ -489,12 +492,10 @@ def composition_bam(tmp_path):
     Every event pair is perfectly coupled over the pooled molecules, and
     nothing can move under a within-cell shuffle.
     """
-    exon_coords = [(100, 199), (300, 399), (500, 599), (700, 799), (900, 999)]
     reads = []
     umi = 0
-    for tid, indices, cb_raw in (("TX_111", [0, 1, 2, 3, 4], RAW_BCS[0]),
-                                 ("TX_000", [0, 4], RAW_BCS[1])):
-        ref_start_0b, cigar = _cigar_for_intron_chain(indices, exon_coords)
+    for tid, cb_raw in (("TX_111", RAW_BCS[0]), ("TX_000", RAW_BCS[1])):
+        ref_start_0b, cigar = _cigar_for_intron_chain(TX_PATTERNS[tid], EXON_COORDS)
         for i in range(40):
             reads.append({"name": f"{tid}_r{i:03d}", "ref_start_0based": ref_start_0b,
                                     "cigar": cigar, "cb": cb_raw, "ub": f"UMI{umi:06d}"})

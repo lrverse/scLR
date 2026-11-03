@@ -124,6 +124,14 @@ class TestComputePsi:
         finite = ~np.isnan(psi)
         assert ((psi[finite] >= 0.0) & (psi[finite] <= 1.0)).all()
 
+    def test_events_with_identical_junctions_enter_once(self, ldata_for_psi):
+        cat = ldata_for_psi.catalog
+        cat.detect_events()
+        events = cat.events
+        cat.events = pd.concat([events, events.iloc[[0]].rename(index=lambda i: f"{i}_twin")])
+        pp.compute_psi(ldata_for_psi, min_total=0)
+        assert list(ldata_for_psi.mod["event"].var_names) == list(events.index)
+
     def test_inclusion_exclusion_layers(self, ldata_for_psi):
         pp.compute_psi(ldata_for_psi, min_total=0)
         assert "inclusion" in ldata_for_psi.mod["event"].layers

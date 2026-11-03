@@ -12,6 +12,8 @@ import scipy.sparse as sp
 from anndata import AnnData
 from lrdata import EVENT_TYPES, LongData
 
+from sclr._resolvers import distinct_events
+
 
 def compute_psi(
     ldata: LongData,
@@ -25,9 +27,11 @@ def compute_psi(
     For each event, inclusion and exclusion are the per-side means of the
     counts of the junctions present in ``mod["junction"]``, and
     ``ψ = inclusion / (inclusion + exclusion)``. ψ is NaN when the total is
-    below ``min_total`` or zero. "Inclusion" is a positional label for
-    A5SS / A3SS / AF / AL / MX (the smaller-coordinate alternative), and RI
-    has no inclusion junction, so RI events are never computable here.
+    below ``min_total`` or zero. The events and their inclusion side are
+    SUPPA2's, so ψ has SUPPA2's meaning; events with the same inclusion and
+    exclusion junctions have the same ψ and enter once, as the first in
+    catalog order. RI has no inclusion junction, so RI events are never
+    computable here.
 
     Parameters
     ----------
@@ -65,7 +69,7 @@ def compute_psi(
         raise ValueError(msg)
     if cat.events is None:
         cat.detect_events()
-    events = cat.events[cat.events["event_type"].isin(requested)]
+    events = distinct_events(cat.events[cat.events["event_type"].isin(requested)])
 
     if len(events):
         inclusion, exclusion, n_incl, n_excl = _gather_inc_excl(jc, events)

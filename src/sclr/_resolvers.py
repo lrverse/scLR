@@ -22,6 +22,7 @@ from lrdata import LongData
 __all__ = [
     "dense_matrix",
     "dense_subframe",
+    "distinct_events",
     "edge_table_to_varp",
     "gene_modality",
     "mirror_obsm",
@@ -140,6 +141,21 @@ def resolve_group_labels(
         )
         raise ValueError(msg)
     return labels.astype(str).to_numpy()
+
+
+def distinct_events(events: pd.DataFrame) -> pd.DataFrame:
+    """One event per (gene, inclusion junctions, exclusion junctions), the first in catalog order.
+
+    Events with the same junctions are one junction measurement: SUPPA2 keeps
+    first / last exons that differ only in their outer end as separate AF /
+    AL events, and an A5SS at a first exon is also an AF.
+    """
+    key = pd.Series(
+        [(g, frozenset(i), frozenset(e)) for g, i, e in
+         zip(events["gene_id"], events["inclusion_junctions"], events["exclusion_junctions"], strict=True)],
+        index=events.index,
+    )
+    return events[~key.duplicated()]
 
 
 def dense_matrix(matrix) -> np.ndarray:
