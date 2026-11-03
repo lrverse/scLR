@@ -79,12 +79,12 @@ def splicing_variability(
     (``feature_id``, ``group``, ``rho``, ``statistic``, ``p_value``,
     ``p_adj``, ``n_cells``, ``n_active_transcripts``, ``converged``,
     ``significant``) and ``feature_classification`` indexed by
-    ``feature_id`` with ``classification`` (``overdispersed_global``:
-    significant in ≥ 50 % of converged groups and mean ρ > 0.1;
-    ``overdispersed_contextual``: significant in some;
-    ``sampling_like``: in none; ``untestable``: no converged group),
-    ``rho_mean``, ``rho_max``, ``n_sig_groups``, ``n_converged_groups``
-    and ``score``.
+    ``feature_id`` with ``classification`` by the breadth of significant
+    over-dispersion across the converged groups (``overdispersed_global``:
+    two or more, and at least half of them; ``overdispersed_contextual``:
+    fewer; ``sampling_like``: none; ``untestable``: no converged group), ``rho_mean``, ``rho_max``, ``n_sig_groups``,
+    ``n_converged_groups`` and ``score`` (``rho_mean`` × the significant
+    fraction).
     """
     if copy:
         ldata = ldata.copy()
@@ -151,7 +151,7 @@ def _classify(per: pd.DataFrame, tested: list[str]) -> pd.DataFrame:
     testable = n_conv > 0
     sig_frac = np.divide(n_sig, n_conv, out=np.zeros(len(idx)), where=testable)
     classification = np.select(
-        [~testable, (n_sig >= n_conv * 0.5) & (rho_mean > 0.1), n_sig > 0],
+        [~testable, (n_sig >= 2) & (n_sig >= n_conv * 0.5), n_sig > 0],
         ["untestable", "overdispersed_global", "overdispersed_contextual"],
         default="sampling_like",
     )

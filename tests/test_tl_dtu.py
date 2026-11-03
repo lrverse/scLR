@@ -115,3 +115,27 @@ class TestDTUReference:
         tl.dtu(ldata_dtu, groupby="cluster", method="chi2", reference="A")
         results = ldata_dtu.mod["gene"].uns["dtu"]["tables"]["results"]
         assert set(results.index.get_level_values("group_a")) == {"A"}
+
+
+class TestMostShiftedTranscript:
+    """Two isoforms shift by exactly opposite amounts; the effect is reported for the first."""
+
+    @staticmethod
+    def _effects(first, second):
+        from sclr.tl.dtu import _chi2_from_totals, _dtu_dirichlet_multinomial
+
+        rng = np.random.default_rng(0)
+        a = rng.multinomial(20, [first, second], size=80)
+        b = rng.multinomial(20, [second, first], size=80)
+        counts = np.vstack([a, b]).astype(float)
+        in_a = np.r_[np.ones(80, dtype=bool), np.zeros(80, dtype=bool)]
+        return (_dtu_dirichlet_multinomial(counts, in_a, ~in_a)["effect_size"],
+                _chi2_from_totals(a.sum(axis=0), b.sum(axis=0))["effect_size"])
+
+    def test_sign_follows_the_first_transcript(self):
+        dm, chi = self._effects(0.8, 0.2)
+        assert dm < 0
+        assert chi < 0
+        dm_swapped, chi_swapped = self._effects(0.2, 0.8)
+        assert dm_swapped > 0
+        assert chi_swapped > 0

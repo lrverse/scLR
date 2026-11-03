@@ -2,10 +2,16 @@
 
 The oracle is ``WGLab/SCOTCH/R/DTU.R``, ported inline.
 
-One divergence is kept on purpose: SCOTCH evaluates its per-transcript
+Two divergences are kept on purpose. SCOTCH evaluates its per-transcript
 ``[iso_i, sum(others)]`` LRT against the whole matrix's df, scLR uses the
-collapsed model's 2 df. The oracle keeps SCOTCH's df, so ``p_transcript``
-is not asserted equal; :class:`TestPerTranscriptDf` pins scLR's side.
+collapsed model's 2 df; the oracle keeps SCOTCH's df, so ``p_transcript``
+is not asserted equal and :class:`TestPerTranscriptDf` pins scLR's side.
+And SCOTCH's ``perform_mle`` runs ``optim`` L-BFGS-B on α from α = 1 with
+finite-difference gradients and never reads its convergence code, so on
+near-Multinomial data it can stop short of the maximum; scLR fits every DM
+to its maximum likelihood (``fit_dm``). The statistics are asserted equal
+where SCOTCH's optimizer converges (:class:`TestGeneLevelStatistic`), and
+scLR's likelihood is never below it (:class:`TestExactMaximum`).
 """
 
 from __future__ import annotations
@@ -152,8 +158,7 @@ class TestGeneLevelStatistic:
         res = _dtu_dirichlet_multinomial(*_stack(counts_a, counts_b))
         assert oracle is not None, f"SCOTCH reference fit failed for seed={seed}"
         assert res is not None, f"scLR fit failed for seed={seed}"
-        # Minka fixed-point vs L-BFGS-B reach the same likelihood plateau.
-        assert abs(res["statistic"] - oracle["statistic_gene"]) < 0.5
+        assert abs(res["statistic"] - oracle["statistic_gene"]) < 1e-3
         assert (res["p_value"] < 0.05) == (oracle["p_DTU_gene"] < 0.05)
 
     def test_under_20_reads_returns_none(self):
@@ -199,6 +204,18 @@ class TestEndToEndDtu:
         assert not (res.xs("G2", level="gene_id")["p_value"] < 0.05).any()
         assert "p_transcript_min" in res.columns
         assert (res["n_active_isoforms"] <= 4).all()
+
+
+class TestExactMaximum:
+    @pytest.mark.parametrize("seed", range(6))
+    def test_loglik_never_below_scotchs_optimizer(self, seed):
+        from sclr._stats._models import fit_dm
+
+        rng = np.random.default_rng(seed)
+        X = np.array([rng.multinomial(4, q) for q in rng.dirichlet([69.3, 19.8, 9.9], size=1200)], dtype=float)
+        oracle = _oracle_perform_mle(X)
+        multinomial_coef = gammaln(X.sum(axis=1) + 1).sum() - gammaln(X + 1).sum()
+        assert fit_dm(X).loglik + multinomial_coef >= -oracle["value"] - 1e-6
 
 
 class TestPerTranscriptDf:

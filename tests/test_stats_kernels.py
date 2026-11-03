@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import chi2
 
 from sclr._stats._association import (
     fisher_z_combine,
@@ -19,10 +20,12 @@ from sclr._stats._association import (
 from sclr._stats._models import (
     bb_lrt_pooled_vs_split,
     bb_neg_loglik,
+    dirichlet_multinomial_loglik,
     dm_lrt_overdispersion,
     dm_lrt_pooled_vs_split,
     fit_bb_nll,
-    fit_dm_minka,
+    fit_dm,
+    multinomial_loglik,
     rho_only,
 )
 from sclr._stats._network import classify_edges_between_conditions
@@ -41,62 +44,107 @@ class TestFDR:
         np.testing.assert_allclose(out["p_adj"], [0.02, 0.5, 0.2, 0.8], rtol=0, atol=1e-12)
 
 
+def _dm_counts(rng, pi, rho, depth, n_cells):
+    pi = np.asarray(pi, dtype=float)
+    return np.array([rng.multinomial(depth, q) for q in rng.dirichlet(pi * (1 - rho) / rho, size=n_cells)], dtype=float)
+
+
+def _grid_max_loglik(counts):
+    """Largest K = 2 DM log-likelihood over a (π, ρ) grid, the Multinomial (ρ = 0) included."""
+    best = multinomial_loglik(counts, counts.sum(axis=0) / counts.sum())
+    for rho in np.logspace(-5, -0.3, 60):
+        for q in np.linspace(0.005, 0.995, 199):
+            best = max(best, dirichlet_multinomial_loglik(counts, np.array([q, 1 - q]) * (1 - rho) / rho))
+    return best
+
+
 class TestDM:
     def test_fit_on_pure_multinomial(self):
-        """On multinomial data the log-likelihood plateaus (converged=True) and ρ → 0.
-
-        α itself grows without settling.
-        """
         rng = np.random.default_rng(0)
         p = np.array([0.5, 0.3, 0.2])
-        counts = np.array([rng.multinomial(20, p) for _ in range(200)], dtype=float)
-        alpha, conv = fit_dm_minka(counts)
-        assert conv
-        rho = 1.0 / (1.0 + alpha.sum())
-        assert rho < 0.05  # essentially Multinomial
+        fit = fit_dm(rng.multinomial(20, p, size=200).astype(float))
+        assert fit.converged
+        assert fit.rho < 0.05
+        np.testing.assert_allclose(fit.pi, p, atol=0.03)
 
     def test_fit_on_dm(self):
         rng = np.random.default_rng(0)
-        alpha_true = np.array([5.0, 3.0, 2.0])  # rho ≈ 0.091
-        counts = []
-        for _ in range(200):
-            p = rng.dirichlet(alpha_true)
-            counts.append(rng.multinomial(20, p))
-        counts = np.array(counts, dtype=float)
-        alpha, conv = fit_dm_minka(counts)
-        assert conv
-        rho = 1.0 / (1.0 + alpha.sum())
-        assert 0.05 < rho < 0.15
+        fit = fit_dm(_dm_counts(rng, [0.5, 0.3, 0.2], 1 / 11, 20, 200))
+        assert fit.converged
+        assert 0.05 < fit.rho < 0.15
+        np.testing.assert_allclose(fit.pi, [0.5, 0.3, 0.2], atol=0.05)
+
+    def test_fit_boundary_is_the_multinomial(self):
+        counts = np.tile([2.0, 1.0, 1.0], (50, 1))
+        fit = fit_dm(counts)
+        p_hat = counts.sum(axis=0) / counts.sum()
+        assert fit.rho == 0.0
+        assert fit.converged
+        np.testing.assert_array_equal(fit.pi, p_hat)
+        assert fit.loglik == multinomial_loglik(counts, p_hat)
+
+    def test_fit_ignores_an_unexpressed_column(self):
+        rng = np.random.default_rng(1)
+        counts = _dm_counts(rng, [0.6, 0.4], 0.2, 8, 300)
+        with_zero = fit_dm(np.column_stack([counts[:, 0], np.zeros(len(counts)), counts[:, 1]]))
+        assert with_zero.pi[1] == 0.0
+        assert with_zero.loglik == pytest.approx(fit_dm(counts).loglik, abs=1e-9)
+
+    def test_fit_reaches_the_maximum_on_near_multinomial_data(self):
+        rng = np.random.default_rng(0)
+        counts = _dm_counts(rng, [0.7, 0.3], 0.01, 4, 2000)
+        fit = fit_dm(counts)
+        grid = _grid_max_loglik(counts)
+        assert fit.converged
+        assert grid - 1e-9 <= fit.loglik < grid + 0.05
+
+    def test_fit_recovers_rho(self):
+        rng = np.random.default_rng(0)
+        counts = _dm_counts(rng, [0.6, 0.3, 0.1], 0.2, 6, 500)
+        fit = fit_dm(counts)
+        assert fit.converged
+        assert abs(fit.rho - 0.2) < 0.03
+        assert rho_only(counts, min_cells=10) == pytest.approx(fit.rho)
+
+    def test_fit_needs_a_count(self):
+        with pytest.raises(ValueError, match="at least one count"):
+            fit_dm(np.zeros((5, 3)))
 
     def test_lrt_rejects_dm_against_multi(self):
         rng = np.random.default_rng(0)
-        alpha_true = np.array([5.0, 3.0, 2.0])
-        counts = np.array(
-            [rng.multinomial(20, rng.dirichlet(alpha_true)) for _ in range(150)],
-            dtype=float,
-        )
-        res = dm_lrt_overdispersion(counts, min_cells=20)
+        res = dm_lrt_overdispersion(_dm_counts(rng, [0.5, 0.3, 0.2], 1 / 11, 20, 150), min_cells=20)
         assert res is not None
         assert res["p_value"] < 1e-10
 
-    def test_lrt_does_not_reject_multinomial(self):
+    def test_lrt_null_is_half_chi2_mixture(self):
         rng = np.random.default_rng(0)
-        counts = np.array(
-            [rng.multinomial(20, [0.5, 0.3, 0.2]) for _ in range(150)],
-            dtype=float,
-        )
-        res = dm_lrt_overdispersion(counts, min_cells=20)
-        assert res["p_value"] > 0.5
+        res = [
+            dm_lrt_overdispersion(rng.multinomial(4, [0.6, 0.3, 0.1], size=60).astype(float), min_cells=20)
+            for _ in range(400)
+        ]
+        p = np.array([r["p_value"] for r in res])
+        assert 0.45 < np.mean(p == 1.0) < 0.75
+        assert 0.01 < np.mean(p < 0.05) < 0.09
+        r = next(r for r in res if r["statistic"] > 0)
+        assert r["p_value"] == pytest.approx(0.5 * chi2.sf(r["statistic"], 1))
 
     def test_pooled_vs_split_distinguishes_compositions(self):
         rng = np.random.default_rng(0)
-        ca = np.array([rng.multinomial(20, [0.5, 0.3, 0.2]) for _ in range(100)], dtype=float)
-        cb = np.array([rng.multinomial(20, [0.5, 0.3, 0.2]) for _ in range(100)], dtype=float)
-        cc = np.array([rng.multinomial(20, [0.1, 0.3, 0.6]) for _ in range(100)], dtype=float)
+        ca = rng.multinomial(20, [0.5, 0.3, 0.2], size=100).astype(float)
+        cb = rng.multinomial(20, [0.5, 0.3, 0.2], size=100).astype(float)
+        cc = rng.multinomial(20, [0.1, 0.3, 0.6], size=100).astype(float)
         res_same = dm_lrt_pooled_vs_split(ca, cb)
         res_diff = dm_lrt_pooled_vs_split(ca, cc)
         assert res_same["p_value"] > 0.1
         assert res_diff["p_value"] < 1e-20
+        np.testing.assert_allclose(res_diff["pi_b"], [0.1, 0.3, 0.6], atol=0.03)
+
+    def test_pooled_vs_split_near_multinomial_matches_the_grid(self):
+        rng = np.random.default_rng(2)
+        ca, cb = _dm_counts(rng, [0.7, 0.3], 0.01, 4, 1500), _dm_counts(rng, [0.62, 0.38], 0.01, 4, 1500)
+        res = dm_lrt_pooled_vs_split(ca, cb)
+        lr_grid = 2 * (_grid_max_loglik(ca) + _grid_max_loglik(cb) - _grid_max_loglik(np.vstack([ca, cb])))
+        assert res["statistic"] == pytest.approx(lr_grid, abs=0.1)
 
     def test_rho_only_returns_none_on_small_input(self):
         assert rho_only(np.zeros((2, 3)), min_cells=10) is None

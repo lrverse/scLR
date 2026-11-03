@@ -11,7 +11,7 @@ from anndata import AnnData
 from sclr import LongData, tl
 
 
-def _make_ld(genes=("G_coord", "G_oppose", "G_switch", "G_dge_only", "G_neither")):
+def _make_ld(genes=("G_both", "G_both_down", "G_usage", "G_dge_only", "G_neither")):
     cells = ["c1", "c2", "c3"]
     obs = pd.DataFrame(index=cells)
     gene = AnnData(
@@ -44,29 +44,29 @@ class TestFourLabels:
     def _setup_full(self):
         ld = _make_ld()
         _stuff_dtu(ld, [
-            _row("G_coord", 1e-6, 0.5),
-            _row("G_oppose", 1e-6, 0.5),
-            _row("G_switch", 1e-6, 0.5),
+            _row("G_both", 1e-6, 0.5),
+            _row("G_both_down", 1e-6, 0.5),
+            _row("G_usage", 1e-6, 0.5),
             _row("G_dge_only", 0.9, 0.0),
             _row("G_neither", 0.9, 0.0),
         ])
         dge_df = pd.DataFrame([
-            _dge_row("G_coord", 2.0, 1e-6),
-            _dge_row("G_oppose", -2.0, 1e-6),
-            _dge_row("G_switch", 0.05, 0.8),
+            _dge_row("G_both", 2.0, 1e-6),
+            _dge_row("G_both_down", -2.0, 1e-6),
+            _dge_row("G_usage", 0.05, 0.8),
             _dge_row("G_dge_only", 2.0, 1e-6),
             _dge_row("G_neither", 0.05, 0.8),
         ])
         return ld, dge_df
 
-    def test_all_four_labels(self):
+    def test_all_labels(self):
         ld, dge_df = self._setup_full()
         tl.classify_dtu_vs_dge(ld, dge_df=dge_df)
         res = ld.mod["gene"].uns["dtu_vs_dge"]["tables"]["classification"]
         labels = res["label"].astype(str).droplevel(["group_a", "group_b"])
         assert labels.to_dict() == {
-            "G_coord": "coordinated", "G_oppose": "opposing",
-            "G_switch": "switch_only", "G_dge_only": "dge_only",
+            "G_both": "both", "G_both_down": "both",
+            "G_usage": "usage_only", "G_dge_only": "dge_only",
         }
 
     def test_include_nonsignificant(self):
@@ -74,14 +74,6 @@ class TestFourLabels:
         tl.classify_dtu_vs_dge(ld, dge_df=dge_df, include_nonsignificant=True)
         res = ld.mod["gene"].uns["dtu_vs_dge"]["tables"]["classification"]
         assert str(res.xs("G_neither", level="gene_id")["label"].iloc[0]) == ""
-
-    def test_direction_match_recorded(self):
-        ld, dge_df = self._setup_full()
-        tl.classify_dtu_vs_dge(ld, dge_df=dge_df)
-        res = ld.mod["gene"].uns["dtu_vs_dge"]["tables"]["classification"]
-        assert res.xs("G_coord", level="gene_id")["direction_match"].iloc[0] is True
-        assert res.xs("G_oppose", level="gene_id")["direction_match"].iloc[0] is False
-        assert res.xs("G_switch", level="gene_id")["direction_match"].iloc[0] is None
 
 
 class TestEffectSizeGuardrails:
@@ -99,7 +91,7 @@ class TestEffectSizeGuardrails:
         dge_df = pd.DataFrame([_dge_row("G_tiny", 0.05, 1e-6)])
         tl.classify_dtu_vs_dge(ld, dge_df=dge_df, min_abs_logfc=0.5)
         res = ld.mod["gene"].uns["dtu_vs_dge"]["tables"]["classification"]
-        assert str(res.iloc[0]["label"]) == "switch_only"
+        assert str(res.iloc[0]["label"]) == "usage_only"
 
 
 class TestScanpyDgePath:
@@ -130,8 +122,8 @@ class TestScanpyDgePath:
         )
         tl.classify_dtu_vs_dge(ld, dge_key="markers", dge_modality="gene")
         res = ld.mod["gene"].uns["dtu_vs_dge"]["tables"]["classification"]
-        assert str(res.xs("GENE_HIGH", level="gene_id")["label"].iloc[0]) == "coordinated"
-        assert str(res.xs("GENE_LOW", level="gene_id")["label"].iloc[0]) == "opposing"
+        assert str(res.xs("GENE_HIGH", level="gene_id")["label"].iloc[0]) == "both"
+        assert str(res.xs("GENE_LOW", level="gene_id")["label"].iloc[0]) == "both"
 
 
 class TestErrors:
@@ -141,37 +133,67 @@ class TestErrors:
 
     def test_bad_alpha_raises(self):
         ld = _make_ld()
-        _stuff_dtu(ld, [_row("G_coord", 1e-6, 0.5)])
+        _stuff_dtu(ld, [_row("G_both", 1e-6, 0.5)])
         with pytest.raises(ValueError, match="alpha"):
             tl.classify_dtu_vs_dge(ld, dge_df=pd.DataFrame(), alpha=1.5)
 
     def test_bad_dge_df_raises(self):
         ld = _make_ld()
-        _stuff_dtu(ld, [_row("G_coord", 1e-6, 0.5)])
+        _stuff_dtu(ld, [_row("G_both", 1e-6, 0.5)])
         with pytest.raises(ValueError, match="columns"):
-            tl.classify_dtu_vs_dge(ld, dge_df=pd.DataFrame({"gene_id": ["G_coord"], "logfc": [1.0]}))
+            tl.classify_dtu_vs_dge(ld, dge_df=pd.DataFrame({"gene_id": ["G_both"], "logfc": [1.0]}))
 
-    def test_dge_missing_gene_treated_as_not_observable(self):
+    def test_nothing_tested_on_both_sides_raises(self):
         ld = _make_ld()
-        _stuff_dtu(ld, [_row("G_coord", 1e-6, 0.5)])
+        _stuff_dtu(ld, [_row("G_both", 1e-6, 0.5)])
         dge_df = pd.DataFrame([_dge_row("UNRELATED", 1.0, 1e-6)])
-        with pytest.warns(UserWarning, match="no DGE record"):
+        with pytest.raises(ValueError, match="tested in both"):
             tl.classify_dtu_vs_dge(ld, dge_df=dge_df)
+
+
+class TestUntestedSide:
+    def _classify(self, dtu_rows, dge_rows):
+        ld = _make_ld()
+        _stuff_dtu(ld, dtu_rows)
+        tl.classify_dtu_vs_dge(ld, dge_df=pd.DataFrame(dge_rows), include_nonsignificant=True)
         res = ld.mod["gene"].uns["dtu_vs_dge"]["tables"]["classification"]
-        assert str(res.iloc[0]["label"]) == "switch_only"
+        return res["label"].astype(str).droplevel(["group_a", "group_b"]).to_dict()
+
+    def test_gene_without_dge_record_is_not_classified(self):
+        with pytest.warns(UserWarning, match="2 DTU-tested .* 1 of them DTU-significant"):
+            labels = self._classify(
+                [_row("G_both", 1e-6, 0.5), _row("G_usage", 1e-6, 0.5), _row("G_neither", 0.9, 0.0)],
+                [_dge_row("G_both", 2.0, 1e-6)],
+            )
+        assert labels == {"G_both": "both"}
+
+    def test_nan_dge_p_is_not_classified(self):
+        with pytest.warns(UserWarning, match="1 DTU-tested"):
+            labels = self._classify(
+                [_row("G_both", 1e-6, 0.5), _row("G_usage", 1e-6, 0.5)],
+                [_dge_row("G_both", 2.0, 1e-6), _dge_row("G_usage", 0.0, np.nan)],
+            )
+        assert labels == {"G_both": "both"}
+
+    def test_nan_dtu_p_is_not_classified(self):
+        labels = self._classify(
+            [_row("G_both", 1e-6, 0.5), _row("G_dge_only", np.nan, np.nan)],
+            [_dge_row("G_both", 2.0, 1e-6), _dge_row("G_dge_only", 2.0, 1e-6)],
+        )
+        assert labels == {"G_both": "both"}
 
 
 class TestAcceptsDieInput:
     def test_die_has_delta_pi(self):
-        ld = _make_ld(genes=("G_coord",))
-        _stuff_dtu(ld, [_row("G_coord", 1e-6, 0.5)], key="die")
-        tl.classify_dtu_vs_dge(ld, dtu_key="die", dge_df=pd.DataFrame([_dge_row("G_coord", 2.0, 1e-6)]))
+        ld = _make_ld(genes=("G_both",))
+        _stuff_dtu(ld, [_row("G_both", 1e-6, 0.5)], key="die")
+        tl.classify_dtu_vs_dge(ld, dtu_key="die", dge_df=pd.DataFrame([_dge_row("G_both", 2.0, 1e-6)]))
         res = ld.mod["gene"].uns["dtu_vs_dge"]["tables"]["classification"]
-        assert str(res.iloc[0]["label"]) == "coordinated"
+        assert str(res.iloc[0]["label"]) == "both"
 
     def test_dtu_with_effect_size_renamed(self):
-        ld = _make_ld(genes=("G_coord",))
-        _stuff_dtu(ld, [_row("G_coord", 1e-6, 0.5, col="effect_size")])
-        tl.classify_dtu_vs_dge(ld, dge_df=pd.DataFrame([_dge_row("G_coord", 2.0, 1e-6)]))
+        ld = _make_ld(genes=("G_both",))
+        _stuff_dtu(ld, [_row("G_both", 1e-6, 0.5, col="effect_size")])
+        tl.classify_dtu_vs_dge(ld, dge_df=pd.DataFrame([_dge_row("G_both", 2.0, 1e-6)]))
         res = ld.mod["gene"].uns["dtu_vs_dge"]["tables"]["classification"]
-        assert str(res.iloc[0]["label"]) == "coordinated"
+        assert str(res.iloc[0]["label"]) == "both"

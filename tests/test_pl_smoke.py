@@ -43,6 +43,12 @@ class TestVariabilityPlots:
         ax = sclr.pl.variability_heatmap(coordination_ld, top_n=15, show=False)
         assert isinstance(ax, Axes)
 
+    def test_variability_heatmap_column_order(self, coordination_ld):
+        per = coordination_ld.mod["gene"].uns["splicing_variability"]["tables"]["per_feature_group"]
+        order = sorted(per["group"].astype(str).unique(), reverse=True)
+        ax = sclr.pl.variability_heatmap(coordination_ld, top_n=15, groups=[*order, "absent"], show=False)
+        assert [t.get_text() for t in ax.get_xticklabels()] == order
+
     def test_differential_variability_volcano(self, coordination_ld):
         ax = sclr.pl.differential_variability_volcano(coordination_ld, show=False)
         assert isinstance(ax, Axes)

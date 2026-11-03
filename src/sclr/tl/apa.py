@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import Literal
 
-import numpy as np
 import pandas as pd
 from lrdata import LongData
 
@@ -22,7 +21,7 @@ from sclr._resolvers import (
     write_uns_payload,
 )
 from sclr._stats._testing import apply_bh_per_pair
-from sclr.tl.dtu import _chi2_from_totals, _dtu_dirichlet_multinomial
+from sclr.tl.dtu import _chi2_from_totals, _dtu_dirichlet_multinomial, _most_shifted
 
 __all__ = ["alt_tes_test", "alt_tss_test", "apa_test"]
 
@@ -91,7 +90,7 @@ def _composition_test(  # noqa: PLR0913
                 "statistic": res["statistic"],
                 "p_value": res["p_value"],
                 "delta_pi": res["effect_size"],
-                "top_site_id": site_ids[idx][int(np.abs(delta).argmax())],
+                "top_site_id": site_ids[idx][_most_shifted(delta)],
                 "n_sites_tested": len(idx),
                 "n_reads_a": n_a,
                 "n_reads_b": n_b,

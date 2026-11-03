@@ -100,6 +100,7 @@ def variability_heatmap(
     key: str = "splicing_variability",
     top_n: int = 40,
     features: Sequence[str] | None = None,
+    groups: Sequence[str] | None = None,
     figsize: tuple[float, float] | None = None,
     ax: Axes | None = None,
     show: bool = True,
@@ -108,7 +109,8 @@ def variability_heatmap(
 ) -> Axes | None:
     """Feature × group heatmap of ρ, rows ranked by ``rho_max``.
 
-    An asterisk marks a cell whose DM-LRT is significant after BH-FDR.
+    Only converged fits are drawn, as in the classification; an asterisk
+    marks a cell whose DM-LRT is significant after BH-FDR.
 
     Parameters
     ----------
@@ -121,6 +123,9 @@ def variability_heatmap(
         Number of features shown, ranked by ``rho_max``.
     features
         Explicit rows in this order; overrides ``top_n``.
+    groups
+        Columns in this order; groups without a fit are left out.
+        ``None`` keeps every fitted group, sorted.
     figsize, ax, show, save
         Matplotlib finalisers; ``figsize=None`` scales with the table.
     kwargs
@@ -141,11 +146,13 @@ def variability_heatmap(
         if missing:
             msg = f"features not in the classification table: {missing[:5]}"
             raise ValueError(msg)
-    sub = per[per["feature_id"].isin(rows)]
+    sub = per[per["feature_id"].isin(rows) & per["converged"]]
     if sub.empty:
         msg = f"mod['gene'].uns[{key!r}]['per_feature_group'] has no rows for the selected features."
         raise ValueError(msg)
     mat = sub.pivot_table(index="feature_id", columns="group", values="rho", aggfunc="mean").reindex(rows)
+    if groups is not None:
+        mat = mat[[g for g in groups if g in mat.columns]]
     sig = (
         sub.pivot_table(index="feature_id", columns="group", values="significant", aggfunc="any")
         .reindex_like(mat).fillna(value=False).to_numpy(dtype=bool)

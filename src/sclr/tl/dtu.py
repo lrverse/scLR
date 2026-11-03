@@ -102,8 +102,9 @@ def dtu(  # noqa: PLR0913
     ``None`` or the copy. ``ldata.mod['gene'].uns[key_added]['tables']
     ['results']`` is indexed by ``(gene_id, group_a, group_b)`` with
     ``statistic``, ``p_value``, ``p_adj`` (BH within each pair),
-    ``effect_size`` (Δπ of the most-shifted transcript, positive = up in
-    ``group_b``) and ``n_transcripts``, plus ``p_transcript_min`` /
+    ``effect_size`` (Δπ of the most-shifted transcript, the first of tied
+    ones as two isoforms always are; positive = up in ``group_b``) and
+    ``n_transcripts``, plus ``p_transcript_min`` /
     ``n_active_isoforms`` for ``"dirichlet_multinomial"`` and
     ``n_transcripts_tested`` for the summed methods.
     """
@@ -217,6 +218,12 @@ def dtu(  # noqa: PLR0913
     return ldata if copy else None
 
 
+def _most_shifted(delta: np.ndarray) -> int:
+    """Index of the largest |Δπ|; ties within rounding, as two isoforms always are, go to the first."""
+    magnitude = np.abs(delta)
+    return int(np.flatnonzero(magnitude >= magnitude.max() - 1e-12)[0])
+
+
 # ---------------------------------------------------------------------------
 # method: chi2
 # ---------------------------------------------------------------------------
@@ -248,7 +255,7 @@ def _chi2_from_totals(
     return {
         "statistic": stat,
         "p_value": pval,
-        "effect_size": float(delta[int(np.abs(delta).argmax())]),
+        "effect_size": float(delta[_most_shifted(delta)]),
     }
 
 
@@ -291,7 +298,7 @@ def _dtu_beta_binomial(
     return {
         "statistic": float(stat_sum),
         "p_value": float(chi2.sf(stat_sum, df=2 * n_tested)),
-        "effect_size": float(delta[int(np.abs(delta).argmax())]),
+        "effect_size": float(delta[_most_shifted(delta)]),
         "n_transcripts_tested": n_tested,
     }
 
@@ -313,8 +320,10 @@ def _dtu_dirichlet_multinomial(
 ) -> dict | None:
     """SCOTCH ``LRT_test`` (Hu et al. 2024, ``WGLab/SCOTCH``).
 
-    Isoforms below ``_RARE_ISOFORM_THRESHOLD`` of either group's reads are
-    pooled into an ``other`` column, each group must keep
+    Every DM is fitted to its maximum likelihood
+    (:func:`sclr._stats._models.fit_dm`), where SCOTCH's ``optim`` call
+    can stop short of it. Isoforms below ``_RARE_ISOFORM_THRESHOLD`` of
+    either group's reads are pooled into an ``other`` column, each group must keep
     ``_MIN_READS_PER_GROUP`` reads, zero-row cells are dropped, and the
     gene-level DM LRT uses χ² with ``K_post`` df. ``p_transcript_min`` is
     the smallest per-isoform ``[iso_i, rest]`` LRT p-value (2 df,
@@ -354,15 +363,8 @@ def _dtu_dirichlet_multinomial(
     stat_gene = res["statistic"]
     p_gene = float(chi2.sf(stat_gene, df=K_post))
 
-    alpha_a, alpha_b = res["alpha_a"], res["alpha_b"]
-    TU_a = alpha_a / max(alpha_a.sum(), 1e-300)
-    TU_b = alpha_b / max(alpha_b.sum(), 1e-300)
-    TU_diff = np.abs(TU_a[: K_post - 1] - TU_b[: K_post - 1])
-    if TU_diff.size == 0:
-        effect = 0.0
-    else:
-        j = int(TU_diff.argmax())
-        effect = float(TU_b[j] - TU_a[j])
+    delta = (res["pi_b"] - res["pi_a"])[: K_post - 1]
+    effect = float(delta[_most_shifted(delta)]) if delta.size else 0.0
 
     p_transcript: list[float] = []
     if K_post > 2:
@@ -444,7 +446,7 @@ def _dtu_pseudobulk_glm(
     return {
         "statistic": float(stat_sum),
         "p_value": float(chi2.sf(stat_sum, df=n_tested)),
-        "effect_size": float(delta[int(np.abs(delta).argmax())]),
+        "effect_size": float(delta[_most_shifted(delta)]),
         "n_transcripts_tested": n_tested,
     }
 

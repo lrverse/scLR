@@ -1,10 +1,7 @@
 """Cross-classify DTU against DGE per (gene, group_a, group_b).
 
-MARVEL's ``IsoSwitch`` labels (Wen et al. 2023): ``coordinated`` (both
-significant, same direction), ``opposing`` (both significant, opposite
-direction), ``switch_only`` (DTU only) and ``dge_only`` (DGE only; the
-genes MARVEL drops before labelling). Both effect sizes are oriented
-positive = up in ``group_b``.
+``usage_only`` (DTU significant, DGE not), ``dge_only`` (the reverse) and
+``both``. Both effect sizes are oriented positive = up in ``group_b``.
 """
 
 from __future__ import annotations
@@ -17,11 +14,8 @@ from lrdata import LongData
 
 from sclr._resolvers import read_uns_payload, write_uns_payload
 
-_LABELS = ("coordinated", "opposing", "switch_only", "dge_only")
-_OUT_COLS = (
-    "label", "dtu_p_adj", "dtu_delta_pi",
-    "dge_p_adj", "dge_logfc", "direction_match",
-)
+_LABELS = ("both", "usage_only", "dge_only")
+_OUT_COLS = ("label", "dtu_p_adj", "dtu_delta_pi", "dge_p_adj", "dge_logfc")
 _INDEX_COLS = ["gene_id", "group_a", "group_b"]
 
 
@@ -40,7 +34,7 @@ def classify_dtu_vs_dge(  # noqa: PLR0913
     key_added: str = "dtu_vs_dge",
     copy: bool = False,
 ) -> LongData | None:
-    """Label each DTU-tested (gene, pair) by its gene-level DGE outcome.
+    """Label each (gene, pair) tested for both usage and expression.
 
     Parameters
     ----------
@@ -78,10 +72,13 @@ def classify_dtu_vs_dge(  # noqa: PLR0913
     -------
     ``None`` or the copy. ``ldata.mod[dtu_modality].uns[key_added]
     ['tables']['classification']`` is indexed by ``(gene_id, group_a,
-    group_b)`` with ``label``, ``dtu_p_adj``, ``dtu_delta_pi``,
-    ``dge_p_adj``, ``dge_logfc`` and ``direction_match`` (``None`` unless
-    both sides are significant). DTU rows with no DGE record count as
-    not differentially expressed and trigger a warning.
+    group_b)`` with ``label`` (``usage_only`` / ``dge_only`` / ``both``,
+    ``""`` for neither), ``dtu_p_adj``, ``dtu_delta_pi``, ``dge_p_adj`` and
+    ``dge_logfc``. Only (gene, pair)s with an adjusted p on
+    both sides are labelled: a DTU-tested row without a DGE p-value (a
+    gene missing from the DGE table, or outside the ``tl.markers`` top-N)
+    is left out and counted in a warning, never labelled as unchanged in
+    expression.
     """
     if copy:
         ldata = ldata.copy()
@@ -179,7 +176,7 @@ def _classify_frame(
     min_abs_delta_pi: float,
     include_nonsignificant: bool,
 ) -> pd.DataFrame:
-    """Vectorised DTU × DGE join + 4-class labelling."""
+    """Vectorised DTU × DGE join and labelling."""
     extra_levels = [n for n in dtu_df.index.names if n not in _INDEX_COLS]
     dtu = dtu_df.reset_index()[
         _INDEX_COLS + extra_levels + ["p_adj", "delta_pi"]
@@ -202,43 +199,30 @@ def _classify_frame(
     if dge.duplicated(subset=keys).any():
         msg = "dge_df has more than one row for the same (gene_id, group pair)"
         raise ValueError(msg)
-    dge["_hit"] = True
-
-    shared = set(zip(dtu["_group_a"], dtu["_group_b"], strict=False)) & set(zip(dge["_group_a"], dge["_group_b"], strict=False))
-    if not shared:
-        msg = "the DTU and DGE tables share no group pair; check groupby and keys"
-        raise ValueError(msg)
     merged = dtu.merge(dge, on=keys, how="left")
 
-    dtu_p = merged["dtu_p_adj"].to_numpy(dtype=np.float64)
-    dtu_eff = merged["dtu_delta_pi"].to_numpy(dtype=np.float64)
-    dge_lfc = merged["dge_logfc"].to_numpy(dtype=np.float64)
-    dge_p = merged["dge_p_adj"].to_numpy(dtype=np.float64)
-    observed = merged["_hit"].notna().to_numpy()
-
-    dtu_sig = (dtu_p < alpha) & (np.abs(dtu_eff) >= min_abs_delta_pi)
-    dge_sig = observed & (dge_p < alpha) & (np.abs(dge_lfc) >= min_abs_logfc)
-    same_dir = np.sign(dtu_eff) == np.sign(dge_lfc)
-    both_sig = dtu_sig & dge_sig
-
-    merged["label"] = np.select(
-        [both_sig & same_dir, both_sig & ~same_dir, dtu_sig, dge_sig],
-        list(_LABELS),
-        default="",
-    )
-    direction = np.full(len(merged), None, dtype=object)
-    direction[both_sig] = same_dir[both_sig].tolist()
-    merged["direction_match"] = direction
-
-    n_unmatched = int((~observed).sum())
-    if n_unmatched:
+    has_dtu = merged["dtu_p_adj"].notna().to_numpy()
+    tested = has_dtu & merged["dge_p_adj"].notna().to_numpy()
+    if not tested.any():
+        msg = ("no (gene, group pair) is tested in both the DTU and the DGE table; "
+               "check groupby, the group labels and the gene ids")
+        raise ValueError(msg)
+    dtu_sig = ((merged["dtu_p_adj"] < alpha)
+               & (merged["dtu_delta_pi"].abs() >= min_abs_delta_pi)).to_numpy()
+    no_dge = has_dtu & ~tested
+    if no_dge.any():
         warnings.warn(
-            f"{n_unmatched} of {len(merged)} DTU (gene, pair) rows have no DGE "
-            "record and are scored as not differentially expressed; raise "
-            "tl.markers(n_top=...) or pass dge_df=.",
+            f"{int(no_dge.sum())} DTU-tested (gene, pair) rows, "
+            f"{int((no_dge & dtu_sig).sum())} of them DTU-significant, have no DGE "
+            "p-value and are left unclassified; raise tl.markers(n_top=...) or pass dge_df=.",
             UserWarning,
             stacklevel=3,
         )
+    merged, dtu_sig = merged[tested], dtu_sig[tested]
+
+    dge_sig = ((merged["dge_p_adj"] < alpha) & (merged["dge_logfc"].abs() >= min_abs_logfc)).to_numpy()
+    merged["label"] = np.select([dtu_sig & dge_sig, dtu_sig, dge_sig], list(_LABELS), default="")
+
     if not include_nonsignificant:
         merged = merged[merged["label"] != ""]
     res = merged.set_index(_INDEX_COLS + extra_levels)[list(_OUT_COLS)]
