@@ -17,9 +17,9 @@ from tests._fixtures.synthetic_longdata import make_synthetic_longdata
 
 
 class TestSpatialIsoformTest:
-    def test_moran_flags_spatial_gene(self):
-        # Visium-like grid: Gene0's dominant transcript flips between the
-        # top and bottom halves, so Moran's I must single it out.
+    @staticmethod
+    def _grid_ld():
+        """Visium-like grid where Gene0's dominant transcript flips between the top and bottom halves."""
         rng = np.random.default_rng(0)
         n_cells = 200
         xs = np.tile(np.arange(20), 10)
@@ -47,16 +47,34 @@ class TestSpatialIsoformTest:
             obs=pd.DataFrame(index=cells), var=tx_var,
         )
         tx.obsm["spatial"] = coords
-        ld = LongData({"gene": gene, "transcript": tx})
+        return LongData({"gene": gene, "transcript": tx})
+
+    def test_moran_flags_spatial_gene(self):
+        ld = self._grid_ld()
         sclr.tl.spatial_isoform_test(
             ld, modality="transcript", method="moran",
             n_neighbors=6, n_permutations=150, random_state=0,
             fdr_threshold=0.1,
         )
-        res = ld.mod["gene"].uns["spatial_isoform_test"]["tables"]["per_feature"]
-        gene0 = res.loc["ENSG00000000"]
+        payload = ld.mod["gene"].uns["spatial_isoform_test"]
+        assert payload["params"]["neighbors"] == "valid"
+        gene0 = payload["tables"]["per_feature"].loc["ENSG00000000"]
         assert gene0["statistic"] > 0.5
         assert gene0["p_value"] < 0.05
+
+    def test_valid_and_global_agree_when_every_cell_is_measured(self):
+        out = {}
+        for neighbors in ("valid", "global"):
+            ld = self._grid_ld()
+            sclr.tl.spatial_isoform_test(
+                ld, modality="transcript", method="moran", neighbors=neighbors,
+                n_neighbors=6, n_permutations=150, random_state=0,
+            )
+            out[neighbors] = (ld.mod["gene"].uns["spatial_isoform_test"]["tables"]["per_feature"]
+                              [["statistic", "p_value", "n_valid"]])
+        full = out["valid"].index[out["valid"]["n_valid"] == 200]
+        assert "ENSG00000000" in full
+        pd.testing.assert_frame_equal(out["valid"].loc[full], out["global"].loc[full])
 
     @staticmethod
     def _sparse_pattern_ld(seed=0, frac_measured=0.15, n_side=30):

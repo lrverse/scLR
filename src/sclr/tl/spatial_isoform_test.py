@@ -43,7 +43,7 @@ def spatial_isoform_test(  # noqa: PLR0913
     spatial_key: str = "spatial",
     layer: str | None = None,
     n_neighbors: int = 10,
-    neighbors: Literal["global", "valid"] = "global",
+    neighbors: Literal["valid", "global"] = "valid",
     min_valid_cells: int = 0,
     n_permutations: int = 1000,
     alternative: Literal["two-sided", "greater"] = "two-sided",
@@ -77,11 +77,13 @@ def spatial_isoform_test(  # noqa: PLR0913
     n_neighbors
         ``k`` of the KNN graph (moran).
     neighbors
-        ``"global"`` builds one graph over every cell and evaluates each
-        feature on the sub-graph of its non-NaN cells; ``"valid"``
-        rebuilds the graph per feature over its non-NaN cells, which
-        keeps ``k`` informative neighbours when a feature is measured in
-        few cells (moran).
+        ``"valid"`` builds the graph per feature over its non-NaN cells,
+        which keeps ``k`` informative neighbours when a feature is
+        measured in few cells, and gives NaN to a feature measured in
+        ``n_neighbors`` cells or fewer (it does not enter BH); ``"global"``
+        builds one graph over every cell and evaluates each feature on the
+        sub-graph of its non-NaN cells. The two agree when every cell
+        measures the feature (moran).
     min_valid_cells
         Features with fewer non-NaN cells get NaN and do not enter BH (moran).
     n_permutations
@@ -116,8 +118,8 @@ def spatial_isoform_test(  # noqa: PLR0913
     if method != "moran" and method not in _HSIC_METHODS:
         msg = f"method={method!r}; expected 'moran' or one of {_HSIC_METHODS}."
         raise ValueError(msg)
-    if neighbors not in ("global", "valid"):
-        msg = f"neighbors={neighbors!r}; expected 'global' or 'valid'."
+    if neighbors not in ("valid", "global"):
+        msg = f"neighbors={neighbors!r}; expected 'valid' or 'global'."
         raise ValueError(msg)
     if alternative not in ("two-sided", "greater"):
         msg = f"alternative={alternative!r}; expected 'two-sided' or 'greater'."
