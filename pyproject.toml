@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "sclr"
 dynamic = ["version"]
-description = "scverse-native, junction-first Python framework for long-read single-cell transcriptomics"
+description = "scverse-native Python framework for isoform and single-molecule analysis of long-read single-cell and spatial transcriptomics"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
@@ -38,16 +38,17 @@ dependencies = [
     "scanpy>=1.10",
     "ggplot2-python",
     "ggh4x-python",
+    "ggrepel-python",
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=7", "pytest-cov>=4", "pysam>=0.22"]
-bam = ["pyranges>=0.1", "pysam>=0.22"]
+test = ["pytest>=7", "pytest-cov>=4", "pysam>=0.22", "zstandard>=0.20"]
+bam = ["pysam>=0.22"]
 coordination = ["igraph>=0.10", "leidenalg>=0.9"]
 spatial = ["splisosm>=0.1"]
 mofa = ["mofapy2>=0.7"]
 velocity = ["scvelo>=0.3"]
-spliceai = ["spliceai>=1.3", "tensorflow>=2", "pyfaidx>=0.5", "pysam>=0.22"]
+spliceai = ["spliceai>=1.3", "setuptools<81", "tensorflow>=2", "pyfaidx>=0.5", "pysam>=0.22"]
 doc = [
     "mkdocs>=1.6",
     "mkdocs-material>=9.5",
@@ -56,6 +57,10 @@ doc = [
     "mkdocs-literate-nav>=0.6",
     "mkdocs-section-index>=0.3",
     "mkdocs-jupyter>=0.24",
+]
+dev = [
+    "sclr[test,bam,coordination,mofa,velocity,spliceai,doc]",
+    "ruff>=0.5",
 ]
 
 [project.urls]

@@ -5,8 +5,8 @@
 
 # scLR
 
-A scverse-native, junction-first Python framework for long-read
-single-cell transcriptomics.
+A scverse-native Python framework for isoform and single-molecule analysis
+of long-read single-cell and spatial transcriptomics.
 
 Built on [**lrdata**](https://github.com/jefferyUstc/lrdata): scLR
 re-exports `LongData` and `TranscriptCatalog` from there and provides

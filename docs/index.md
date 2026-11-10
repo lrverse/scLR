@@ -3,8 +3,8 @@
 <img src="_static/img/sclr_logo.svg#only-light" alt="scLR logo" align="right" width="280" markdown>
 <img src="_static/img/sclr_logo_dark.svg#only-dark" alt="scLR logo" align="right" width="280" markdown>
 
-**scLR** is a scverse-native, junction-first framework for **long-read
-single-cell transcriptomics**. It is a *downstream* analysis layer: it
+**scLR** is a scverse-native framework for **isoform and single-molecule
+analysis of long-read single-cell and spatial transcriptomics**. It is a *downstream* analysis layer: it
 consumes isoform and junction quantifications from FLAMES, IsoQuant,
 oarfish, sicelore, wf-single-cell, Scywalker and SCALPEL — plus the BAMs
 behind them — and does not do fastq → align → barcode/UMI → isoform
@@ -84,7 +84,7 @@ pip install -e lrdata/ && pip install -e ggtracks-python/ && pip install -e scLR
 Optional extras, from the `scLR/` directory:
 
 ```bash
-pip install -e ".[bam]"          # BAM-derived modalities (pysam, pyranges)
+pip install -e ".[bam]"          # BAM-derived modalities (pysam)
 pip install -e ".[coordination]" # Leiden module detection
 pip install -e ".[spatial]"      # HSIC spatial tests (splisosm)
 pip install -e ".[mofa]"         # joint_embedding(method="mofa")
