@@ -306,7 +306,6 @@ class TestEndPosition:
         assert _end_position(read, strand="-", end="5p") == 200
         assert _end_position(read, strand="+", end="3p") == 200
         assert _end_position(read, strand="-", end="3p") == 100
-        assert _end_position(read, strand=".", end="3p") == 200
 
 
 class TestValidation:
@@ -365,3 +364,129 @@ class TestAnnotatedCatalogMode:
     def test_unknown_sites_string_raises(self, ld_4cells, synthetic_bam):
         with pytest.raises(ValueError, match="sites="):
             bam.recover_tss_tes_from_bam(ld_4cells, end="5p", sites="catalog")
+
+
+# ---------------------------------------------------------------------------
+# Molecule ends, site windows, peak shape, read strand
+# ---------------------------------------------------------------------------
+
+
+def _mono_catalog(gene_strand, tx_spans, gene_span=(100, 2900)):
+    """One gene ``G`` whose transcripts are single exons at ``tx_spans``."""
+    names = [f"T{i}" for i in range(len(tx_spans))]
+    genes = pd.DataFrame({"chrom": ["chr1"], "start": [gene_span[0]], "end": [gene_span[1]],
+                          "strand": [gene_strand], "biotype": ["pc"], "name": ["G"]},
+                         index=pd.Index(["G"], name="gene_id"))
+    transcripts = pd.DataFrame({
+        "gene_id": ["G"] * len(names), "chrom": ["chr1"] * len(names),
+        "start": [a for a, _ in tx_spans], "end": [b for _, b in tx_spans], "strand": [gene_strand] * len(names),
+        "length": [b - a + 1 for a, b in tx_spans], "biotype": ["pc"] * len(names), "novel": [False] * len(names),
+    }, index=pd.Index(names, name="tx_id"))
+    exons = pd.DataFrame([{"tx_id": t, "exon_number": 1, "chrom": "chr1", "start": a, "end": b,
+                           "strand": gene_strand} for t, (a, b) in zip(names, tx_spans, strict=True)])
+    junctions = pd.DataFrame({c: pd.Series([], dtype=d) for c, d in (
+        ("chrom", str), ("start", int), ("end", int), ("strand", str), ("motif", str), ("canonical", bool),
+        ("novel", bool), ("gene_id", str), ("gene_ids_all", object), ("donor_site", int), ("acceptor_site", int))},
+        index=pd.Index([], name="junction_id"))
+    return TranscriptCatalog(genes=genes, transcripts=transcripts, exons=exons, junctions=junctions,
+                             tx2junctions=sp.csr_matrix((len(names), 0), dtype=bool))
+
+
+def _ld_one_gene(cat, bam_path):
+    obs = pd.DataFrame({"cluster": ["A"] * 4}, index=CELLS)
+    gene_ad = AnnData(X=sp.csr_matrix(np.ones((4, 1), dtype=np.float32)), obs=obs, var=pd.DataFrame(index=["G"]))
+    tx_ids = list(cat.transcripts.index)
+    tx_ad = AnnData(X=sp.csr_matrix(np.ones((4, len(tx_ids)), dtype=np.float32)), obs=obs,
+                    var=pd.DataFrame({"gene_id": ["G"] * len(tx_ids)}, index=tx_ids))
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat)
+    ld.obs["raw_barcode"] = RAW_BCS
+    ld.add_bam(str(bam_path), sample_name="sample1")
+    return ld
+
+
+def _reads(specs):
+    """``(name, start_0based, cigar, umi[, is_reverse])`` -> make_read kwargs on cell c_0001."""
+    out = []
+    for spec in specs:
+        name, start, cigar, umi = spec[:4]
+        out.append({"name": name, "ref_start_0based": start, "cigar": cigar, "cb": RAW_BCS[0], "ub": umi,
+                    "is_reverse": spec[4] if len(spec) > 4 else False})
+    return out
+
+
+class TestMoleculeEnd:
+    def test_furthest_read_toward_the_end_is_the_molecule_end(self, tmp_path):
+        # one molecule, two reads: 5' ends at 1000 and 2100 on a '+' gene; a
+        # median would report 1550, where neither read starts
+        bam_path = write_bam(tmp_path / "e1.bam", _reads([("long", 999, "1201M", "U1"), ("short", 2099, "401M", "U1")]),
+                             ref_len=REF_LEN)
+        ld = _ld_one_gene(_mono_catalog("+", [(1000, 2600)]), bam_path)
+        ad = bam.recover_tss_tes_from_bam(ld, end="5p", min_reads_per_peak=1, write=False)
+        assert ad.var["tss_position"].tolist() == [1000]
+
+    def test_minus_gene_5p_end_is_the_rightmost_read_end(self, tmp_path):
+        bam_path = write_bam(tmp_path / "e1m.bam", _reads([("long", 999, "1201M", "U1", True),
+                                                           ("short", 999, "401M", "U1", True)]), ref_len=REF_LEN)
+        ld = _ld_one_gene(_mono_catalog("-", [(1000, 2600)]), bam_path)
+        ad = bam.recover_tss_tes_from_bam(ld, end="5p", min_reads_per_peak=1, write=False)
+        assert ad.var["tss_position"].tolist() == [2200]
+
+    def test_gene_without_strand_raises(self, tmp_path):
+        bam_path = write_bam(tmp_path / "dot.bam", _reads([("r", 999, "401M", "U1")]), ref_len=REF_LEN)
+        ld = _ld_one_gene(_mono_catalog(".", [(1000, 2600)]), bam_path)
+        with pytest.raises(ValueError, match="no 5' or 3' end"):
+            bam.recover_tss_tes_from_bam(ld, end="5p", strand=None, write=False)
+
+
+class TestAnnotatedSiteWindow:
+    def test_a_cluster_wider_than_the_window_captures_all_its_starts(self, tmp_path):
+        # annotated starts 100, 140, 180: one cluster (gaps of 40 <= 50), site
+        # at its median 140; molecules starting at each annotated start all
+        # belong to it (the window runs from 75 to 205)
+        reads = [(f"r{p}_{i}", p - 1, "300M", f"U{p}{i}") for p in (100, 140, 180) for i in range(3)]
+        bam_path = write_bam(tmp_path / "tt2.bam", _reads(reads), ref_len=REF_LEN)
+        ld = _ld_one_gene(_mono_catalog("+", [(100, 900), (140, 900), (180, 900)]), bam_path)
+        ad = bam.recover_tss_tes_from_bam(ld, end="5p", sites="annotated", cluster_window=50, write=False)
+        assert ad.var["tss_position"].tolist() == [140]
+        assert (ad.var["peak_start"].iloc[0], ad.var["peak_end"].iloc[0]) == (75, 205)
+        assert int(ad.X.sum()) == 9
+        assert ad.uns["recover_metrics"].get("molecule_outside_peaks", 0) == 0
+
+    def test_listed_sites_capture_the_nearest(self, tmp_path):
+        # sites 150 and 170, radius 20: a molecule at 165 is in both windows
+        # and goes to the nearer site
+        bam_path = write_bam(tmp_path / "near.bam", _reads([("r", 164, "300M", "U1")]), ref_len=REF_LEN)
+        ld = _ld_one_gene(_mono_catalog("+", [(100, 900)]), bam_path)
+        sites = pd.DataFrame({"gene_id": ["G", "G"], "chrom": ["chr1", "chr1"], "position": [150, 170]})
+        ad = bam.recover_tss_tes_from_bam(ld, end="5p", sites=sites, cluster_window=40, write=False)
+        assert ad.var["tss_position"].tolist() == [170]
+
+
+class TestDeNovoPeaks:
+    def test_peaks_stay_within_the_window_at_any_depth(self, tmp_path):
+        # 200 molecule 3' ends spread evenly over 400 bp plus two spikes of
+        # 50: chained clustering would merge them into one 400-bp peak
+        ends = [1200 + 2 * i for i in range(200)] + [1300] * 50 + [1500] * 50
+        reads = [(f"r{i}", e - 300, "300M", f"U{i:05d}") for i, e in enumerate(ends)]
+        bam_path = write_bam(tmp_path / "tt3.bam", _reads(reads), ref_len=REF_LEN)
+        ld = _ld_one_gene(_mono_catalog("+", [(100, 1700)]), bam_path)
+        ad = bam.recover_tss_tes_from_bam(ld, end="3p", cluster_window=50, min_reads_per_peak=5, write=False)
+        var = ad.var
+        assert ((var["peak_end"] - var["peak_start"]) <= 50).all()
+        assert {1300, 1500} <= set(var["tes_position"].astype(int))
+        spikes = var[var["tes_position"].isin([1300, 1500])]
+        assert (spikes["n_supporting_reads"] >= 50).all()
+
+
+class TestReadStrand:
+    def test_antisense_reads_call_no_peaks(self, tmp_path):
+        # reverse-mapped reads ending inside a '+' gene's body: their right
+        # end is not this gene's 3' end
+        reads = [(f"as{i}", 1499, "301M", f"A{i}", True) for i in range(6)]
+        bam_path = write_bam(tmp_path / "e2.bam", _reads(reads), ref_len=REF_LEN)
+        ld = _ld_one_gene(_mono_catalog("+", [(1000, 2600)]), bam_path)
+        ad = bam.recover_tss_tes_from_bam(ld, end="3p", write=False)
+        assert ad.n_vars == 0
+        assert ad.uns["recover_metrics"]["reads_wrong_strand"] == 6
+        ad = bam.recover_tss_tes_from_bam(ld, end="3p", strand=None, write=False)
+        assert ad.var["tes_position"].tolist() == [1800]

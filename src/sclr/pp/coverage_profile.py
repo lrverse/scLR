@@ -91,7 +91,7 @@ def coverage_profile(
     tally: dict[str, int] = {}
     ctx = resolve_bam_context(ldata, sample_col=sample_col)
     reads = iter_gene_reads(
-        ctx, loci, cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq, dedupe_umi=False, metrics=tally,
+        ctx, loci, strand=None, cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq, metrics=tally,
     )
     for locus, locus_reads in groupby(reads, key=itemgetter(0)):
         _accumulate_cluster(

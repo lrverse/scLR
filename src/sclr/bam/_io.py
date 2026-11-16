@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass, field
+from operator import itemgetter
 from pathlib import Path
+from typing import Literal, TypeVar
 
+import numpy as np
 import pandas as pd
 
 from sclr.bam._pysam import require_pysam
+
+T = TypeVar("T")
 
 
 def build_chrom_map(
@@ -167,18 +173,59 @@ def iter_reads(
         yield read, cell, umi
 
 
+#: Read orientation relative to the transcript: ``"forward"`` (the read lies on
+#: the transcript's strand — oriented long reads), ``"reverse"`` (it lies on
+#: the opposite strand) or ``None`` (unoriented reads; both strands kept).
+ReadStrand = Literal["forward", "reverse"] | None
+
+
+def check_read_strand(strand: ReadStrand) -> None:
+    """Raise unless ``strand`` is ``"forward"``, ``"reverse"`` or ``None``."""
+    if strand not in ("forward", "reverse", None):
+        msg = f"strand={strand!r}; expected 'forward', 'reverse' or None"
+        raise ValueError(msg)
+
+
+def require_gene_strands(genes: pd.DataFrame, *, reason: str) -> None:
+    """Raise unless every gene of ``genes`` has a ``+`` or ``-`` strand; ``reason`` says why it is needed."""
+    if "strand" not in genes.columns:
+        msg = f"the genes table has no 'strand' column: {reason}"
+        raise ValueError(msg)
+    bad = ~genes["strand"].astype(str).isin(["+", "-"]).to_numpy()
+    if bad.any():
+        msg = (f"{int(bad.sum())} gene(s) have no '+'/'-' strand (e.g. {list(genes.index[bad][:3])!r}): {reason}. "
+               "Leave them out, e.g. genes=catalog.genes.index[catalog.genes['strand'].isin(['+', '-'])]")
+        raise ValueError(msg)
+
+
+def _gene_wants_reverse(genes: pd.DataFrame, strand: ReadStrand) -> np.ndarray | None:
+    """Per gene, whether its reads must be reverse-mapped; ``None`` keeps both strands."""
+    check_read_strand(strand)
+    if strand is None:
+        return None
+    require_gene_strands(genes, reason="their reads cannot be told from an antisense gene's (strand=None keeps both strands)")
+    gene_strand = genes["strand"].astype(str).to_numpy()
+    return (gene_strand == "-") if strand == "forward" else (gene_strand == "+")
+
+
 def iter_gene_reads(
     ctx,
     genes: pd.DataFrame,
     *,
+    strand: ReadStrand,
     cb_tag: str = "CB",
     ub_tag: str = "UB",
     min_mapq: int = 0,
-    dedupe_umi: bool = True,
     drop_no_umi: bool = False,
     metrics: dict[str, int] | None = None,
 ) -> Iterator[tuple[str, object, str, str]]:
-    """Yield ``(gene_id, read, cell_name, umi)`` over each gene's locus in every BAM of ``ctx``.
+    """Yield ``(gene_id, read, cell_name, umi)`` for the reads over each gene's locus, gene by gene.
+
+    A gene's reads come out together — those of each BAM of ``ctx`` in
+    turn, each in file order — and the genes in the order of ``genes``, so
+    grouping on the gene id gives one group per gene. A read overlapping
+    several loci is yielded once per locus. Every BAM is opened once, for
+    the whole walk.
 
     Parameters
     ----------
@@ -187,37 +234,74 @@ def iter_gene_reads(
         barcode map.
     genes
         Indexed by gene id with ``chrom`` / ``start`` / ``end`` (1-based
-        inclusive). A gene whose chromosome has no contig in a BAM is
-        skipped and counted under ``metrics["gene_chrom_unmapped:<chrom>"]``.
+        inclusive) and, unless ``strand`` is ``None``, ``strand``. A gene
+        whose chromosome has no contig in a BAM is skipped there and
+        counted under ``metrics["gene_chrom_unmapped:<chrom>"]``.
+    strand
+        Orientation of a gene's reads relative to it (``ReadStrand``).
+        ``"forward"`` keeps the reads aligned to the gene's strand,
+        ``"reverse"`` those on the opposite strand, ``None`` both; the
+        others are counted under ``metrics["reads_wrong_strand"]``.
     cb_tag, ub_tag, min_mapq, drop_no_umi, metrics
         As for :func:`iter_reads`.
-    dedupe_umi
-        Yield only the first read of each (gene, cell, UMI) and count the
-        rest under ``metrics["reads_umi_dup"]``; reads without a UMI are
-        never collapsed.
     """
     m = metrics if metrics is not None else {}
+    want_reverse = _gene_wants_reverse(genes, strand)
     gene_ids = genes.index.astype(str)
     chroms = genes["chrom"].astype(str).to_numpy()
     starts = genes["start"].astype(int).to_numpy()
     ends = genes["end"].astype(int).to_numpy()
-    for path in ctx.paths:
-        bc_map = ctx.bc_map_for(path)
-        with open_bam(path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
-            chrom_map = bh.chrom_map(set(chroms))
-            for gene_id, chrom, start, end in zip(gene_ids, chroms, starts, ends, strict=False):
-                bam_chrom = chrom_map.get(chrom)
+    with ExitStack() as stack:
+        bams = []
+        for path in ctx.paths:
+            bh = stack.enter_context(open_bam(path, cb_tag=cb_tag, ub_tag=ub_tag))
+            bams.append((bh, ctx.bc_map_for(path), bh.chrom_map(set(chroms))))
+        for k, (gene_id, chrom, start, end) in enumerate(zip(gene_ids, chroms, starts, ends, strict=True)):
+            reverse = None if want_reverse is None else bool(want_reverse[k])
+            for bh, bc_map, chrom_map in bams:
+                bam_chrom = chrom_map[chrom]
                 if bam_chrom is None:
                     _bump(m, f"gene_chrom_unmapped:{chrom}")
                     continue
-                seen: set[tuple[str, str]] = set()
-                for read, cell, umi in iter_reads(
-                    bh, bam_bc_to_cell=bc_map, region=(bam_chrom, max(0, start - 1), end),
-                    min_mapq=min_mapq, drop_no_umi=drop_no_umi, metrics=metrics,
-                ):
-                    if dedupe_umi and umi:
-                        if (cell, umi) in seen:
-                            _bump(m, "reads_umi_dup")
-                            continue
-                        seen.add((cell, umi))
+                for read, cell, umi in iter_reads(bh, bam_bc_to_cell=bc_map, region=(bam_chrom, max(0, start - 1), end),
+                                                  min_mapq=min_mapq, drop_no_umi=drop_no_umi, metrics=m):
+                    if reverse is not None and read.is_reverse != reverse:
+                        _bump(m, "reads_wrong_strand")
+                        continue
                     yield gene_id, read, cell, umi
+
+
+def collapse_umis(
+    reads: Iterable[tuple[str, object, str, str]],
+    extract: Callable[[object], T],
+    *,
+    metrics: dict[str, int] | None = None,
+) -> list[tuple[str, str, T]]:
+    """One ``(cell_name, umi, extract(read))`` per molecule of one gene's reads.
+
+    ``reads`` are one gene's ``(gene_id, read, cell_name, umi)``, as
+    :func:`iter_gene_reads` yields them. A (cell, UMI) is represented by its
+    read with the longest reference span — the first of them on a tie —
+    and only what ``extract`` takes from that read is held, so the reads
+    are walked once and none is kept. The molecules come in the file order
+    of their reads; a read without a UMI is a molecule of its own. The
+    reads collapsed away are counted under ``metrics["reads_umi_dup"]``.
+    """
+    m = metrics if metrics is not None else {}
+    kept: dict[tuple[str, str], list] = {}            # (cell, umi) -> [span, position, extract]
+    alone: list[tuple] = []                           # reads without a UMI: (position, cell, umi, extract)
+    for pos, (_gene, read, cell, umi) in enumerate(reads):
+        if not umi:
+            alone.append((pos, cell, umi, extract(read)))
+            continue
+        span = read.reference_end - read.reference_start
+        best = kept.get((cell, umi))
+        if best is None:
+            kept[(cell, umi)] = [span, pos, extract(read)]
+            continue
+        _bump(m, "reads_umi_dup")
+        if span > best[0]:
+            best[:] = (span, pos, extract(read))
+    found = [(pos, cell, umi, x) for (cell, umi), (_span, pos, x) in kept.items()] + alone
+    found.sort(key=itemgetter(0))
+    return [(cell, umi, x) for _pos, cell, umi, x in found]

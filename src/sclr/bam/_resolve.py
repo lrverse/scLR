@@ -109,10 +109,10 @@ def resolve_bam_context(
 
 
 def resolve_gene_ids(catalog, genes: Sequence[str] | None) -> list[str]:
-    """Every catalog gene id, or ``genes`` checked against the catalog."""
+    """Every catalog gene id, or ``genes`` checked against the catalog, each once (a gene walked twice would count twice)."""
     if genes is None:
         return [str(g) for g in catalog.genes.index]
-    gene_list = [str(g) for g in genes]
+    gene_list = list(dict.fromkeys(str(g) for g in genes))
     unknown = [g for g in gene_list if g not in catalog.genes.index]
     if unknown:
         msg = f"{len(unknown)} unknown gene_id(s) (first: {unknown[:3]!r})"

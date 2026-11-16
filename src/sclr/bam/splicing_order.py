@@ -21,6 +21,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from itertools import groupby
+from operator import itemgetter
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -29,7 +32,7 @@ from scipy.stats import binomtest
 
 from sclr._stats._testing import bh_fdr
 from sclr.bam._blocks import _iter_introns
-from sclr.bam._io import iter_gene_reads
+from sclr.bam._io import check_read_strand, collapse_umis, iter_gene_reads
 from sclr.bam._payload import write_pair_payload
 from sclr.bam._pysam import require_pysam
 from sclr.bam._resolve import resolve_bam_context
@@ -53,6 +56,7 @@ def splicing_order(  # noqa: PLR0913
     min_mapq: int = 0,
     min_intron_size: int = 30,
     min_spliced_fraction: float = 0.5,
+    strand: Literal["forward", "reverse"] | None = "forward",
     key_added: str = "splicing_order",
     write: bool = True,
 ) -> pd.DataFrame:
@@ -85,7 +89,15 @@ def splicing_order(  # noqa: PLR0913
         what keeps a minor isoform's intron — spliced by few molecules,
         fully retained by the unspliced ones — out of the order; ``0.0``
         keeps every intron. Ranks (``intron_*_order``) are over the kept
-        introns.
+        introns. A catalog junction shared by several genes enters only
+        the pairs of its first gene (``catalog.junctions["gene_id"]``).
+    strand
+        Orientation of the reads relative to their transcript: ``"forward"``
+        keeps the reads aligned to the gene's strand (oriented long reads),
+        ``"reverse"`` those on the opposite strand, ``None`` both
+        (unoriented reads — an antisense gene's reads then count as
+        retaining every intron they run through). One read per molecule
+        enters: the one with the longest reference span.
     key_added, write
         Write the payload to ``ldata.uns[key_added]``.
 
@@ -108,6 +120,7 @@ def splicing_order(  # noqa: PLR0913
     if not 0.0 <= min_spliced_fraction <= 1.0:
         msg = f"min_spliced_fraction={min_spliced_fraction}; must be in [0, 1]"
         raise ValueError(msg)
+    check_read_strand(strand)
     require_pysam()
     if ldata.catalog is None:
         msg = "ldata has no catalog; assign TranscriptCatalog.from_gtf(...) to ldata.catalog"
@@ -115,25 +128,24 @@ def splicing_order(  # noqa: PLR0913
     cat = ldata.catalog
     gene_introns = _gene_intron_lists(cat, genes=genes, min_intron_size=min_intron_size)
     params = {"genes": genes, "min_reads_per_pair": min_reads_per_pair, "min_informative_per_pair": min_informative_per_pair,
-                  "cb_tag": cb_tag, "ub_tag": ub_tag, "min_mapq": min_mapq, "min_intron_size": min_intron_size,
-                  "min_spliced_fraction": min_spliced_fraction}
+              "cb_tag": cb_tag, "ub_tag": ub_tag, "min_mapq": min_mapq, "min_intron_size": min_intron_size,
+              "min_spliced_fraction": min_spliced_fraction, "strand": strand}
 
     rows: list[dict] = []
     metrics: dict[str, int] = defaultdict(int)
     if gene_introns:
         ctx = resolve_bam_context(ldata, sample_col=sample_col)
-        isets: dict[str, list[set]] = defaultdict(list)
-        spans: dict[str, list[tuple[int, int]]] = defaultdict(list)
-        for gene_id, read, _cell, _umi in iter_gene_reads(
-            ctx, cat.genes.loc[list(gene_introns)], cb_tag=cb_tag, ub_tag=ub_tag,
-            min_mapq=min_mapq, dedupe_umi=True, drop_no_umi=True, metrics=metrics,
-        ):
-            isets[gene_id].append(set(_iter_introns(read, min_intron_size)))
-            spans[gene_id].append((int(read.reference_start), int(read.reference_end)))
-            metrics["reads_kept"] += 1
-        for gene_id, info in gene_introns.items():
-            rows.extend(_pair_rows(gene_id, info, isets[gene_id], spans[gene_id],
-                                   min_reads_per_pair=min_reads_per_pair,
+
+        def molecule(read) -> tuple[set, tuple[int, int]]:
+            return set(_iter_introns(read, min_intron_size)), (int(read.reference_start), int(read.reference_end))
+
+        reads = iter_gene_reads(ctx, cat.genes.loc[list(gene_introns)], strand=strand, cb_tag=cb_tag, ub_tag=ub_tag,
+                                min_mapq=min_mapq, drop_no_umi=True, metrics=metrics)
+        for gene_id, gene_reads in groupby(reads, key=itemgetter(0)):
+            mols = collapse_umis(gene_reads, molecule, metrics=metrics)
+            metrics["reads_kept"] += len(mols)
+            rows.extend(_pair_rows(gene_id, gene_introns[gene_id], [m[0] for _c, _u, m in mols],
+                                   [m[1] for _c, _u, m in mols], min_reads_per_pair=min_reads_per_pair,
                                    min_informative_per_pair=min_informative_per_pair,
                                    min_spliced_fraction=min_spliced_fraction))
 

@@ -6,9 +6,9 @@ aligned blocks overlap; CIGAR ``N`` gaps are not counted.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeVar
 
 import ggplot2_py as gg
 import numpy as np
@@ -24,9 +24,11 @@ from ggtracks import (
 from lrdata import LongData
 
 from sclr.bam import aligned_blocks, require_pysam, resolve_bam_context
-from sclr.bam._io import iter_gene_reads
+from sclr.bam._io import collapse_umis, iter_gene_reads
 from sclr.pl._coords import mapper_from_gene
 from sclr.pl._utils import get_obs_column, ordered_categories
+
+T = TypeVar("T")
 
 Normalize = Literal["cpm", "max"] | None
 
@@ -49,20 +51,22 @@ def track_labels(ldata: LongData, *, groupby: str | None, sample_col: str) -> pd
     return pd.Series(pd.Categorical(values, categories=order), index=values.index)
 
 
-def iter_track_reads(
+def iter_track_molecules(
     ldata: LongData,
     gene: str,
     mapper: GenomicMapper,
     labels: pd.Series,
     *,
+    extract: Callable[[object], T],
     sample_col: str,
     cb_tag: str,
     ub_tag: str,
     min_mapq: int,
-) -> Iterator[tuple[str, object]]:
-    """Yield ``(track, read)`` for every molecule of a labelled cell over the mapper's extent.
+) -> Iterator[tuple[str, T]]:
+    """Yield ``(track, extract(read))`` for every molecule of a labelled cell over the mapper's extent.
 
-    One read per cell × UMI, drawn from every BAM of ``ldata``.
+    A molecule (cell × UMI, from every BAM of ``ldata``) is its read with
+    the longest reference span.
     """
     ctx = resolve_bam_context(ldata, sample_col=sample_col)
     g_start, g_end = mapper.genomic_extent
@@ -71,10 +75,12 @@ def iter_track_reads(
         index=[gene],
     )
     label_of = labels.astype(str).to_dict()
-    for _, read, cell, _ in iter_gene_reads(ctx, locus, cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq):
+    # a coverage track shows every read over the locus, as a genome browser does
+    reads = iter_gene_reads(ctx, locus, strand=None, cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq)
+    for cell, _umi, x in collapse_umis(reads, extract):
         track = label_of.get(cell)
         if track is not None:
-            yield track, read
+            yield track, x
 
 
 def coverage_frame(
@@ -98,11 +104,12 @@ def coverage_frame(
     edges = np.linspace(*mapper.display_extent, n_bins + 1)
     g_start, g_end = mapper.genomic_extent
     diff = {str(track): np.zeros(n_bins + 1) for track in labels.cat.categories}
-    for track, read in iter_track_reads(ldata, gene, mapper, labels, sample_col=sample_col,
-                                        cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq):
+    for track, read_blocks in iter_track_molecules(ldata, gene, mapper, labels, extract=aligned_blocks,
+                                                   sample_col=sample_col, cb_tag=cb_tag, ub_tag=ub_tag,
+                                                   min_mapq=min_mapq):
         # 1-based half-open blocks inside the extent; the molecule counts once in
         # every display bin one of its blocks intersects
-        blocks = np.asarray(aligned_blocks(read), dtype=float).reshape(-1, 2) + 1.0
+        blocks = np.asarray(read_blocks, dtype=float).reshape(-1, 2) + 1.0
         blocks = blocks[(blocks[:, 1] > g_start) & (blocks[:, 0] < g_end)]
         if not len(blocks):
             continue

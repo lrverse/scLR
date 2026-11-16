@@ -35,6 +35,11 @@ def aligned_blocks(read, *, min_intron_size: int = 1) -> list[tuple[int, int]]:
     return blocks
 
 
+def _read_structure(read, min_intron_size: int) -> tuple[frozenset[tuple[int, int]], int, int]:
+    """``(introns, first, last)``: the read's introns (see :func:`_iter_introns`) and its first and last aligned base, 1-based."""
+    return frozenset(_iter_introns(read, min_intron_size)), read.reference_start + 1, read.reference_end
+
+
 def _iter_introns(read, min_intron_size: int) -> Iterator[tuple[int, int]]:
     """``(start, end)`` of each ``N`` skip of at least ``min_intron_size`` bases, 1-based inclusive."""
     cigar = read.cigartuples

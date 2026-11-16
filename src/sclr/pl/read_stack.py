@@ -6,6 +6,7 @@ on CIGAR ``N``; a ``D`` deletion stays inside its block.
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -26,7 +27,7 @@ from lrdata import LongData
 
 from sclr.bam import aligned_blocks, require_pysam
 from sclr.pl._coords import mapper_from_gene
-from sclr.pl.coverage import iter_track_reads, track_labels
+from sclr.pl.coverage import iter_track_molecules, track_labels
 
 ClusterBy = Literal["intron_chain", "tss", "polya", "none"]
 _READ_COLUMNS = ["blocks", "intron_chain", "tss", "polya"]
@@ -100,9 +101,10 @@ def read_stack(  # noqa: PLR0913
 
     labels = track_labels(ldata, groupby=groupby, sample_col=sample_col)
     records: dict[str, list[tuple]] = {str(track): [] for track in labels.cat.categories}
-    for track, read in iter_track_reads(ldata, gene, mapper, labels, sample_col=sample_col,
-                                        cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq):
-        record = _read_record(read, min_intron_size=min_intron_size)
+    for track, record in iter_track_molecules(ldata, gene, mapper, labels,
+                                              extract=partial(_read_record, min_intron_size=min_intron_size),
+                                              sample_col=sample_col, cb_tag=cb_tag, ub_tag=ub_tag,
+                                              min_mapq=min_mapq):
         if record is not None:
             records[track].append(record)
     reads_per_label: dict[str, pd.DataFrame] = {}

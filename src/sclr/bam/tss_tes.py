@@ -1,16 +1,21 @@
 """Per-(cell, TSS-or-TES peak) molecule counts from an upstream BAM.
 
-Each molecule's 5' (or 3') end is the median over its reads of the
-strand-appropriate alignment end; peaks are called de novo by greedy
-clustering or assigned to annotated sites. The 5' end of a 3'-anchored
-library (10x, Visium) is a truncation point, so use ``sites="annotated"``
-for ``end="5p"`` on such data.
+Each molecule's 5' (or 3') end is the furthest that any of its reads
+reaches toward that end of the gene: the reads of one UMI are copies of
+one cDNA, and a read can stop short of its molecule's ends but not run
+past them. Peaks are called de novo, densest first, each holding the ends
+within ``cluster_window // 2`` bases of its position, or molecules are
+assigned to annotated sites. The 5' end of a 3'-anchored library (10x,
+Visium) is a truncation point, so use ``sites="annotated"`` for
+``end="5p"`` on such data.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from itertools import groupby
+from operator import itemgetter
 from typing import Literal
 
 import numpy as np
@@ -19,7 +24,7 @@ import scipy.sparse as sp
 from anndata import AnnData
 from lrdata import LongData
 
-from sclr.bam._io import iter_gene_reads
+from sclr.bam._io import check_read_strand, iter_gene_reads, require_gene_strands
 from sclr.bam._pysam import require_pysam
 from sclr.bam._resolve import resolve_bam_context, resolve_gene_ids
 from sclr.bam.apa import _proportion_within_gene
@@ -48,6 +53,7 @@ def recover_tss_tes_from_bam(  # noqa: PLR0913
     ub_tag: str = "UB",
     min_mapq: int = 0,
     genes: Sequence[str] | None = None,
+    strand: Literal["forward", "reverse"] | None = "forward",
     write: bool = True,
 ) -> AnnData:
     """Count molecules per transcript-end peak and build ``mod["tss"]`` / ``mod["tes"]``.
@@ -61,17 +67,25 @@ def recover_tss_tes_from_bam(  # noqa: PLR0913
         ``ldata.obs`` column naming the BAM each cell came from.
     end
         ``"5p"`` recovers transcription start sites into ``mod["tss"]``,
-        ``"3p"`` transcription end sites into ``mod["tes"]``. The genomic
-        end is chosen from the gene's strand, not the read's orientation.
+        ``"3p"`` transcription end sites into ``mod["tes"]``. Which genomic
+        end that is follows the gene's strand; a gene without a ``+`` /
+        ``-`` strand raises.
     sites
-        ``None`` calls peaks de novo. A DataFrame with ``gene_id`` /
-        ``chrom`` / ``position`` (1-based) assigns molecules to the
-        nearest listed site of their gene within ``cluster_window``;
-        ``"annotated"`` builds that table from the catalog's transcript
-        starts (or ends), clustered within ``cluster_window``.
+        ``None`` calls peaks de novo: the position with the most molecule
+        ends within ``cluster_window // 2`` bases either side is a peak
+        holding those ends, and the densest such window of the remaining
+        ends is the next, while one holds ``min_reads_per_peak``. A DataFrame with ``gene_id`` /
+        ``chrom`` / ``position`` (1-based) assigns each molecule to the
+        nearest listed site of its gene within ``cluster_window // 2``.
+        ``"annotated"`` builds the sites from the catalog's transcript
+        starts (or ends): starts no more than ``cluster_window`` apart are
+        one site, placed at their median, and capture the molecules from
+        ``cluster_window // 2`` before the first start to as far after the
+        last.
     cluster_window
-        Maximum gap (bp) between consecutive molecule ends in one de novo
-        peak, or the capture radius of an annotated site.
+        Twice the capture radius (bp): a de novo peak or a listed site takes
+        the ends within ``cluster_window // 2`` bases of its position, an
+        annotated site those within that distance of its starts.
     min_reads_per_peak
         Minimum molecules per de novo peak; annotated sites are kept at any support.
     min_reads_per_umi
@@ -80,6 +94,12 @@ def recover_tss_tes_from_bam(  # noqa: PLR0913
         BAM tags and MAPQ floor.
     genes
         Catalog gene ids to process (default: all).
+    strand
+        Orientation of the reads relative to their transcript: ``"forward"``
+        keeps the reads aligned to the gene's strand (oriented long reads),
+        ``"reverse"`` those on the opposite strand, ``None`` both
+        (unoriented reads — an antisense gene's reads then end in this
+        gene's peaks).
     write
         Attach the result as ``ldata.mod["tss"]`` / ``["tes"]``.
 
@@ -106,6 +126,10 @@ def recover_tss_tes_from_bam(  # noqa: PLR0913
     key = "tss" if end == "5p" else "tes"
     gene_list = resolve_gene_ids(cat, genes)
 
+    check_read_strand(strand)
+    genes_df = cat.genes.loc[gene_list]
+    require_gene_strands(genes_df, reason="such a gene has no 5' or 3' end")
+    half = cluster_window // 2
     if isinstance(sites, str):
         if sites != "annotated":
             msg = f"sites={sites!r}; expected a DataFrame, the string 'annotated', or None"
@@ -116,40 +140,45 @@ def recover_tss_tes_from_bam(  # noqa: PLR0913
         if missing:
             msg = f"annotated `sites` is missing column(s) {missing!r}"
             raise ValueError(msg)
+        position = sites["position"].astype(int)
+        sites = sites.assign(window_start=position - half, window_end=position + half)
 
     ctx = resolve_bam_context(ldata, sample_col=sample_col)
-    genes_df = cat.genes.loc[gene_list]
     strand_of = genes_df["strand"].astype(str).to_dict()
     chrom_of = genes_df["chrom"].astype(str).to_dict()
     metrics: dict[str, int] = defaultdict(int)
 
-    # (gene, cell, UMI) -> end positions of its reads
-    positions: dict[str, dict[tuple[str, str], list[int]]] = defaultdict(lambda: defaultdict(list))
-    for gene_id, read, cell, umi in iter_gene_reads(
-        ctx, genes_df, cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq,
-        dedupe_umi=False, drop_no_umi=True, metrics=metrics,
-    ):
-        positions[gene_id][(cell, umi)].append(_end_position(read, strand=strand_of[gene_id], end=end))
-        metrics["reads_kept"] += 1
-
     pos_col, dist_col = f"{key}_position", f"distance_to_annotated_{key}"
     rows, cols, data, var_records = [], [], [], []
-    for gene_id in gene_list:
+    reads = iter_gene_reads(ctx, genes_df, strand=strand, cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq,
+                            drop_no_umi=True, metrics=metrics)
+    for gene_id, gene_reads in groupby(reads, key=itemgetter(0)):
+        chrom, gene_strand = chrom_of[gene_id], strand_of[gene_id]
+        # the molecule's end is its read reaching furthest toward that end of the gene
+        furthest = min if _end_is_left(gene_strand, end) else max
+        molecules: dict[tuple[str, str], list[int]] = {}       # (cell, UMI) -> [reads, furthest end]
+        for _gene, read, cell, umi in gene_reads:
+            pos = _end_position(read, strand=gene_strand, end=end)
+            mol = molecules.get((cell, umi))
+            if mol is None:
+                molecules[(cell, umi)] = [1, pos]
+            else:
+                mol[0] += 1
+                mol[1] = furthest(mol[1], pos)
+        metrics["reads_kept"] += sum(n for n, _p in molecules.values())
         consensus: list[tuple[str, int]] = []
-        for (cell, _umi), ends in positions.get(gene_id, {}).items():
-            if len(ends) < min_reads_per_umi:
+        for (cell, _umi), (n_reads, pos) in molecules.items():
+            if n_reads < min_reads_per_umi:
                 metrics["umi_below_min_reads"] += 1
             else:
-                consensus.append((cell, int(np.median(ends))))
+                consensus.append((cell, pos))
         if not consensus:
             continue
-        chrom, strand = chrom_of[gene_id], strand_of[gene_id]
         annotated = _annotated_end_positions(cat, gene_id, end=end)
         if sites is None:
-            peaks = _greedy_peaks([p for _, p in consensus], cluster_window=cluster_window,
-                                  min_reads_per_peak=min_reads_per_peak)
+            peaks = _call_peaks([p for _, p in consensus], half=half, min_reads_per_peak=min_reads_per_peak)
         else:
-            peaks = _annotated_peaks_for_gene(sites, gene_id, cluster_window=cluster_window)
+            peaks = _site_peaks(sites, gene_id)
         per_peak: list[dict[str, int]] = [defaultdict(int) for _ in peaks]
         for cell, pos in consensus:
             k = _assign_to_peak(pos, peaks)
@@ -162,8 +191,8 @@ def recover_tss_tes_from_bam(  # noqa: PLR0913
                 continue
             col = len(var_records)
             var_records.append({
-                "site_id": f"{gene_id}:{key}:{peak['center']}:{strand}",
-                "gene_id": gene_id, "chrom": chrom, pos_col: int(peak["center"]), "strand": strand,
+                "site_id": f"{gene_id}:{key}:{peak['center']}:{gene_strand}",
+                "gene_id": gene_id, "chrom": chrom, pos_col: int(peak["center"]), "strand": gene_strand,
                 "peak_start": int(peak["start"]), "peak_end": int(peak["end"]),
                 "n_supporting_reads": int(sum(cell_counts.values())),
                 dist_col: _nearest_distance(peak["center"], annotated),
@@ -193,7 +222,14 @@ def recover_tss_tes_from_bam(  # noqa: PLR0913
 
 
 def _catalog_sites_table(catalog, gene_list: Sequence[str], *, end: _END_MODE, cluster_window: int) -> pd.DataFrame:
-    """Annotated sites from the catalog: each gene's transcript starts (or ends), clustered within ``cluster_window``."""
+    """Annotated sites: each gene's transcript starts (or ends) no more than ``cluster_window`` apart, one per cluster.
+
+    A site sits at its cluster's median and captures from ``cluster_window //
+    2`` before the cluster's first position to as far after its last;
+    consecutive clusters are more than ``cluster_window`` apart, so no two
+    windows overlap.
+    """
+    half = cluster_window // 2
     rows: list[dict] = []
     for gene_id in gene_list:
         clusters: list[list[int]] = []
@@ -206,47 +242,69 @@ def _catalog_sites_table(catalog, gene_list: Sequence[str], *, end: _END_MODE, c
             rows.append({
                 "gene_id": gene_id, "chrom": str(catalog.genes.loc[gene_id, "chrom"]),
                 "position": round(float(np.median(c))), "strand": str(catalog.genes.loc[gene_id, "strand"]),
-                "n_annotated_ends": len(c),
+                "n_annotated_ends": len(c), "window_start": c[0] - half, "window_end": c[-1] + half,
             })
-    return pd.DataFrame(rows, columns=["gene_id", "chrom", "position", "strand", "n_annotated_ends"])
+    return pd.DataFrame(rows, columns=["gene_id", "chrom", "position", "strand", "n_annotated_ends",
+                                       "window_start", "window_end"])
+
+
+def _end_is_left(strand: str, end: _END_MODE) -> bool:
+    """Whether the requested end of a ``strand`` gene is its genomic left end."""
+    return (end == "5p" and strand == "+") or (end == "3p" and strand == "-")
 
 
 def _end_position(read, *, strand: str, end: _END_MODE) -> int:
-    """1-based genomic position of the molecule's chosen end: the first aligned base when the end is on the left."""
-    if (end == "5p" and strand == "+") or (end == "3p" and strand == "-"):
+    """1-based genomic position of the read's end on the requested side: its first aligned base when that side is the left."""
+    if _end_is_left(strand, end):
         return int(read.reference_start) + 1
     return int(read.reference_end)
 
 
-def _greedy_peaks(positions: list[int], *, cluster_window: int, min_reads_per_peak: int) -> list[dict]:
-    """Sorted positions split where consecutive ones are more than ``cluster_window`` apart."""
+def _call_peaks(positions: list[int], *, half: int, min_reads_per_peak: int) -> list[dict]:
+    """Fixed-width peaks, densest first.
+
+    The position whose ``[p - half, p + half]`` window holds the most of the
+    remaining ends becomes a peak with the ends in that window — among
+    equally full windows, the position holding the most ends itself, then
+    the leftmost; repeat while a window holds ``min_reads_per_peak``. A
+    peak never spans more than ``2 * half`` bases, whatever the depth, so
+    neighbouring sites do not chain into one.
+    """
+    uniq, counts = np.unique(np.asarray(positions, dtype=np.int64), return_counts=True)
+    lo = np.searchsorted(uniq, uniq - half, side="left")
+    hi = np.searchsorted(uniq, uniq + half, side="right")
+    left = counts.copy()
     peaks: list[dict] = []
-    cluster: list[int] = []
-    for p in sorted(positions):
-        if cluster and p - cluster[-1] > cluster_window:
-            peaks.append(cluster)
-            cluster = []
-        cluster.append(p)
-    if cluster:
-        peaks.append(cluster)
-    return [
-        {"start": int(min(c)), "end": int(max(c)), "center": int(np.median(c))}
-        for c in peaks if len(c) >= min_reads_per_peak
-    ]
+    while True:
+        csum = np.concatenate([[0], np.cumsum(left)])
+        window = np.where(left > 0, csum[hi] - csum[lo], 0)
+        top = window.max()
+        if top < min_reads_per_peak:
+            break
+        tied = np.flatnonzero(window == top)
+        k = int(tied[np.argmax(left[tied])])
+        members = np.flatnonzero(left[lo[k]:hi[k]]) + lo[k]
+        peaks.append({"start": int(uniq[members[0]]), "end": int(uniq[members[-1]]), "center": int(uniq[k])})
+        left[lo[k]:hi[k]] = 0
+    return sorted(peaks, key=lambda p: p["start"])
 
 
-def _annotated_peaks_for_gene(sites: pd.DataFrame, gene_id: str, *, cluster_window: int) -> list[dict]:
-    """One peak of radius ``cluster_window // 2`` around each listed site of ``gene_id``."""
-    half = cluster_window // 2
-    pos = sites.loc[sites["gene_id"].astype(str) == str(gene_id), "position"].astype(int)
-    return [{"start": p - half, "end": p + half, "center": p} for p in pos]
+def _site_peaks(sites: pd.DataFrame, gene_id: str) -> list[dict]:
+    """List the capture window and position of each listed site of ``gene_id``."""
+    sub = sites[sites["gene_id"].astype(str) == str(gene_id)]
+    return [{"start": int(a), "end": int(b), "center": int(p)}
+            for a, b, p in zip(sub["window_start"], sub["window_end"], sub["position"], strict=True)]
 
 
 def _assign_to_peak(pos: int, peaks: list[dict]) -> int | None:
+    """Return the peak whose window holds ``pos``: the nearest centre (then the first) when several do."""
+    best, best_d = None, None
     for i, peak in enumerate(peaks):
         if peak["start"] <= pos <= peak["end"]:
-            return i
-    return None
+            d = abs(pos - peak["center"])
+            if best_d is None or d < best_d:
+                best, best_d = i, d
+    return best
 
 
 def _annotated_end_positions(catalog, gene_id: str, *, end: _END_MODE) -> list[int]:
@@ -256,7 +314,7 @@ def _annotated_end_positions(catalog, gene_id: str, *, end: _END_MODE) -> list[i
     if sub.empty:
         return []
     strand = str(catalog.genes.loc[gene_id, "strand"])
-    col = "start" if (end == "5p" and strand == "+") or (end == "3p" and strand == "-") else "end"
+    col = "start" if _end_is_left(strand, end) else "end"
     return sorted(set(sub[col].astype(int).tolist()))
 
 

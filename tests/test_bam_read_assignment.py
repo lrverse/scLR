@@ -10,11 +10,11 @@ last exons but differing in the middle:
     TX_long   uses exons E1 + E2_long  + E4   → introns {(201-399), (701-899)}
 
 Synthesise reads:
-  - 20 with TX_short's CIGAR  → should assign to TX_short, score 1.0
-  - 20 with TX_long's  CIGAR  → should assign to TX_long,  score 1.0
-  - 10 with a novel intron set (single intron 250-450 not in either)
-    → should be marked is_novel=True
-  - 5 with TX_short's CIGAR but ALSO a novel intron → is_novel=True
+  - 20 with TX_short's CIGAR  → assigned to TX_short
+  - 20 with TX_long's  CIGAR  → assigned to TX_long
+  - 10 with a novel intron set (single intron 201-400 not in either)
+    → status novel_junction
+  - 5 with an annotated intron plus novel ones → status novel_junction
 """
 
 from __future__ import annotations
@@ -162,83 +162,167 @@ def assignment_bam(tmp_path):
 
 class TestAssign:
     def test_tx_short_correctly_assigned(self, ld_2cells, assignment_bam):
-        df = bam.assign_reads_to_transcripts(
-            ld_2cells,
-        )
-        # Use regex to exclude TX_short_plus_novel_*
+        df = bam.assign_reads_to_transcripts(ld_2cells)
         short = df[df["read_id"].str.match(r"^TX_short_\d+$")]
         assert len(short) == 20
-        # Every TX_short read should get tx_id == TX_short, score 1.0
+        assert (short["status"] == "assigned").all()
         assert (short["tx_id"] == "TX_short").all()
-        assert (short["match_score"] >= 0.99).all()
-        assert (~short["is_novel"]).all()
+        assert (short["n_compatible"] == 1).all()
+        assert (short["n_spanned_introns"] == short["n_catalog_introns"]).all()
 
     def test_tx_long_correctly_assigned(self, ld_2cells, assignment_bam):
-        df = bam.assign_reads_to_transcripts(
-            ld_2cells,
-        )
+        df = bam.assign_reads_to_transcripts(ld_2cells)
         lon = df[df["read_id"].str.match(r"^TX_long_\d+$")]
         assert len(lon) == 20
+        assert (lon["status"] == "assigned").all()
         assert (lon["tx_id"] == "TX_long").all()
-        assert (lon["match_score"] >= 0.99).all()
 
-    def test_novel_flag_set(self, ld_2cells, assignment_bam):
-        df = bam.assign_reads_to_transcripts(
-            ld_2cells,
-        )
+    def test_novel_junction(self, ld_2cells, assignment_bam):
+        df = bam.assign_reads_to_transcripts(ld_2cells)
         novel = df[df["read_id"].str.startswith("novel_only_")]
         assert len(novel) == 10
-        assert novel["is_novel"].all()
-        # Their tx_id should be ""
+        assert (novel["status"] == "novel_junction").all()
         assert (novel["tx_id"] == "").all()
+        assert (novel["n_compatible"] == 0).all()
 
-    def test_mixed_novel_flag_set(self, ld_2cells, assignment_bam):
-        df = bam.assign_reads_to_transcripts(
-            ld_2cells,
-        )
+    def test_annotated_plus_novel_junction(self, ld_2cells, assignment_bam):
+        df = bam.assign_reads_to_transcripts(ld_2cells)
         mixed = df[df["read_id"].str.startswith("TX_short_plus_novel_")]
         assert len(mixed) == 5
-        # Has novel introns → is_novel=True
-        assert mixed["is_novel"].all()
+        assert (mixed["status"] == "novel_junction").all()
 
     def test_write_to_uns(self, ld_2cells, assignment_bam):
-        bam.assign_reads_to_transcripts(
-            ld_2cells, write=True,
-        )
-        assert "read_tx_assignment" in ld_2cells.uns
+        bam.assign_reads_to_transcripts(ld_2cells, write=True)
         payload = ld_2cells.uns["read_tx_assignment"]
-        assert payload["summary"]["n_reads_assigned"] >= 55
+        assert payload["summary"]["n_reads"] == 55
+        assert payload["summary"]["n_assigned"] == 40
+        assert payload["summary"]["n_novel_junction"] == 15
+        assert payload["params"]["strand"] == "forward"
 
-    def test_bad_min_match_score_raises(self, ld_2cells, assignment_bam):
-        with pytest.raises(ValueError, match="min_match_score"):
-            bam.assign_reads_to_transcripts(
-                ld_2cells,
-                min_match_score=1.5,
-            )
+    def test_bad_min_intron_entry_raises(self, ld_2cells, assignment_bam):
+        with pytest.raises(ValueError, match="min_intron_entry"):
+            bam.assign_reads_to_transcripts(ld_2cells, min_intron_entry=0)
 
     def test_no_catalog_raises(self, ld_2cells, assignment_bam):
         ld_2cells.catalog = None
         with pytest.raises(ValueError, match="no catalog"):
-            bam.assign_reads_to_transcripts(
-                ld_2cells,
-            )
+            bam.assign_reads_to_transcripts(ld_2cells)
 
     def test_unknown_gene_raises(self, ld_2cells, assignment_bam):
         with pytest.raises(ValueError, match="unknown gene_id"):
-            bam.assign_reads_to_transcripts(
-                ld_2cells, genes=["BOGUS"],
-            )
+            bam.assign_reads_to_transcripts(ld_2cells, genes=["BOGUS"])
 
-    def test_dedupe_umi_false_keeps_duplicates(
-        self, ld_2cells, assignment_bam,
-    ):
-        # In our synthetic BAM every UMI is unique already, so the
-        # rowcount should match either way — this test confirms the
-        # arg doesn't crash.
-        df_dedup = bam.assign_reads_to_transcripts(
-            ld_2cells, dedupe_umi=True,
-        )
-        df_nodedup = bam.assign_reads_to_transcripts(
-            ld_2cells, dedupe_umi=False,
-        )
+    def test_dedupe_umi_false_keeps_duplicates(self, ld_2cells, assignment_bam):
+        # every UMI of the synthetic BAM is unique: the row count is the same
+        df_dedup = bam.assign_reads_to_transcripts(ld_2cells, dedupe_umi=True)
+        df_nodedup = bam.assign_reads_to_transcripts(ld_2cells, dedupe_umi=False)
         assert len(df_dedup) == len(df_nodedup) == 55
+
+
+# ===========================================================================
+# Truncated reads, junction-free reads, retention, strand
+# ===========================================================================
+
+T5 = [(1000, 1200), (2000, 2200), (3000, 3200), (4000, 4200), (5000, 5500)]
+
+
+def _gtf_ld(tmp_path, genes, reads):
+    """LongData over a GTF-built catalog and a BAM of ``(name, start_1based, cigar, umi[, is_reverse])`` reads."""
+    lines = []
+    for gid, strand, txs in genes:
+        gs = min(a for ex in txs.values() for a, _ in ex)
+        ge = max(b for ex in txs.values() for _, b in ex)
+        lines.append(f'chr1\tsim\tgene\t{gs}\t{ge}\t.\t{strand}\t.\tgene_id "{gid}"; gene_name "{gid}";')
+        for tx, ex in txs.items():
+            lines.append(f'chr1\tsim\ttranscript\t{ex[0][0]}\t{ex[-1][1]}\t.\t{strand}\t.\t'
+                         f'gene_id "{gid}"; transcript_id "{tx}";')
+            lines += [f'chr1\tsim\texon\t{a}\t{b}\t.\t{strand}\t.\tgene_id "{gid}"; transcript_id "{tx}";'
+                      for a, b in ex]
+    (tmp_path / "cat.gtf").write_text("\n".join(lines) + "\n")
+    cat = TranscriptCatalog.from_gtf(tmp_path / "cat.gtf")
+    bam_path = write_bam(tmp_path / "a.bam", [
+        {"name": r[0], "ref_start_0based": r[1] - 1, "cigar": r[2], "cb": RAW_BCS[0], "ub": r[3],
+         "is_reverse": r[4] if len(r) > 4 else False} for r in reads], ref_len=10_000)
+    obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS)
+    gids = [g for g, _, _ in genes]
+    gene_ad = AnnData(X=sp.csr_matrix((2, len(gids)), dtype=np.float32), obs=obs, var=pd.DataFrame(index=gids))
+    ld = LongData({"gene": gene_ad}, catalog=cat)
+    ld.obs["raw_barcode"] = RAW_BCS
+    ld.add_bam(str(bam_path), sample_name="sample1")
+    return ld
+
+
+def _by_read(df):
+    return df.set_index("read_id")
+
+
+class TestCompatibility:
+    def test_truncated_read_is_assigned_not_novel(self, tmp_path):
+        # splices only the last of T1's four introns: a 5'-truncated T1 read
+        ld = _gtf_ld(tmp_path, [("G", "+", {"G.T1": T5, "G.Tmono": [(1000, 1100)]})],
+                     [("trunc", 4100, "101M799N301M", "U1")])
+        row = _by_read(bam.assign_reads_to_transcripts(ld)).loc["trunc"]
+        assert (row["status"], row["tx_id"]) == ("assigned", "G.T1")
+        assert (row["n_spanned_introns"], row["n_catalog_introns"]) == (1, 4)
+
+    def test_junction_free_read_goes_to_the_transcript_it_lies_on(self, tmp_path):
+        # inside T1's last exon, 4 kb from the mono-exonic transcript
+        ld = _gtf_ld(tmp_path, [("G", "+", {"G.T1": T5, "G.Tmono": [(1000, 1100)]})],
+                     [("exonic", 5100, "300M", "U1"), ("anti", 5100, "300M", "U2", True)])
+        df = _by_read(bam.assign_reads_to_transcripts(ld))
+        assert (df.loc["exonic", "status"], df.loc["exonic", "tx_id"]) == ("assigned", "G.T1")
+        assert "anti" not in df.index                       # the antisense read is left out
+        df = _by_read(bam.assign_reads_to_transcripts(ld, strand=None))
+        assert df.loc["anti", "tx_id"] == "G.T1"
+
+    def test_shared_exon_read_is_ambiguous(self, tmp_path):
+        txs = {"G.a": T5, "G.b": [(1000, 1200), (3000, 3200), (4000, 4200), (5000, 5500)]}
+        ld = _gtf_ld(tmp_path, [("G", "+", txs)], [("shared", 4100, "101M799N301M", "U1")])
+        row = _by_read(bam.assign_reads_to_transcripts(ld)).loc["shared"]
+        assert (row["status"], row["tx_id"], row["n_compatible"]) == ("ambiguous", "", 2)
+
+    def test_retained_intron_intronic_and_novel_combination(self, tmp_path):
+        txs = {"G.s": [(100, 200), (500, 600), (900, 1000)], "G.l": [(100, 200), (400, 700), (900, 1000)]}
+        reads = [("retains", 100, "101M299N401M", "U1"),            # splices 201-499, runs through 601-899
+                 ("intronic", 250, "120M", "U2"),                    # inside 201-399 and 201-499
+                 ("combo", 100, "101M299N201M199N101M", "U3")]       # 201-499 with 701-899
+        ld = _gtf_ld(tmp_path, [("G", "+", txs)], reads)
+        df = _by_read(bam.assign_reads_to_transcripts(ld))
+        assert (df.loc["retains", "status"], df.loc["retains", "tx_id"]) == ("retained_intron", "G.s")
+        assert df.loc["retains", "n_retained_introns"] == 1
+        assert df.loc["intronic", "status"] == "intronic"
+        assert df.loc["combo", "status"] == "novel_combination"
+
+
+class TestOverlappingGenes:
+    def test_a_read_is_assigned_in_the_gene_that_explains_it(self, tmp_path):
+        # a gene nested in the host's intron; the host pre-mRNA read retains one
+        # host intron, but the nested gene's intron and reaches past its ends
+        genes = [("Host", "+", {"Host.T1": [(1000, 1200), (5000, 5200)]}),
+                 ("Nest", "+", {"Nest.T1": [(2000, 2200), (3000, 3200)]})]
+        df = bam.assign_reads_to_transcripts(_gtf_ld(tmp_path, genes, [("host_pre", 1100, "4001M", "U1")]))
+        rows = df.set_index("gene_id")
+        assert (rows.loc["Host", "status"], rows.loc["Host", "tx_id"]) == ("retained_intron", "Host.T1")
+        assert (rows.loc["Nest", "status"], rows.loc["Nest", "tx_id"]) == ("other_gene", "")
+
+    def test_a_read_two_genes_explain_equally_is_assigned_in_neither(self, tmp_path):
+        genes = [("Ga", "+", {"Ga.T1": [(1000, 1200), (2000, 2200)]}),
+                 ("Grt", "+", {"Grt.T1": [(1000, 1200), (2000, 2200), (5000, 5200)]})]
+        df = bam.assign_reads_to_transcripts(_gtf_ld(tmp_path, genes, [("shared", 1100, "101M799N101M", "U1")]))
+        assert (df["status"] == "multi_gene").all()
+        assert len(df) == 2
+
+    def test_a_small_gene_under_the_read_end_does_not_tie_with_its_gene(self, tmp_path):
+        # a read runs 100 bases past its gene's end into a 71-base gene (a
+        # tRNA after a mitochondrial mRNA, say): the small gene lies under 91
+        # of its 1,501 bases and is no explanation
+        genes = [("Big", "+", {"Big.T1": [(1000, 2500)]}), ("Tiny", "+", {"Tiny.T1": [(2560, 2630)]})]
+        df = bam.assign_reads_to_transcripts(_gtf_ld(tmp_path, genes, [("long", 1100, "1501M", "U1")])).set_index("gene_id")
+        assert (df.loc["Big", "status"], df.loc["Big", "tx_id"]) == ("assigned", "Big.T1")
+        assert df.loc["Tiny", "status"] == "other_gene"
+
+    def test_outside_every_transcript(self, tmp_path):
+        txs = {"G.a": [(1000, 1200), (2000, 2200)], "G.b": [(5000, 5200), (6000, 6200)]}
+        df = bam.assign_reads_to_transcripts(_gtf_ld(tmp_path, [("G", "+", txs)], [("between", 3000, "500M", "U1")]))
+        assert df["status"].tolist() == ["outside"]
+

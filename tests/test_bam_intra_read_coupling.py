@@ -574,3 +574,152 @@ class TestWithinCellNull:
             sample_col="sample_name", payload_params=payload["params"],
         )
         assert m2.shape == m.shape
+
+
+# ===========================================================================
+# Read strand, junction lookup, reads without a UMI
+# ===========================================================================
+
+
+def _gtf_catalog(tmp_path, genes):
+    """Catalog (events detected) from ``[(gene_id, strand, {tx_id: [(start, end), ...]})]``, 1-based."""
+    lines = []
+    for gid, strand, txs in genes:
+        gs = min(a for ex in txs.values() for a, _ in ex)
+        ge = max(b for ex in txs.values() for _, b in ex)
+        lines.append(f'chr1\tsim\tgene\t{gs}\t{ge}\t.\t{strand}\t.\tgene_id "{gid}"; gene_name "{gid}";')
+        for tx, ex in txs.items():
+            lines.append(f'chr1\tsim\ttranscript\t{ex[0][0]}\t{ex[-1][1]}\t.\t{strand}\t.\t'
+                         f'gene_id "{gid}"; transcript_id "{tx}";')
+            lines += [f'chr1\tsim\texon\t{a}\t{b}\t.\t{strand}\t.\tgene_id "{gid}"; transcript_id "{tx}";'
+                      for a, b in ex]
+    path = tmp_path / "cat.gtf"
+    path.write_text("\n".join(lines) + "\n")
+    cat = TranscriptCatalog.from_gtf(path)
+    cat.detect_events()
+    return cat
+
+
+def _ld_from(cat, bam_path):
+    obs = pd.DataFrame(index=CELLS)
+    gene_ids = list(cat.genes.index.astype(str))
+    tx_ids = list(cat.transcripts.index.astype(str))
+    gene_ad = AnnData(X=sp.csr_matrix(np.ones((3, len(gene_ids)), dtype=np.float32)), obs=obs,
+                      var=pd.DataFrame(index=gene_ids))
+    tx_ad = AnnData(X=sp.csr_matrix(np.ones((3, len(tx_ids)), dtype=np.float32)), obs=obs,
+                    var=pd.DataFrame({"gene_id": cat.transcripts["gene_id"].astype(str).to_numpy()}, index=tx_ids))
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat)
+    ld.obs["raw_barcode"] = RAW_BCS
+    ld.add_bam(str(bam_path), sample_name="sample1")
+    return ld
+
+
+RI_GENE = ("G", "+", {"G.T1": [(1000, 1200), (2000, 2200), (3000, 3500)],
+                      "G.ri1": [(1000, 2200), (3000, 3500)], "G.ri2": [(1000, 1200), (2000, 3500)]})
+
+
+@pytest.fixture
+def ri_antisense_bam(tmp_path):
+    """25 spliced sense molecules, plus 25 reverse-mapped reads running through both introns."""
+    reads = [{"name": f"ss{i}", "ref_start_0based": 1099, "cigar": "101M799N201M799N301M", "cb": RAW_BCS[i % 3],
+              "ub": f"S{i:04d}"} for i in range(25)]
+    reads += [{"name": f"as{i}", "ref_start_0based": 1099, "cigar": "2201M", "cb": RAW_BCS[i % 3],
+               "ub": f"A{i:04d}", "is_reverse": True} for i in range(25)]
+    return write_bam(tmp_path / "ri.bam", reads, ref_len=4000)
+
+
+class TestReadStrand:
+    def test_antisense_reads_make_no_retention_coupling(self, tmp_path, ri_antisense_bam):
+        ld = _ld_from(_gtf_catalog(tmp_path, [RI_GENE]), ri_antisense_bam)
+        df = bam.intra_read_coupling(ld, event_types=["RI"], min_reads_per_pair=10, write=False)
+        assert len(df) == 1
+        row = df.iloc[0]
+        assert (row["n_11"], row["n_00"]) == (0, 25)
+        assert row["p_value"] == 1.0
+        # unoriented reads: the antisense reads join as including both introns
+        df = bam.intra_read_coupling(ld, event_types=["RI"], min_reads_per_pair=10, strand=None, write=False)
+        row = df.iloc[0]
+        assert (row["n_11"], row["n_00"]) == (25, 25)
+        assert row["p_value"] < 1e-6
+
+    def test_payload_records_strand(self, ldata_for_coupling, coupling_bam):
+        bam.intra_read_coupling(ldata_for_coupling, min_reads_per_pair=10)
+        assert ldata_for_coupling.uns["intra_read_coupling"]["params"]["strand"] == "forward"
+
+
+# two cassettes (exons 300-399 and 700-799), the four combinations annotated
+CASSETTE_TX = {"inc_inc": [(100, 199), (300, 399), (500, 599), (700, 799), (900, 999)],
+               "skip_inc": [(100, 199), (500, 599), (700, 799), (900, 999)],
+               "inc_skip": [(100, 199), (300, 399), (500, 599), (900, 999)],
+               "skip_skip": [(100, 199), (500, 599), (900, 999)]}
+
+
+def _cassette_reads(prefix, is_reverse):
+    out = []
+    for k, (tid, exons) in enumerate(CASSETTE_TX.items()):
+        ref0, cigar = _cigar_for_intron_chain(list(range(len(exons))), exons)
+        out += [{"name": f"{prefix}_{tid}_{i}", "ref_start_0based": ref0, "cigar": cigar, "cb": RAW_BCS[i % 3],
+                 "ub": f"{prefix}{k}{i:03d}", "is_reverse": is_reverse} for i in range(10)]
+    return out
+
+
+class TestJunctionLookup:
+    def test_same_coordinates_on_both_strands_are_two_junctions(self, tmp_path):
+        # a '+' gene and a '-' gene with identical exon coordinates: every
+        # junction coordinate exists once per strand, and each gene's events
+        # must be measured on its own junctions
+        cat = _gtf_catalog(tmp_path, [("P", "+", {f"P.{t}": e for t, e in CASSETTE_TX.items()}),
+                                      ("M", "-", {f"M.{t}": e for t, e in CASSETTE_TX.items()})])
+        reads = _cassette_reads("p", False) + _cassette_reads("m", True)
+        ld = _ld_from(cat, write_bam(tmp_path / "both.bam", reads))
+        df = bam.intra_read_coupling(ld, min_reads_per_pair=10, write=False)
+        assert set(df.index.get_level_values("gene_id")) == {"P", "M"}
+        assert (df["n_observed"] == 40).all()
+
+    def test_event_naming_an_unknown_junction_raises(self, ldata_for_coupling, coupling_bam):
+        ev = ldata_for_coupling.catalog.events
+        first = ev.index[0]
+        ev.at[first, "exclusion_junctions"] = ["chr1:1-2:+"]
+        with pytest.raises(ValueError, match=r"not in catalog\.junctions"):
+            bam.intra_read_coupling(ldata_for_coupling, min_reads_per_pair=10)
+
+
+class TestCollectMatrixContract:
+    def test_unknown_event_raises(self, ldata_for_coupling, coupling_bam):
+        bam.intra_read_coupling(ldata_for_coupling, min_reads_per_pair=10)
+        params = ldata_for_coupling.uns["intra_read_coupling"]["params"]
+        with pytest.raises(ValueError, match=r"not in catalog\.events"):
+            bam.collect_read_event_matrix(ldata_for_coupling, "G", ["NOT_AN_EVENT"], payload_params=params)
+
+    def test_incomplete_params_raise(self, ldata_for_coupling, coupling_bam):
+        bam.intra_read_coupling(ldata_for_coupling, min_reads_per_pair=10)
+        params = dict(ldata_for_coupling.uns["intra_read_coupling"]["params"])
+        events = list(ldata_for_coupling.catalog.events.index)
+        del params["strand"]
+        with pytest.raises(ValueError, match="payload_params lacks"):
+            bam.collect_read_event_matrix(ldata_for_coupling, "G", events, payload_params=params)
+
+
+@pytest.fixture
+def no_umi_bam(tmp_path):
+    """Write the coupling BAM's molecules plus 30 TX_000 reads carrying an empty UMI."""
+    reads = []
+    umi = 0
+    for tid, indices in TX_PATTERNS.items():
+        ref0, cigar = _cigar_for_intron_chain(indices, EXON_COORDS)
+        for i in range(60):
+            reads.append({"name": f"{tid}_r{i:03d}", "ref_start_0based": ref0, "cigar": cigar,
+                          "cb": RAW_BCS[i % 3], "ub": f"UMI{umi:06d}"})
+            umi += 1
+    ref0, cigar = _cigar_for_intron_chain(TX_PATTERNS["TX_000"], EXON_COORDS)
+    reads += [{"name": f"noumi_{i}", "ref_start_0based": ref0, "cigar": cigar, "cb": RAW_BCS[0], "ub": ""}
+              for i in range(30)]
+    return write_bam(tmp_path / "no_umi.bam", reads)
+
+
+def test_reads_without_umi_are_dropped(ldata_for_coupling, coupling_bam, no_umi_bam):
+    base = bam.intra_read_coupling(ldata_for_coupling, min_reads_per_pair=10, write=False)
+    ldata_for_coupling.update_bam_path(sample_name="sample1", path=str(no_umi_bam))
+    with_empty = bam.intra_read_coupling(ldata_for_coupling, min_reads_per_pair=10, write=True)
+    assert (with_empty["n_observed"] == base["n_observed"]).all()
+    assert ldata_for_coupling.uns["intra_read_coupling"]["summary"]["metrics"]["reads_no_umi"] == 30

@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from functools import partial
+from itertools import groupby
+from operator import itemgetter
 from typing import Literal
 
 import numpy as np
@@ -23,7 +26,7 @@ from scipy.stats import chi2_contingency, fisher_exact
 from sclr._resolvers import distinct_events
 from sclr._stats._testing import bh_fdr
 from sclr.bam._blocks import _iter_introns, aligned_blocks
-from sclr.bam._io import iter_gene_reads
+from sclr.bam._io import check_read_strand, collapse_umis, iter_gene_reads
 from sclr.bam._payload import write_pair_payload
 from sclr.bam._pysam import require_pysam
 from sclr.bam._resolve import resolve_bam_context
@@ -36,6 +39,8 @@ _STATUS_EXCL = np.int8(0)
 _STATUS_INCL = np.int8(1)
 _INDEX = ["gene_id", "event_i", "event_j"]
 _WITHIN_COLS = ["n_cells_multi", "n_molecules_multi", "phi_within_cell", "p_value_within_cell", "p_adj_within_cell"]
+# the payload params that define the per-molecule measurement
+_MEASUREMENT_PARAMS = ("strand", "cb_tag", "ub_tag", "min_mapq", "min_intron_size")
 
 
 def intra_read_coupling(  # noqa: PLR0913
@@ -55,6 +60,7 @@ def intra_read_coupling(  # noqa: PLR0913
     null: Literal["pooled", "within_cell"] = "pooled",
     n_permutations: int = 500,
     random_state: int | None = 0,
+    strand: Literal["forward", "reverse"] | None = "forward",
     key_added: str = "intra_read_coupling",
     write: bool = True,
 ) -> pd.DataFrame:
@@ -81,7 +87,8 @@ def intra_read_coupling(  # noqa: PLR0913
     min_reads_per_pair
         Minimum molecules observed on both events of a pair.
     cb_tag, ub_tag, min_mapq
-        BAM tags and MAPQ floor.
+        BAM tags and MAPQ floor. Reads without a UMI are dropped, and one
+        read per molecule enters: the one with the longest reference span.
     min_intron_size
         CIGAR-N skips shorter than this are not introns.
     method
@@ -95,6 +102,12 @@ def intra_read_coupling(  # noqa: PLR0913
         molecules (``n_cells_multi``, ``n_molecules_multi``).
     n_permutations, random_state
         Draws and seed of the within-cell null.
+    strand
+        Orientation of the reads relative to their transcript: ``"forward"``
+        keeps the reads aligned to the gene's strand (oriented long reads),
+        ``"reverse"`` those on the opposite strand, ``None`` both
+        (unoriented reads — an antisense gene's reads then read as
+        including every retained intron they cover).
     key_added, write
         Write the payload to ``ldata.uns[key_added]``.
 
@@ -121,13 +134,14 @@ def intra_read_coupling(  # noqa: PLR0913
     if null == "within_cell" and n_permutations < 1:
         msg = f"n_permutations={n_permutations}; must be >= 1"
         raise ValueError(msg)
+    check_read_strand(strand)
     require_pysam()
     events_by_gene = _events_by_gene(ldata.catalog, genes, event_types, min_events_per_gene)
     params = {
         "genes": genes, "event_types": event_types, "min_events_per_gene": min_events_per_gene,
         "min_reads_per_pair": min_reads_per_pair, "cb_tag": cb_tag, "ub_tag": ub_tag, "min_mapq": min_mapq,
         "min_intron_size": min_intron_size, "method": method, "compute_mi": compute_mi, "null": null,
-        "n_permutations": n_permutations,
+        "n_permutations": n_permutations, "strand": strand,
     }
 
     rows: list[dict] = []
@@ -135,11 +149,10 @@ def intra_read_coupling(  # noqa: PLR0913
     if events_by_gene:
         ctx = resolve_bam_context(ldata, sample_col=sample_col)
         rng = np.random.default_rng(random_state)
-        status = _molecule_status(
-            ctx, ldata.catalog, events_by_gene, cb_tag=cb_tag, ub_tag=ub_tag,
+        for gene_id, M, cells in _molecule_status(
+            ctx, ldata.catalog, events_by_gene, strand=strand, cb_tag=cb_tag, ub_tag=ub_tag,
             min_mapq=min_mapq, min_intron_size=min_intron_size, metrics=metrics,
-        )
-        for gene_id, (M, cells) in status.items():
+        ):
             events_sub = events_by_gene[gene_id]
             event_ids = list(events_sub.index.astype(str))
             types = list(events_sub["event_type"].astype(str))
@@ -205,8 +218,7 @@ def collect_read_event_matrix(
     """Per-molecule inclusion (1.0) / exclusion (0.0) / NaN matrix for one gene's events.
 
     The same measurement as :func:`intra_read_coupling`; molecules observable
-    on no event are dropped, and event ids absent from the catalog are
-    dropped from the columns.
+    on no event are dropped.
 
     Parameters
     ----------
@@ -215,12 +227,14 @@ def collect_read_event_matrix(
     gene_id
         The gene whose locus is walked.
     events
-        Event ids forming the columns, in this order.
+        Event ids forming the columns, in this order; an id absent from
+        ``catalog.events`` raises.
     sample_col
         ``ldata.obs`` column naming the BAM each cell came from.
     payload_params
         ``params`` of an :func:`intra_read_coupling` payload; supplies the
-        BAM tags, MAPQ floor and intron size floor.
+        BAM tags, MAPQ floor, intron size floor and read strand, so the
+        matrix is the measurement the test used. A missing key raises.
     return_cells
         Also return each row's cell.
 
@@ -233,14 +247,22 @@ def collect_read_event_matrix(
     if cat.events is None:
         msg = "catalog has no events table; call ldata.catalog.detect_events() first"
         raise ValueError(msg)
-    ids = [e for e in events if e in cat.events.index]
+    ids = [str(e) for e in events]
+    unknown = [e for e in ids if e not in cat.events.index]
+    if unknown:
+        msg = f"{len(unknown)} event id(s) are not in catalog.events (e.g. {unknown[:3]!r})"
+        raise ValueError(msg)
     p = payload_params
-    status = _molecule_status(
+    missing = [k for k in _MEASUREMENT_PARAMS if k not in p]
+    if missing:
+        msg = f"payload_params lacks {missing!r}; pass the 'params' of an intra_read_coupling payload"
+        raise ValueError(msg)
+    found = list(_molecule_status(
         resolve_bam_context(ldata, sample_col=sample_col), cat, {gene_id: cat.events.loc[ids]},
-        cb_tag=p.get("cb_tag", "CB"), ub_tag=p.get("ub_tag", "UB"), min_mapq=int(p.get("min_mapq", 0)),
-        min_intron_size=int(p.get("min_intron_size", 30)), metrics={},
-    )
-    M, cells = status.get(gene_id, (np.zeros((0, len(ids)), dtype=np.int8), []))
+        strand=p["strand"], cb_tag=p["cb_tag"], ub_tag=p["ub_tag"], min_mapq=int(p["min_mapq"]),
+        min_intron_size=int(p["min_intron_size"]), metrics={},
+    ))
+    M, cells = (found[0][1], found[0][2]) if found else (np.zeros((0, len(ids)), dtype=np.int8), [])
     matrix = np.where(M == _STATUS_INCL, 1.0, np.where(M == _STATUS_EXCL, 0.0, np.nan))
     keep = ~np.all(np.isnan(matrix), axis=1)
     cells = [c for c, k in zip(cells, keep, strict=False) if k]
@@ -271,25 +293,29 @@ def _events_by_gene(catalog, genes, event_types, min_events_per_gene) -> dict[st
 
 
 def _molecule_status(
-    ctx, catalog, events_by_gene: dict[str, pd.DataFrame], *,
+    ctx, catalog, events_by_gene: dict[str, pd.DataFrame], *, strand,
     cb_tag: str, ub_tag: str, min_mapq: int, min_intron_size: int, metrics: dict[str, int],
-) -> dict[str, tuple[np.ndarray, list[str]]]:
-    """Per gene, the ``(n_molecules, n_events)`` int8 status matrix and each molecule's cell."""
-    coord_to_jid = {k[:3]: jid for k, jid in catalog.junction_ids_by_coords().items()}
-    jid_to_coord = {jid: (s, e) for (_c, s, e), jid in coord_to_jid.items()}
+) -> Iterator[tuple[str, np.ndarray, list[str]]]:
+    """Yield, per gene with molecules, its ``(n_molecules, n_events)`` int8 status matrix and each molecule's cell."""
+    junc = catalog.junctions
+    jid_to_coord = dict(zip(junc.index.astype(str),
+                            zip(junc["start"].astype(int).tolist(), junc["end"].astype(int).tolist(), strict=True),
+                            strict=True))
     specs = {g: _build_event_specs(sub, jid_to_coord) for g, sub in events_by_gene.items()}
-    status: dict[str, list[np.ndarray]] = defaultdict(list)
-    cells: dict[str, list[str]] = defaultdict(list)
-    for gene_id, read, cell, _umi in iter_gene_reads(
-        ctx, catalog.genes.loc[list(events_by_gene)], cb_tag=cb_tag, ub_tag=ub_tag,
-        min_mapq=min_mapq, dedupe_umi=True, metrics=metrics,
-    ):
-        metrics["reads_kept"] = metrics.get("reads_kept", 0) + 1
-        introns = set(_iter_introns(read, min_intron_size))
-        blocks = aligned_blocks(read, min_intron_size=min_intron_size)
-        status[gene_id].append(np.array([_score_event(spec, introns, blocks) for spec in specs[gene_id]], dtype=np.int8))
-        cells[gene_id].append(cell)
-    return {g: (np.vstack(v), cells[g]) for g, v in status.items()}
+    reads = iter_gene_reads(ctx, catalog.genes.loc[list(events_by_gene)], strand=strand, cb_tag=cb_tag,
+                            ub_tag=ub_tag, min_mapq=min_mapq, drop_no_umi=True, metrics=metrics)
+    for gene_id, gene_reads in groupby(reads, key=itemgetter(0)):
+        mols = collapse_umis(gene_reads, partial(_status_row, specs=specs[gene_id], min_intron_size=min_intron_size),
+                             metrics=metrics)
+        metrics["reads_kept"] = metrics.get("reads_kept", 0) + len(mols)
+        yield gene_id, np.vstack([row for _c, _u, row in mols]), [cell for cell, _u, _row in mols]
+
+
+def _status_row(read, *, specs: list[tuple], min_intron_size: int) -> np.ndarray:
+    """One molecule's int8 status on each event of its gene."""
+    introns = set(_iter_introns(read, min_intron_size))
+    blocks = aligned_blocks(read, min_intron_size=min_intron_size)
+    return np.array([_score_event(spec, introns, blocks) for spec in specs], dtype=np.int8)
 
 
 def _within_cell_null(
@@ -357,14 +383,24 @@ def _within_cell_null(
 
 
 def _build_event_specs(events_sub: pd.DataFrame, jid_to_coord: dict[str, tuple[int, int]]) -> list[tuple]:
-    """Per event: ``(type, inclusion coords, exclusion coords, RI intron range or None)``."""
+    """Per event: ``(type, inclusion coords, exclusion coords, RI intron range or None)``.
+
+    An event naming a junction id the catalog does not hold raises: dropping
+    it would quietly turn the event into a different measurement.
+    """
+    unknown = sorted({str(j) for js in (*events_sub["inclusion_junctions"], *events_sub["exclusion_junctions"])
+                      for j in (js or []) if str(j) not in jid_to_coord})
+    if unknown:
+        msg = (f"{len(unknown)} junction id(s) named by catalog.events are not in catalog.junctions "
+               f"(e.g. {unknown[:3]!r}); re-run catalog.detect_events()")
+        raise ValueError(msg)
     specs = []
     for event_id, event_type, incl, excl in zip(
         events_sub.index, events_sub["event_type"].astype(str),
-        events_sub["inclusion_junctions"], events_sub["exclusion_junctions"], strict=False,
+        events_sub["inclusion_junctions"], events_sub["exclusion_junctions"], strict=True,
     ):
-        incl_coords = {jid_to_coord[str(j)] for j in (incl or []) if str(j) in jid_to_coord}
-        excl_coords = {jid_to_coord[str(j)] for j in (excl or []) if str(j) in jid_to_coord}
+        incl_coords = {jid_to_coord[str(j)] for j in (incl or [])}
+        excl_coords = {jid_to_coord[str(j)] for j in (excl or [])}
         ri_range = None
         if event_type == "RI":
             ri_range = (int(events_sub.at[event_id, "alt_start"]), int(events_sub.at[event_id, "alt_end"]))

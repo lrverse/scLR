@@ -218,9 +218,11 @@ class TestSplicingOrder:
     ):
         """Flipping the gene strand flips the intron order labels but maps the buckets symmetrically."""
         ld_2cells.catalog.genes.loc["G", "strand"] = "-"
+        # the reads are forward-mapped, i.e. on the strand opposite to the
+        # now '-' gene: strand="reverse" keeps exactly those
         df = bam.splicing_order(
             ld_2cells,
-            min_reads_per_pair=10, min_informative_per_pair=5,
+            min_reads_per_pair=10, min_informative_per_pair=5, strand="reverse",
         )
         assert len(df) == 1
         row = df.iloc[0]
@@ -401,3 +403,89 @@ class TestMinorIsoformIntron:
     def test_bad_fraction_raises(self, ld_minor_isoform):
         with pytest.raises(ValueError, match="min_spliced_fraction"):
             bam.splicing_order(ld_minor_isoform, min_spliced_fraction=1.5, write=False)
+
+
+# ===========================================================================
+# Reads on the strand opposite to the gene
+# ===========================================================================
+
+
+def _ld_for(cat, bam_path):
+    obs = pd.DataFrame({"cluster": ["A", "B"]}, index=CELLS)
+    gene_ad = AnnData(X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
+                      obs=obs, var=pd.DataFrame(index=["G"]))
+    tx_ad = AnnData(X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
+                    obs=obs, var=pd.DataFrame({"gene_id": ["G"]}, index=["TX1"]))
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat)
+    ld.obs["raw_barcode"] = RAW_BCS
+    ld.add_bam(str(bam_path), sample_name="sample1")
+    return ld
+
+
+@pytest.fixture
+def antisense_bam(tmp_path):
+    """Write the order BAM plus 60 reverse-mapped reads running through both introns.
+
+    They stand for an antisense gene's exonic reads: on the '+' gene they
+    would read as retaining both introns and push intron 1 below the
+    default ``min_spliced_fraction``.
+    """
+    reads = []
+    for state, cigar, n in (("ss", "101M299N101M299N101M", 30), ("sr", "101M299N501M", 30),
+                            ("rs", "501M299N101M", 5), ("rr", "901M", 5)):
+        reads += [{"name": f"{state}_{i}", "ref_start_0based": 99, "cigar": cigar,
+                   "cb": RAW_BCS[i % 2], "ub": f"{state}{i:04d}"} for i in range(n)]
+    reads += [{"name": f"anti_{i}", "ref_start_0based": 99, "cigar": "901M", "cb": RAW_BCS[i % 2],
+               "ub": f"AS{i:04d}", "is_reverse": True} for i in range(60)]
+    return write_bam(tmp_path / "antisense.bam", reads)
+
+
+class TestReadStrand:
+    def test_antisense_reads_are_left_out(self, cat_gene_2_introns, antisense_bam):
+        ld = _ld_for(cat_gene_2_introns, antisense_bam)
+        df = bam.splicing_order(ld, min_reads_per_pair=10, min_informative_per_pair=5, write=False)
+        row = df.iloc[0]
+        assert (row["n_ss"], row["n_sr"], row["n_rs"], row["n_rr"]) == (30, 30, 5, 5)
+
+    def test_strand_none_keeps_them(self, cat_gene_2_introns, antisense_bam):
+        # unoriented reads: the antisense reads join, retain intron 2 and
+        # intron 1 alike, and intron 1 (60 of 130 molecules spliced) drops
+        # below min_spliced_fraction — the pair is gone
+        ld = _ld_for(cat_gene_2_introns, antisense_bam)
+        df = bam.splicing_order(ld, min_reads_per_pair=10, min_informative_per_pair=5, strand=None, write=False)
+        assert len(df) == 0
+
+    def test_bad_strand_raises(self, ld_2cells, order_bam):
+        with pytest.raises(ValueError, match="strand="):
+            bam.splicing_order(ld_2cells, strand="+")
+
+    def test_payload_records_strand(self, ld_2cells, order_bam):
+        bam.splicing_order(ld_2cells, min_reads_per_pair=10, min_informative_per_pair=5)
+        assert ld_2cells.uns["splicing_order"]["params"]["strand"] == "forward"
+
+
+@pytest.fixture
+def minus_umi_bam(tmp_path):
+    """Write a '-' gene's molecules, each read twice: a short read first in the file, then the full one.
+
+    On '-' the 5' end is on the right, so a molecule's reads share their
+    left (3') end and the first one in coordinate order is arbitrary — here
+    the short one, which spans only intron 1 (201-499).
+    """
+    reads = []
+    for i in range(20):
+        for name, cigar in (("short", "101M299N101M"), ("full", "101M299N101M299N401M")):
+            reads.append({"name": f"{name}_{i}", "ref_start_0based": 99, "cigar": cigar, "cb": RAW_BCS[0],
+                          "ub": f"M{i:04d}", "is_reverse": True})
+    return write_bam(tmp_path / "minus_umi.bam", reads)
+
+
+class TestOneReadPerMolecule:
+    def test_the_longest_read_of_a_molecule_enters(self, cat_gene_2_introns, minus_umi_bam):
+        cat_gene_2_introns.genes.loc["G", "strand"] = "-"
+        ld = _ld_for(cat_gene_2_introns, minus_umi_bam)
+        df = bam.splicing_order(ld, min_reads_per_pair=10, min_informative_per_pair=5, write=False)
+        # every molecule spans both introns through its full read (s, r on
+        # the '-' gene's mRNA order); the short reads would observe nothing
+        assert len(df) == 1
+        assert df["n_observed"].iloc[0] == 20
