@@ -29,7 +29,13 @@ from sclr._stats._models import (
     rho_only,
 )
 from sclr._stats._network import classify_edges_between_conditions
-from sclr._stats._testing import apply_bh_per_pair, label_permutation_delta, perm_z_p
+from sclr._stats._testing import (
+    _within_stratum_permutations,
+    apply_bh_per_pair,
+    label_permutation_delta,
+    perm_z_p,
+    stratified_permutation_p,
+)
 from sclr._stats._usage import gene_passes_coordination_filter
 
 
@@ -250,6 +256,42 @@ class TestPermutation:
         out1 = label_permutation_delta(ca, cb, fn, n_perms=10, rng=rng1)
         out2 = label_permutation_delta(ca, cb, fn, n_perms=10, rng=rng2)
         assert np.allclose(out1, out2)
+
+
+class TestStratifiedPermutation:
+    codes = np.array([0, 0, 0, 0, 0, 1, 1, 1])
+    labels = np.array([1, 1, 0, 0, 0, 1, 0, 0], dtype=bool)
+
+    @staticmethod
+    def _labels_of(draws, cells):
+        """Statistic of item i: the label of cell ``cells[i]`` (items × draws)."""
+        return draws[:, cells].T.astype(float)
+
+    def _p(self, cells, t_obs, **kw):
+        return stratified_permutation_p(
+            self._labels_of, np.array(cells), t_obs, self.codes, self.labels, rng=np.random.default_rng(1), **kw,
+        )
+
+    def test_draws_are_uniform_within_each_stratum(self):
+        draws = _within_stratum_permutations(self.codes, self.labels, 4000, np.random.default_rng(0))
+        assert (draws[:, :5].sum(axis=1) == 2).all()
+        assert (draws[:, 5:].sum(axis=1) == 1).all()
+        for cols, n_arrangements in ((slice(0, 5), 10), (slice(5, 8), 3)):
+            _, counts = np.unique(draws[:, cols], axis=0, return_counts=True)
+            assert len(counts) == n_arrangements
+            assert np.abs(counts / 4000 - 1 / n_arrangements).max() < 0.03
+
+    def test_p_is_the_exceedance_share(self):
+        # A cell's label is True in 2 of 5 draws in the first stratum and 1 of 3 in the second.
+        np.testing.assert_allclose(self._p([0, 5], [1.0, 1.0], n_perms=4000), [2 / 5, 1 / 3], atol=0.03)
+
+    def test_p_bounds(self):
+        assert self._p([0, 0], [0.0, 2.0], n_perms=99).tolist() == [1.0, 0.01]
+        assert self._p([0, 5], [1.0, 1.0], n_perms=0).tolist() == [1.0, 1.0]
+
+    def test_p_is_independent_of_n_jobs(self):
+        serial, parallel = (self._p([0, 5], [1.0, 1.0], n_perms=600, n_jobs=n_jobs) for n_jobs in (1, 2))
+        np.testing.assert_array_equal(serial, parallel)
 
 
 class TestNetwork:

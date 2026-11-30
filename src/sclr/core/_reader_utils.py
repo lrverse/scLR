@@ -27,17 +27,20 @@ def _find(path: Path, *names: str) -> Path | None:
     return next((path / n for n in names if (path / n).exists()), None)
 
 
-def _read_column0(path: Path) -> list[str]:
-    """First tab-separated field of every non-empty line (gz-aware)."""
+def _read_column(path: Path, col: int = 0) -> list[str]:
+    """Tab-separated field ``col`` of every non-empty line (gz-aware)."""
     opener = gzip.open if path.suffix == ".gz" else open
     with opener(path, "rt") as fh:
-        return [ln.rstrip("\r\n").split("\t", 1)[0] for ln in fh if ln.strip()]
+        return [ln.rstrip("\r\n").split("\t")[col] for ln in fh if ln.strip()]
 
 
-def _read_mtx_triplet(mtx: Path, barcodes: Path, features: Path) -> AnnData:
-    """Cells × features AnnData from a Matrix Market file in either orientation."""
+def _read_mtx_triplet(mtx: Path, barcodes: Path, features: Path, *, feature_col: int = 0) -> AnnData:
+    """Cells × features AnnData from a Matrix Market file in either orientation.
+
+    Feature names come from column ``feature_col`` of ``features``.
+    """
     mat = sp.csr_matrix(scipy.io.mmread(str(mtx)))
-    cells, feats = _read_column0(barcodes), _read_column0(features)
+    cells, feats = _read_column(barcodes), _read_column(features, feature_col)
     if mat.shape == (len(feats), len(cells)):
         mat = mat.T
     elif mat.shape != (len(cells), len(feats)):
@@ -60,21 +63,22 @@ def _find_triplet(
     features: tuple[str, ...],
     *,
     what: str,
+    feature_col: int = 0,
 ) -> AnnData:
-    """Locate an MTX triplet by candidate names and read it."""
+    """Locate an MTX triplet by candidate names and read it (see :func:`_read_mtx_triplet`)."""
     found = [_find(path, *names) for names in (mtx, barcodes, features)]
     if None in found:
         missing = [n[0] for n, f in zip((mtx, barcodes, features), found, strict=False) if f is None]
         msg = f"{what} triplet incomplete under {path}: missing {missing}."
         raise FileNotFoundError(msg)
-    return _read_mtx_triplet(*found)
+    return _read_mtx_triplet(*found, feature_col=feature_col)
 
 
-def _read_mex_dir(directory: Path) -> AnnData:
+def _read_mex_dir(directory: Path, *, feature_col: int = 0) -> AnnData:
     """Read a 10x-style MEX directory (matrix / barcodes / features)."""
     return _find_triplet(
         directory, _gz("matrix.mtx"), _gz("barcodes.tsv"), _gz("features.tsv"),
-        what="MEX",
+        what="MEX", feature_col=feature_col,
     )
 
 
@@ -117,7 +121,8 @@ def _build_long_data(
 
     ``obs["raw_barcode"]`` records the upstream barcode of every cell and
     ``mod["transcript"].var["gene_id"]`` is filled from the catalog when
-    the reader did not provide it.
+    the reader did not provide it; every transcript must then be in the
+    catalog.
     """
     if catalog is not None and (build_catalog or gtf is not None):
         msg = "pass either catalog= or build_catalog=True / gtf=, not both"
@@ -146,10 +151,14 @@ def _build_long_data(
     if catalog is not None and "transcript" in ld.mod:
         tx = ld.mod["transcript"]
         if "gene_id" not in tx.var.columns:
-            tx.var["gene_id"] = (
-                catalog.transcripts["gene_id"].reindex(tx.var_names)
-                .fillna("").astype(str).to_numpy()
-            )
+            missing = tx.var_names.difference(catalog.transcripts.index)
+            if len(missing):
+                msg = (
+                    f"{len(missing)} of {tx.n_vars} transcripts are not in the catalog "
+                    f"(e.g. {list(missing[:3])!r}); build it from the GTF the pipeline quantified against"
+                )
+                raise ValueError(msg)
+            tx.var["gene_id"] = catalog.transcripts.loc[tx.var_names, "gene_id"].astype(str).to_numpy()
     return ld
 
 

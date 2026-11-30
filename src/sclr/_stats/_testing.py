@@ -1,11 +1,13 @@
-"""Permutation nulls and Benjamini-Hochberg FDR."""
+"""Permutation nulls, the stratified χ² and Benjamini-Hochberg FDR."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
+import scipy.sparse as sp
 from statsmodels.stats.multitest import multipletests
 
 from sclr._stats._association import (
@@ -22,11 +24,19 @@ __all__ = [
     "label_permutation_delta",
     "multinomial_perm_null_cluster_aware",
     "perm_z_p",
+    "stratified_chi2",
+    "stratified_delta",
+    "stratified_design",
+    "stratified_permutation_p",
 ]
 
 #: Permutations per parallel chunk. Fixed, so a null depends on the
 #: caller's rng state and n_perms only, never on n_jobs.
 _PERM_CHUNK = 256
+
+#: Draws per sparse product in :func:`stratified_chi2`; bounds its
+#: transcripts × draws work arrays.
+_DRAW_BATCH = 64
 
 
 def _perm_chunk_tasks(rng: np.random.Generator, n_perms: int) -> list[tuple[int, int]]:
@@ -249,6 +259,143 @@ def label_permutation_delta(
         if ra is not None and rb is not None:
             out.append(rb - ra)
     return np.asarray(out, dtype=np.float64)
+
+
+class StratifiedDesign(NamedTuple):
+    """Sparse operators of the stratified χ², over all genes at once.
+
+    A gene-stratum is a (gene, stratum) holding molecules of the gene;
+    ``n_c`` is a cell's molecules of the gene, ``n_s`` its stratum's, and
+    ``π_sk`` transcript ``k``'s share of the stratum's pooled molecules.
+    """
+
+    residual: sp.csr_matrix  #: transcripts × cells, ``x_ck − n_c π_sk``
+    molecules: sp.csr_matrix  #: gene-strata × cells, ``n_c``
+    weight: sp.csr_matrix  #: transcripts × gene-strata, ``π_sk / n_s``
+    n_stratum: np.ndarray  #: gene-strata × 1, ``n_s``
+    tx_starts: np.ndarray  #: first transcript of each gene
+    stratum_starts: np.ndarray  #: first gene-stratum of each gene
+
+
+def stratified_design(counts: sp.csr_matrix, gene_of_tx: np.ndarray, codes: np.ndarray) -> StratifiedDesign:
+    """Build the :class:`StratifiedDesign` of non-negative ``counts`` (cells × transcripts).
+
+    ``gene_of_tx`` numbers the genes 0, 1, … along the columns, which run
+    gene by gene, and every gene holds a molecule; ``codes`` are integer
+    stratum codes per cell.
+    """
+    n_cells, n_tx = counts.shape
+    n_genes, n_strata = gene_of_tx[-1] + 1, codes.max() + 1
+    gene_columns = sp.csr_matrix((np.ones(n_tx), (np.arange(n_tx), gene_of_tx)), shape=(n_tx, n_genes))
+    per_cell = counts @ gene_columns
+    per_cell.eliminate_zeros()
+    per_cell = per_cell.tocoo()
+    keys, gene_stratum = np.unique(per_cell.col.astype(np.int64) * n_strata + codes[per_cell.row], return_inverse=True)
+    molecules = sp.csr_matrix((per_cell.data, (gene_stratum, per_cell.row)), shape=(len(keys), n_cells))
+    n_stratum = np.asarray(molecules.sum(axis=1))
+    stratum_rows = sp.csr_matrix((np.ones(n_cells), (codes, np.arange(n_cells))), shape=(n_strata, n_cells))
+    pooled = (stratum_rows @ counts).tocoo()
+    column = np.searchsorted(keys, gene_of_tx[pooled.col].astype(np.int64) * n_strata + pooled.row)
+    share = sp.csr_matrix((pooled.data / n_stratum[column, 0], (pooled.col, column)), shape=(n_tx, len(keys)))
+    return StratifiedDesign(
+        residual=(counts.T - share @ molecules).tocsr(),
+        molecules=molecules,
+        weight=(share @ sp.diags(1 / n_stratum[:, 0])).tocsr(),
+        n_stratum=n_stratum,
+        tx_starts=np.searchsorted(gene_of_tx, np.arange(n_genes)),
+        stratum_starts=np.searchsorted(keys // n_strata, np.arange(n_genes)),
+    )
+
+
+def stratified_chi2(labels: np.ndarray, design: StratifiedDesign) -> np.ndarray:
+    """Stratified χ² per gene (rows) for each row of ``labels`` (draws × cells, True = group b).
+
+    Σ_k (Σ_s D_sk)² / Σ_s V_sk, with D_sk a stratum's group-b count of
+    transcript ``k`` minus its expectation ``n_bs π_sk`` and
+    ``V_sk = π_sk n_as n_bs / n_s`` its variance: the Pearson χ², without
+    Yates' correction, when there is one stratum. Sparse products only, so
+    the cost does not depend on a BLAS thread pool.
+    """
+    out = np.empty((len(design.tx_starts), len(labels)))
+    for start in range(0, len(labels), _DRAW_BATCH):
+        b = np.ascontiguousarray(labels[start:start + _DRAW_BATCH].T, dtype=np.float64)
+        dev = design.residual @ b
+        n_b = design.molecules @ b
+        var = design.weight @ (n_b * (design.n_stratum - n_b))
+        terms = np.divide(dev * dev, var, out=np.zeros_like(dev), where=var > 0)
+        out[:, start:start + _DRAW_BATCH] = np.add.reduceat(terms, design.tx_starts, axis=0)
+    return out
+
+
+def stratified_delta(labels: np.ndarray, design: StratifiedDesign) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Within-stratum Δπ per transcript for one labelling (True = group b), and its support per gene.
+
+    Δπ is Σ_s D_sk / Σ_s w_s with the Mantel–Haenszel weights
+    ``w_s = n_as n_bs / n_s``: the weighted mean over strata of group b's
+    share minus group a's. The support is the number of strata holding
+    molecules of both groups and of their cells with molecules; Δπ is NaN
+    for a gene with no such stratum.
+    """
+    b = labels.astype(np.float64)
+    n_b = design.molecules @ b
+    n_stratum = design.n_stratum[:, 0]
+    weight = n_b * (n_stratum - n_b) / n_stratum
+    both = weight > 0
+    n_tx = np.diff(np.r_[design.tx_starts, design.residual.shape[0]])
+    gene_weight = np.repeat(np.add.reduceat(weight, design.stratum_starts), n_tx)
+    return (
+        np.divide(design.residual @ b, gene_weight, out=np.full(len(gene_weight), np.nan), where=gene_weight > 0),
+        np.add.reduceat(both.astype(np.int64), design.stratum_starts),
+        np.add.reduceat(both * np.diff(design.molecules.indptr), design.stratum_starts),
+    )
+
+
+def _within_stratum_permutations(
+    codes: np.ndarray, labels: np.ndarray, size: int, rng: np.random.Generator,
+) -> np.ndarray:
+    """``(size, n)`` draws of ``labels``, each permuted among the cells sharing a stratum code (integers ≥ 0)."""
+    order = np.argsort(codes + rng.random((size, len(codes))), axis=1)
+    by_stratum = labels[np.argsort(codes, kind="stable")]
+    out = np.empty((size, len(codes)), dtype=labels.dtype)
+    np.put_along_axis(out, order, np.broadcast_to(by_stratum, out.shape), axis=1)
+    return out
+
+
+def _stratified_exceedance_chunk(seed, size, stat, data, floor, codes, labels) -> np.ndarray:
+    draws = _within_stratum_permutations(codes, labels, size, np.random.default_rng(seed))
+    return (stat(draws, data) >= floor[:, None]).sum(axis=1)
+
+
+def stratified_permutation_p(
+    stat: Callable[[np.ndarray, object], np.ndarray],
+    data: object,
+    t_obs: np.ndarray,
+    codes: np.ndarray,
+    labels: np.ndarray,
+    *,
+    n_perms: int,
+    rng: np.random.Generator,
+    n_jobs: int = 1,
+) -> np.ndarray:
+    """Permutation P per item, with ``labels`` permuted among the cells of each stratum.
+
+    ``stat(draws, data)`` maps an ``(n_draws, n_cells)`` label matrix to an
+    ``(n_items, n_draws)`` matrix of statistics, ``t_obs`` holds the
+    observed ones and ``P = (1 + #draws ≥ t_obs) / (1 + n_perms)``.
+    ``codes`` are integer stratum codes per cell. Independent of ``n_jobs``;
+    keep ``data`` to a few large arrays, which the worker processes map
+    instead of receiving a copy per chunk.
+    """
+    t_obs = np.asarray(t_obs, dtype=np.float64)
+    floor = t_obs - 1e-9 * np.maximum(t_obs, 1.0)
+    exceedances = sum(
+        _run_chunks(
+            _stratified_exceedance_chunk, _perm_chunk_tasks(rng, n_perms), n_jobs,
+            stat, data, floor, codes, labels,
+        ),
+        np.zeros(len(t_obs), dtype=np.int64),
+    )
+    return (1 + exceedances) / (1 + n_perms)
 
 
 def bh_fdr(p_values: np.ndarray, *, mask: np.ndarray | None = None) -> np.ndarray:

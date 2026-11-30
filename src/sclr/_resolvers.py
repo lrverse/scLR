@@ -49,16 +49,22 @@ def resolve_counts_matrix(
     *,
     require_nonnegative_int: bool = True,
     allow_fractional: bool = False,
-) -> np.ndarray:
-    """Dense ``float64`` copy of ``adata.X`` or ``adata.layers[counts_layer]``.
+    sparse: bool = False,
+) -> np.ndarray | sp.csr_matrix:
+    """``float64`` ``adata.X`` or ``adata.layers[counts_layer]``: a dense copy, or CSR with ``sparse``.
 
     With ``require_nonnegative_int`` the values must be non-negative and
     integer-like (``atol=1e-9``, ``rtol=0``, so the gate means the same
     thing at every expression level); ``allow_fractional`` keeps only the
     non-negativity check, for EM output that is fractional by construction.
+    The CSR form shares the stored matrix when it already is ``float64`` CSR.
     """
     X = adata.X if counts_layer is None else adata.layers[counts_layer]
-    arr = (X.toarray() if sp.issparse(X) else np.asarray(X)).astype(np.float64, copy=True)
+    if sparse:
+        out = sp.csr_matrix(X, dtype=np.float64)
+        arr = out.data
+    else:
+        out = arr = (X.toarray() if sp.issparse(X) else np.asarray(X)).astype(np.float64, copy=True)
     if require_nonnegative_int:
         if np.any(arr < 0):
             msg = f"counts must be non-negative; got min={float(arr.min())}."
@@ -72,7 +78,7 @@ def resolve_counts_matrix(
                 "fractional EM output (oarfish, lr_kallisto)."
             )
             raise ValueError(msg)
-    return arr
+    return out
 
 
 def resolve_tx_gene_mapping(ldata: LongData) -> pd.Series:

@@ -132,59 +132,100 @@ class TestIsoQuant:
 # ===========================================================================
 
 
-def _make_wf_dir(tmp_path: Path, alias: str = "sample1", matrix_type: str = "processed") -> Path:
+_WF_GENES = [  # (gene_id, gene_name, transcript ids); the two DUP genes share a name
+    (f"ENSG{g:011d}.1", name, [f"ENST{g:011d}{k}.1" for k in range(2)])
+    for g, name in enumerate(["GENE0", "GENE1", "GENE2", "GENE3", "DUP", "DUP"])
+]
+
+
+def _write_wf_gtf(path: Path, genes=_WF_GENES) -> Path:
+    lines = []
+    for g, (gid, name, txs) in enumerate(genes):
+        s0 = 1000 * (g + 1)
+        lines.append(f'chr1\tt\tgene\t{s0}\t{s0 + 500}\t.\t+\t.\tgene_id "{gid}"; gene_name "{name}";')
+        for tid in txs:
+            attrs = f'gene_id "{gid}"; transcript_id "{tid}";'
+            lines.append(f"chr1\tt\ttranscript\t{s0}\t{s0 + 500}\t.\t+\t.\t{attrs}")
+            lines.append(f"chr1\tt\texon\t{s0}\t{s0 + 100}\t.\t+\t.\t{attrs}")
+            lines.append(f"chr1\tt\texon\t{s0 + 300}\t{s0 + 500}\t.\t+\t.\t{attrs}")
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def _make_wf_dir(tmp_path: Path, alias: str = "sample1", gene_names: list[str] | None = None) -> Path:
+    """wf-single-cell v2 MEX layout: ``unknown_N`` placeholder ids in features column 0."""
     root = tmp_path / "wf_single_cell"
     sample = root / alias
     sample.mkdir(parents=True)
-
-    n_genes, n_tx, n_cells = 25, 50, 15
+    n_cells = 15
     barcodes = [f"AAA{i:05d}-1" for i in range(n_cells)]
-    gene_features = [f"ENSG{i:08d}\tGENE{i}\tGene Expression" for i in range(n_genes)]
-    tx_features = [f"ENST{i:08d}\tTX{i}\tGene Expression" for i in range(n_tx)]
-
-    for kind, n_feat, feats, seed in [
-        ("gene", n_genes, gene_features, 20),
-        ("transcript", n_tx, tx_features, 21),
-    ]:
-        sub = sample / f"{alias}.{kind}_{matrix_type}_feature_bc_matrix"
-        sub.mkdir()
-        _write_mtx_gz(sub / "matrix.mtx.gz", _make_counts(n_feat, n_cells, seed=seed))
-        _write_lines_gz(sub / "barcodes.tsv.gz", barcodes)
-        _write_lines_gz(sub / "features.tsv.gz", feats)
+    features = {
+        "gene": gene_names or list(dict.fromkeys(name for _, name, _ in _WF_GENES)),
+        "transcript": [t for _, _, txs in _WF_GENES for t in txs],
+    }
+    for seed, (kind, names) in enumerate(features.items()):
+        raw = _make_counts(len(names), n_cells, seed=20 + seed)
+        processed = raw.multiply(1e4 / np.maximum(raw.sum(0), 1)).log1p().tocsr()
+        lines = [f"unknown_{i:05d}\t{n}\tGene Expression" for i, n in enumerate(names)]
+        for matrix_type, mat in (("raw", raw), ("processed", processed)):
+            sub = sample / f"{alias}.{kind}_{matrix_type}_feature_bc_matrix"
+            sub.mkdir()
+            _write_mtx_gz(sub / "matrix.mtx.gz", mat)
+            _write_lines_gz(sub / "barcodes.tsv.gz", barcodes)
+            _write_lines_gz(sub / "features.tsv.gz", lines)
     return root
 
 
 class TestWfSingleCell:
     def test_full_load(self, tmp_path):
         root = _make_wf_dir(tmp_path)
-        ld = sclr.read_wf_single_cell(root)
+        ld = sclr.read_wf_single_cell(root, build_catalog=True, gtf=_write_wf_gtf(tmp_path / "a.gtf"))
+        gene, tx = ld.mod["gene"], ld.mod["transcript"]
         assert ld.n_obs == 15
-        assert ld.mod["gene"].n_vars == 25
-        assert ld.mod["transcript"].n_vars == 50
+        assert list(gene.var_names) == [gid for gid, _, _ in _WF_GENES[:4]] + ["DUP"]
+        assert list(gene.var["gene_name"]) == ["GENE0", "GENE1", "GENE2", "GENE3", "DUP"]
+        assert list(tx.var_names) == [t for _, _, txs in _WF_GENES for t in txs]
+        assert tx.var.loc["ENST000000000001.1", "gene_id"] == "ENSG00000000000.1"
 
-    def test_alias_autodetect_root(self, tmp_path):
-        root = _make_wf_dir(tmp_path, alias="solo")
-        ld = sclr.read_wf_single_cell(root)
-        assert ld.n_obs == 15
+    def test_reads_raw_counts(self, tmp_path):
+        catalog = sclr.TranscriptCatalog.from_gtf(_write_wf_gtf(tmp_path / "a.gtf"))
+        ld = sclr.read_wf_single_cell(_make_wf_dir(tmp_path), catalog=catalog)
+        assert ld.catalog is catalog
+        for seed, (kind, n_features) in enumerate([("gene", 5), ("transcript", 12)]):
+            expected = _make_counts(n_features, 15, seed=20 + seed).T.toarray()
+            np.testing.assert_array_equal(ld.mod[kind].X.toarray(), expected)
+
+    def test_raw_barcode_drops_the_suffix(self, tmp_path):
+        root = _make_wf_dir(tmp_path)
+        ld = sclr.read_wf_single_cell(root, build_catalog=True, gtf=_write_wf_gtf(tmp_path / "a.gtf"))
+        assert ld.obs_names[0] == "AAA00000-1"
+        assert ld.obs["raw_barcode"].iloc[0] == "AAA00000"
 
     def test_explicit_alias(self, tmp_path):
         root = _make_wf_dir(tmp_path, alias="myrun")
-        ld = sclr.read_wf_single_cell(root, alias="myrun")
+        ld = sclr.read_wf_single_cell(root, alias="myrun", build_catalog=True, gtf=_write_wf_gtf(tmp_path / "a.gtf"))
         assert ld.n_obs == 15
 
-    def test_raw_variant(self, tmp_path):
-        root = _make_wf_dir(tmp_path, matrix_type="raw")
-        ld = sclr.read_wf_single_cell(root, matrix_type="raw")
-        assert ld.n_obs == 15
+    def test_catalog_is_required(self, tmp_path):
+        with pytest.raises(ValueError, match="needs the annotation"):
+            sclr.read_wf_single_cell(_make_wf_dir(tmp_path))
+
+    def test_gene_name_absent_from_catalog_raises(self, tmp_path):
+        root = _make_wf_dir(tmp_path, gene_names=["GENE0", "GENE1", "GENE2", "GENE3", "GHOST"])
+        with pytest.raises(ValueError, match="gene names are not in the catalog"):
+            sclr.read_wf_single_cell(root, build_catalog=True, gtf=_write_wf_gtf(tmp_path / "a.gtf"))
+
+    def test_transcript_absent_from_catalog_raises(self, tmp_path):
+        root = _make_wf_dir(tmp_path)
+        gtf = _write_wf_gtf(tmp_path / "a.gtf", genes=[*_WF_GENES[:5], (_WF_GENES[5][0], "DUP", ["ENST_other.1"])])
+        with pytest.raises(ValueError, match="transcripts are not in the catalog"):
+            sclr.read_wf_single_cell(root, build_catalog=True, gtf=gtf)
 
     def test_missing_mex_raises(self, tmp_path):
         root = _make_wf_dir(tmp_path)
-        # remove a file from the MEX dir
-        sample = root / "sample1"
-        gene_dir = sample / "sample1.gene_processed_feature_bc_matrix"
-        (gene_dir / "matrix.mtx.gz").unlink()
+        (root / "sample1" / "sample1.gene_raw_feature_bc_matrix" / "matrix.mtx.gz").unlink()
         with pytest.raises(FileNotFoundError, match="MEX triplet incomplete"):
-            sclr.read_wf_single_cell(root)
+            sclr.read_wf_single_cell(root, build_catalog=True, gtf=_write_wf_gtf(tmp_path / "a.gtf"))
 
 
 # ===========================================================================

@@ -48,16 +48,18 @@ def _coords_table(
     return out
 
 
-def _attach_spatial(ldata: LongData, coords: pd.DataFrame, *, require_all: bool) -> LongData:
+def _attach_spatial(
+    ldata: LongData, coords: pd.DataFrame, *, require_all: bool, what: str = "coords row",
+) -> LongData:
     """Write ``coords`` (``barcode``, ``x``, ``y``) to ``obsm["spatial"]`` on every modality.
 
-    Cells without a row are dropped, or raise when ``require_all``.
+    Cells without a row are dropped, or raise when ``require_all``, naming the row as ``what``.
     """
     xy = coords.set_index("barcode")[["x", "y"]].reindex(gene_modality(ldata).obs_names)
     missing = xy["x"].isna()
     if missing.any():
         if require_all:
-            msg = f"{int(missing.sum())} cells have no coords row (e.g. {list(xy.index[missing][:3])!r})"
+            msg = f"{int(missing.sum())} cells have no {what} (e.g. {list(xy.index[missing][:3])!r})"
             raise ValueError(msg)
         if missing.all():
             msg = "no overlap between the container's cells and the coords table"
@@ -113,11 +115,11 @@ def read_visium_lr(
     sr = sc.read_visium(Path(spaceranger_outs), library_id=library_id)
     sr.var_names_make_unique()
     ldata = _run_lr_reader(lr_reader, lr_path, lr_kwargs)
-    attach_gene_sr(ldata, sr, platform="Illumina-Visium")
     coords = pd.DataFrame({
         "barcode": list(sr.obs_names), "x": sr.obsm["spatial"][:, 0], "y": sr.obsm["spatial"][:, 1],
     })
     ldata = _attach_spatial(ldata, coords, require_all=require_all_spots)
+    attach_gene_sr(ldata, sr, platform="Illumina-Visium")
     ldata.uns["spatial"] = dict(sr.uns.get("spatial", {}))
     return ldata
 
@@ -218,7 +220,8 @@ def read_slide_tags(
     barcode_col, x_col, y_col, sep
         See :func:`read_slide_seq_lr`.
     require_all_spots
-        Raise when a cell has no coordinate; otherwise drop it.
+        Raise when an snRNA cell has no coordinate, or a long-read cell
+        no located snRNA nucleus; otherwise drop it.
 
     Returns
     -------
@@ -244,5 +247,9 @@ def read_slide_tags(
         msg = "lr_reader was given without lr_path"
         raise ValueError(msg)
     ldata = _run_lr_reader(lr_reader, lr_path, lr_kwargs)
+    ldata = _attach_spatial(
+        ldata, table[table["barcode"].isin(snrna.obs_names)],
+        require_all=require_all_spots, what="located snRNA nucleus",
+    )
     attach_gene_sr(ldata, snrna, platform="10x-snRNA")
-    return _attach_spatial(ldata, table, require_all=require_all_spots)
+    return ldata

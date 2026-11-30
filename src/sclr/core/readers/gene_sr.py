@@ -8,7 +8,7 @@ from anndata import AnnData
 from lrdata import LongData
 
 from sclr._resolvers import gene_modality
-from sclr.core._reader_utils import VAR_GENE_SR_COLS, _reindex_with_zero_rows
+from sclr.core._reader_utils import VAR_GENE_SR_COLS
 
 
 def _fill_sr_var(ad: AnnData, platform: str | None) -> None:
@@ -73,8 +73,11 @@ def attach_gene_sr(
 ) -> AnnData:
     """Attach a short-read gene matrix as ``ldata.mod["gene_sr"]``.
 
-    Cells are matched by ``obs_names``; cells of ``ldata`` absent from
-    ``sr_adata`` get a zero row, cells only in ``sr_adata`` are dropped.
+    Cells are matched by ``obs_names``. Every cell of ``ldata`` needs a
+    short-read row, since a cell the short-read library did not measure
+    has no short-read counts, not zero counts: subset the container to
+    the short-read cells first. Cells only in ``sr_adata`` are dropped;
+    its ``obs`` / ``obsm`` (scirpy's ``obsm["airr"]`` included) come along.
 
     Parameters
     ----------
@@ -89,15 +92,22 @@ def attach_gene_sr(
     Returns
     -------
     The attached modality (``ldata.mod["gene_sr"]``).
+
+    Raises
+    ------
+    ValueError
+        A cell of ``ldata`` has no short-read row.
     """
-    ref_cells = list(gene_modality(ldata).obs_names)
-    if not set(sr_adata.obs_names) & set(ref_cells):
+    ref_cells = gene_modality(ldata).obs_names
+    missing = ref_cells.difference(sr_adata.obs_names)
+    if len(missing):
         msg = (
-            f"no cell overlap between the short-read matrix ({sr_adata.n_obs} cells, e.g. "
-            f"{list(sr_adata.obs_names[:2])!r}) and mod['gene'] (e.g. {ref_cells[:2]!r})"
+            f"{len(missing)} of {len(ref_cells)} cells of mod['gene'] have no short-read row "
+            f"(e.g. {list(missing[:2])!r}; short-read cells look like {list(sr_adata.obs_names[:2])!r}); "
+            "subset the container to the short-read cells first"
         )
         raise ValueError(msg)
-    sr = _reindex_with_zero_rows(sr_adata, ref_cells)
+    sr = sr_adata[ref_cells].copy()
     _fill_sr_var(sr, platform)
     ldata.mod["gene_sr"] = sr
     return sr

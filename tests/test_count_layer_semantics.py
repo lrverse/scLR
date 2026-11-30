@@ -18,10 +18,11 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr import LongData, pp, tl
-from sclr._resolvers import resolve_gene_groups
+from sclr._resolvers import resolve_counts_matrix, resolve_gene_groups
 from sclr._stats._usage import nan_undetected_composition
 
 N_CELLS = 60
@@ -237,3 +238,30 @@ class TestFractionalCountsOptIn:
         """χ²/Fisher-only tools must not grow an escape hatch."""
         with pytest.raises(TypeError):
             tl.die(em_ld, "state", allow_fractional_counts=True)
+
+
+class TestSparseCountGate:
+    """``resolve_counts_matrix(sparse=True)`` applies the same gate without densifying."""
+
+    @staticmethod
+    def _adata(values) -> AnnData:
+        return AnnData(X=sp.csr_matrix(np.array(values, dtype=np.float32)))
+
+    def test_matches_the_dense_form(self):
+        adata = self._adata([[0, 2, 0], [1, 0, 3]])
+        out = resolve_counts_matrix(adata, None, sparse=True)
+        assert sp.isspmatrix_csr(out)
+        assert out.dtype == np.float64
+        np.testing.assert_array_equal(out.toarray(), resolve_counts_matrix(adata, None))
+
+    @pytest.mark.parametrize(
+        ("values", "allow_fractional", "match"),
+        [([[0, 1.5]], False, "non-integer"), ([[0, -1.0]], False, "non-negative"), ([[0, -0.5]], True, "non-negative")],
+    )
+    def test_gate_reads_the_stored_values(self, values, allow_fractional, match):
+        with pytest.raises(ValueError, match=match):
+            resolve_counts_matrix(self._adata(values), None, sparse=True, allow_fractional=allow_fractional)
+
+    def test_fractions_pass_when_declared(self):
+        out = resolve_counts_matrix(self._adata([[0, 1.5]]), None, sparse=True, allow_fractional=True)
+        assert out.toarray().tolist() == [[0.0, 1.5]]

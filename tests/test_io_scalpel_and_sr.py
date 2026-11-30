@@ -263,20 +263,32 @@ class TestAttachGeneSr:
         for col in VAR_GENE_SR_COLS:
             assert col in ldata_3cells.mod["gene_sr"].var.columns
 
-    def test_attaches_with_zero_rows_for_missing_cells(self, ldata_3cells):
-        # SR has only 2 of 3 cells. Missing cell becomes a zero row.
+    def test_missing_cells_raise(self, ldata_3cells):
+        # A cell the short-read library did not measure has no counts, not zero counts.
         sr = AnnData(
             X=sp.csr_matrix(np.ones((2, 4), dtype=np.float32) * 9),
             obs=pd.DataFrame(index=["cell_0001-1", "cell_0002-1"]),
             var=pd.DataFrame(index=[f"SR_GENE_{i}" for i in range(4)]),
         )
-        attach_gene_sr(ldata_3cells, sr)
-        X = np.asarray(ldata_3cells.mod["gene_sr"].X.todense(), dtype=np.float32)
-        cells = list(ldata_3cells.mod["gene_sr"].obs_names)
-        i_missing = cells.index("cell_0003-1")
-        assert X[i_missing].sum() == 0
-        i_present = cells.index("cell_0001-1")
-        assert X[i_present].sum() == pytest.approx(9 * 4)
+        with pytest.raises(ValueError, match="1 of 3 cells of mod\\['gene'\\] have no short-read row"):
+            attach_gene_sr(ldata_3cells, sr)
+        attach_gene_sr(ldata_3cells[["cell_0001-1", "cell_0002-1"]].copy(), sr)
+
+    def test_rows_obs_and_awkward_obsm_follow_the_container_cells(self, ldata_3cells):
+        ak = pytest.importorskip("awkward")
+        cells = ["cell_0003-1", "cell_0001-1", "extra-1", "cell_0002-1"]
+        sr = AnnData(
+            X=sp.csr_matrix(np.arange(4, dtype=np.float32).reshape(4, 1)),
+            obs=pd.DataFrame({"clone": cells}, index=cells),
+            var=pd.DataFrame(index=["SR_A"]),
+        )
+        sr.obsm["airr"] = ak.Array([[{"locus": c}] for c in cells])
+        out = attach_gene_sr(ldata_3cells, sr)
+        assert list(out.obs_names) == list(ldata_3cells.mod["gene"].obs_names)
+        assert list(out.obs["clone"]) == list(out.obs_names)
+        assert [chains[0]["locus"] for chains in ak.to_list(out.obsm["airr"])] == list(out.obs_names)
+        assert out.X.toarray().ravel().tolist() == [1.0, 3.0, 0.0]
+        assert sr.n_obs == 4
 
     def test_barcode_suffix_must_be_fixed_upstream(self, ldata_3cells):
         # SR barcodes lack the LR "-1" suffix: no silent regex repair —
@@ -286,7 +298,7 @@ class TestAttachGeneSr:
             obs=pd.DataFrame(index=["cell_0001", "cell_0002", "cell_0003"]),
             var=pd.DataFrame(index=["SR_A", "SR_B"]),
         )
-        with pytest.raises(ValueError, match="no cell overlap"):
+        with pytest.raises(ValueError, match="no short-read row"):
             attach_gene_sr(ldata_3cells, sr)
         sr.obs_names = sr.obs_names + "-1"
         attach_gene_sr(ldata_3cells, sr)
@@ -298,5 +310,5 @@ class TestAttachGeneSr:
             obs=pd.DataFrame(index=["foreign_bc_1", "foreign_bc_2"]),
             var=pd.DataFrame(index=["SR_A"]),
         )
-        with pytest.raises(ValueError, match="no cell overlap"):
+        with pytest.raises(ValueError, match="no short-read row"):
             attach_gene_sr(ldata_3cells, sr)

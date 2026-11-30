@@ -210,6 +210,31 @@ class TestSlideTags:
         assert ("gene_sr" in ld.mod)
         assert "spatial" in ld.mod["gene"].obsm
 
+    def test_lr_cells_need_a_located_nucleus(self, tmp_path):
+        # nuc_3 has an snRNA row but no coordinate, nuc_4 a coordinate but no snRNA row.
+        snrna = AnnData(
+            X=sp.csr_matrix(np.arange(15, dtype=np.float32).reshape(3, 5)),
+            obs=pd.DataFrame(index=["nuc_1", "nuc_2", "nuc_3"]),
+            var=pd.DataFrame(index=[f"GENE_{i}" for i in range(5)]),
+        )
+        snrna.write_h5ad(tmp_path / "snrna.h5ad")
+        coords = pd.DataFrame({"barcode": ["nuc_1", "nuc_2", "nuc_4"], "x": [1.0, 2.0, 4.0], "y": [4.0, 5.0, 7.0]})
+        ld = read_slide_tags(
+            tmp_path / "snrna.h5ad", coords, lr_path="ignored",
+            lr_reader=_stub_lr_reader(["nuc_4", "nuc_2", "nuc_3", "nuc_1"]),
+        )
+        assert list(ld.obs_names) == ["nuc_2", "nuc_1"]
+        np.testing.assert_array_equal(ld.mod["gene_sr"].X.toarray(), snrna.X.toarray()[[1, 0]])
+        for mod in ("gene", "transcript", "gene_sr"):
+            np.testing.assert_array_equal(ld.mod[mod].obsm["spatial"], [[2.0, 5.0], [1.0, 4.0]])
+
+        snrna[:2].write_h5ad(tmp_path / "located.h5ad")
+        with pytest.raises(ValueError, match=r"1 cells have no located snRNA nucleus \(e\.g\. \['nuc_4'\]\)"):
+            read_slide_tags(
+                tmp_path / "located.h5ad", coords, lr_path="ignored",
+                lr_reader=_stub_lr_reader(["nuc_1", "nuc_2", "nuc_4"]), require_all_spots=True,
+            )
+
     def test_lr_path_without_reader_raises(self, tmp_path):
         snrna = AnnData(
             X=sp.csr_matrix(np.ones((1, 1), dtype=np.float32)),
@@ -329,6 +354,22 @@ class TestVisiumLr:
         # uns["spatial"] carries scalefactors / images.
         assert "spatial" in ld.uns
         assert "testlib" in ld.uns["spatial"]
+
+    def test_lr_cells_off_the_spots(self, tmp_path):
+        import scanpy as sc
+
+        spots = ["AAACCT-1", "AAACGA-1", "AAACTG-1"]
+        outs = tmp_path / "outs"
+        _write_minimal_visium(outs, spots)
+        lr_reader = _stub_lr_reader(["AAACTG-1", "OFFTIS-1", "AAACCT-1", "AAACGA-1"])
+        ld = read_visium_lr(outs, "ignored", lr_reader=lr_reader, library_id="testlib")
+        assert list(ld.obs_names) == ["AAACTG-1", "AAACCT-1", "AAACGA-1"]
+        visium = sc.read_visium(outs, library_id="testlib")[ld.obs_names]
+        np.testing.assert_array_equal(ld.mod["gene_sr"].X.toarray(), visium.X.toarray())
+        for mod in ("gene", "transcript", "gene_sr"):
+            np.testing.assert_array_equal(ld.mod[mod].obsm["spatial"], visium.obsm["spatial"])
+        with pytest.raises(ValueError, match=r"1 cells have no coords row \(e\.g\. \['OFFTIS-1'\]\)"):
+            read_visium_lr(outs, "ignored", lr_reader=lr_reader, library_id="testlib", require_all_spots=True)
 
     def test_rejects_non_longdata_lr(self, tmp_path):
         cells = ["AAACCT-1", "AAACGA-1", "AAACTG-1"]

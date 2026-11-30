@@ -3,7 +3,8 @@
 Four per-gene tests of whether the within-gene transcript composition
 differs between groups: Pearson χ² on pooled counts, summed per-transcript
 beta-binomial LRTs, a Dirichlet-multinomial LRT (SCOTCH, Hu et al. 2024),
-and a per-sample pseudobulk Poisson GLM.
+and a per-sample pseudobulk Poisson GLM. With ``strata``, χ² becomes a
+stratified χ² with a within-stratum permutation P.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from typing import Literal
 
 import numpy as np
 import pandas as pd
+import scipy.sparse as sp
 from lrdata import LongData
 from scipy.special import chdtrc
 from scipy.stats import chi2
@@ -25,10 +27,17 @@ from sclr._resolvers import (
     resolve_gene_groups,
     resolve_group_labels,
     resolve_group_pairs,
+    resolve_obs_groups,
     write_uns_payload,
 )
 from sclr._stats._models import bb_lrt_pooled_vs_split, dm_lrt_pooled_vs_split
-from sclr._stats._testing import apply_bh_per_pair
+from sclr._stats._testing import (
+    apply_bh_per_pair,
+    stratified_chi2,
+    stratified_delta,
+    stratified_design,
+    stratified_permutation_p,
+)
 
 DTUMethod = Literal[
     "chi2", "beta_binomial", "dirichlet_multinomial", "pseudobulk_glm"
@@ -51,6 +60,9 @@ def dtu(  # noqa: PLR0913
     reference: str | None = None,
     layer: str | None = None,
     sample: str | None = None,
+    strata: str | None = None,
+    n_permutations: int = 10_000,
+    random_state: int = 0,
     min_gene_total: int = 20,
     min_isoforms_per_gene: int = 2,
     allow_fractional_counts: bool = False,
@@ -83,15 +95,37 @@ def dtu(  # noqa: PLR0913
     sample
         Column of ``ldata.mod['gene'].obs`` naming biological replicates,
         required by ``"pseudobulk_glm"``.
+    strata
+        Column naming strata (e.g. clonotype or patient) to compare the
+        groups within, with ``"chi2"`` only. The statistic is the
+        stratified χ² Σ_k (Σ_s D_sk)² / Σ_s V_sk, where D_sk is a
+        stratum's group-b count of transcript k minus its expectation
+        from the stratum's pooled composition and V_sk its variance — the
+        Pearson χ², without Yates' correction, when there is one stratum.
+        P comes from permuting the group labels among the cells of each
+        stratum, which calibrates it against both the strata's
+        composition and cell-to-cell over-dispersion. Cells without a
+        stratum, and strata holding one group only, are left out; a gene
+        is tested when the remaining cells hold ``min_gene_total``
+        molecules of it over at least two transcripts. Neither rule
+        depends on how the labels fall within a stratum, as the
+        permutation P requires.
+    n_permutations
+        Permutations for ``strata``; the smallest P is 1 / (n + 1).
+    random_state
+        Seed for ``strata``'s permutations.
     min_gene_total
-        Skip genes with fewer summed counts than this.
+        Skip genes with fewer summed counts than this; with ``strata``,
+        counted over the cells that enter the comparison.
     min_isoforms_per_gene
         Skip genes with fewer transcripts than this.
     allow_fractional_counts
         Accept non-integer counts (EM output) for the count-likelihood
-        methods; ``"chi2"`` never checks.
+        methods; ``"chi2"`` checks nothing, and with ``strata`` only that
+        no value is negative.
     n_jobs
-        Worker processes for the per-gene likelihood fits.
+        Worker processes for the per-gene likelihood fits, or for the
+        permutations of ``strata``.
     key_added
         Key under ``ldata.mod['gene'].uns``.
     copy
@@ -106,7 +140,12 @@ def dtu(  # noqa: PLR0913
     ones as two isoforms always are; positive = up in ``group_b``) and
     ``n_transcripts``, plus ``p_transcript_min`` /
     ``n_active_isoforms`` for ``"dirichlet_multinomial"`` and
-    ``n_transcripts_tested`` for the summed methods.
+    ``n_transcripts_tested`` for the summed methods. With ``strata``,
+    ``effect_size`` is the within-stratum Δπ (stratum weights
+    n_a·n_b / n, Mantel–Haenszel) and ``n_strata`` / ``n_cells`` count the
+    strata where both groups carry the gene and their cells with molecules;
+    a gene no stratum carries in both groups has ``n_strata`` 0, statistic
+    0, P 1 and no ``effect_size``.
     """
     if copy:
         ldata = ldata.copy()
@@ -119,12 +158,19 @@ def dtu(  # noqa: PLR0913
             "replicates; one pseudobulk per group is a saturated model"
         )
         raise ValueError(msg)
+    if strata is not None and method != "chi2":
+        msg = (
+            "strata= needs method='chi2': the within-stratum permutation calibrates the test, "
+            "and χ² is the statistic cheap enough to recompute for every permutation"
+        )
+        raise ValueError(msg)
 
     tx_ad = ldata.require("transcript")
-    X_dense = resolve_counts_matrix(
+    X = resolve_counts_matrix(
         tx_ad, layer,
-        require_nonnegative_int=method in _COUNT_METHODS,
-        allow_fractional=allow_fractional_counts,
+        require_nonnegative_int=method in _COUNT_METHODS or strata is not None,
+        allow_fractional=allow_fractional_counts or strata is not None,
+        sparse=strata is not None,
     )
     groups = resolve_group_labels(ldata, groupby, modality="transcript")
     group_labels = sorted(pd.unique(groups).tolist())
@@ -139,10 +185,10 @@ def dtu(  # noqa: PLR0913
     )
 
     gene_to_idx = resolve_gene_groups(tx_ad)
-    col_total = X_dense.sum(axis=0)
+    col_total = np.asarray(X.sum(axis=0)).ravel()
     col_sums = (
-        {g: X_dense[m].sum(axis=0) for g, m in masks.items()}
-        if method == "chi2" else {}
+        {g: X[m].sum(axis=0) for g, m in masks.items()}
+        if method == "chi2" and strata is None else {}
     )
     gene_items = [
         (gene, idx) for gene, idx in gene_to_idx.items()
@@ -153,7 +199,7 @@ def dtu(  # noqa: PLR0913
     def _rows_for(items: list[tuple[str, np.ndarray]]) -> list[dict]:
         out: list[dict] = []
         for gene, idx in items:
-            gene_counts = None if method == "chi2" else X_dense[:, idx]
+            gene_counts = None if method == "chi2" else X[:, idx]
             for g_a, g_b in pairs:
                 if method == "chi2":
                     row = _chi2_from_totals(col_sums[g_a][idx], col_sums[g_b][idx])
@@ -174,7 +220,13 @@ def dtu(  # noqa: PLR0913
                 out.append(row)
         return out
 
-    if n_jobs > 1 and method != "chi2" and len(gene_items) > 1:
+    if strata is not None:
+        rows = _dtu_stratified(
+            X, gene_items, pairs, groups,
+            resolve_obs_groups(ldata, strata, modality="transcript"),
+            min_gene_total, n_permutations, np.random.default_rng(random_state), n_jobs,
+        )
+    elif n_jobs > 1 and method != "chi2" and len(gene_items) > 1:
         # Contiguous chunks keep the serial row order; joblib memmaps the
         # dense matrix instead of pickling it per task.
         from joblib import Parallel, delayed
@@ -192,7 +244,9 @@ def dtu(  # noqa: PLR0913
 
     index_cols = ["gene_id", "group_a", "group_b"]
     out_cols = ["statistic", "p_value", "p_adj", "effect_size", "n_transcripts"]
-    if method == "dirichlet_multinomial":
+    if strata is not None:
+        out_cols += ["n_strata", "n_cells"]
+    elif method == "dirichlet_multinomial":
         out_cols += ["p_transcript_min", "n_active_isoforms"]
     elif method in ("beta_binomial", "pseudobulk_glm"):
         out_cols += ["n_transcripts_tested"]
@@ -208,6 +262,9 @@ def dtu(  # noqa: PLR0913
             "reference": reference,
             "layer": layer,
             "sample": sample,
+            "strata": strata,
+            "n_permutations": n_permutations,
+            "random_state": random_state,
             "min_gene_total": min_gene_total,
             "min_isoforms_per_gene": min_isoforms_per_gene,
             "allow_fractional_counts": allow_fractional_counts,
@@ -257,6 +314,68 @@ def _chi2_from_totals(
         "p_value": pval,
         "effect_size": float(delta[_most_shifted(delta)]),
     }
+
+
+# ---------------------------------------------------------------------------
+# chi2 within strata
+# ---------------------------------------------------------------------------
+
+
+def _dtu_stratified(
+    counts: sp.csr_matrix,
+    gene_items: list[tuple[str, np.ndarray]],
+    pairs: list[tuple[str, str]],
+    groups: np.ndarray,
+    strata: pd.Series,
+    min_gene_total: int,
+    n_permutations: int,
+    rng: np.random.Generator,
+    n_jobs: int,
+) -> list[dict]:
+    """Rows of the stratified χ² test, one permutation set per group pair (see :func:`dtu`).
+
+    A pair's cells and genes are chosen by quantities that relabelling the
+    cells within strata leaves unchanged; choosing them by the observed
+    labels would bias the permutation P.
+    """
+    if not gene_items:
+        return []
+    genes = np.array([gene for gene, _ in gene_items])
+    n_tx = np.array([len(idx) for _, idx in gene_items])
+    gene_of_tx = np.repeat(np.arange(len(genes)), n_tx)
+    counts = counts[:, np.concatenate([idx for _, idx in gene_items])]
+    has_stratum = strata.notna().to_numpy()
+    stratum = strata.astype(str).to_numpy()
+    rows: list[dict] = []
+    for g_a, g_b in pairs:
+        cells = np.flatnonzero(has_stratum & np.isin(groups, (g_a, g_b)))
+        is_b = groups[cells] == g_b
+        share_b = pd.Series(is_b).groupby(stratum[cells]).transform("mean").to_numpy()
+        mixed = (share_b > 0) & (share_b < 1)
+        cells, is_b = cells[mixed], is_b[mixed]
+        codes = pd.factorize(stratum[cells])[0]
+        in_pair = counts[cells]
+        per_tx = np.asarray(in_pair.sum(axis=0)).ravel()
+        tested = (np.bincount(gene_of_tx, per_tx) >= min_gene_total) & (np.bincount(gene_of_tx, per_tx > 0) >= 2)
+        if not tested.any():
+            continue
+        design = stratified_design(
+            in_pair[:, tested[gene_of_tx]], np.repeat(np.arange(tested.sum()), n_tx[tested]), codes,
+        )
+        stat = stratified_chi2(is_b[None, :], design)[:, 0]
+        delta, n_strata, n_cells = stratified_delta(is_b, design)
+        effect = [
+            float(d[_most_shifted(d)]) if n > 0 else np.nan
+            for d, n in zip(np.split(delta, design.tx_starts[1:]), n_strata, strict=True)
+        ]
+        p = stratified_permutation_p(
+            stratified_chi2, design, stat, codes, is_b, n_perms=n_permutations, rng=rng, n_jobs=n_jobs,
+        )
+        rows += pd.DataFrame({
+            "gene_id": genes[tested], "group_a": g_a, "group_b": g_b, "statistic": stat, "p_value": p,
+            "effect_size": effect, "n_transcripts": n_tx[tested], "n_strata": n_strata, "n_cells": n_cells,
+        }).to_dict("records")
+    return rows
 
 
 # ---------------------------------------------------------------------------
