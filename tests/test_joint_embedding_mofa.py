@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -74,11 +76,7 @@ class TestMofaContract:
         for m in ("gene", "gene_sr"):
             assert meta["r2_total"][m] <= 1.0
             assert meta["r2_per_factor"][m].shape == (Z.shape[1],)
-
-    def test_z_also_mirrored_on_gene_modality(self):
-        ld, _ = _synthetic_ldata(n_cells=60, r_true=2, seed=1, add_count=False)
-        tl.joint_embedding(ld, modalities=["gene", "gene_sr"], method="mofa", n_components=4)
-        np.testing.assert_array_equal(ld.obsm["X_joint"], ld.mod["gene"].obsm["X_joint"])
+        np.testing.assert_array_equal(Z, ld.mod["gene"].obsm["X_joint"])
 
 
 class TestLikelihoods:
@@ -193,7 +191,26 @@ class TestCrossMethodGuards:
 
     def test_missing_layer_raises(self):
         ld, _ = _synthetic_ldata(n_cells=40, r_true=2, seed=5, add_count=False)
-        with pytest.raises(KeyError):
+        with pytest.raises(ValueError, match="no_such_layer"):
             tl.joint_embedding(
                 ld, modalities=["gene", "gene_sr"], method="mofa", layer="no_such_layer",
             )
+
+    def test_concat_pca_writes_x_joint(self):
+        ld, _ = _synthetic_ldata(n_cells=40, r_true=2, seed=3, add_count=False)
+        tl.joint_embedding(ld, modalities=("gene", "gene_sr"), method="concat_pca", n_components=5)
+        assert "X_joint" in ld.obsm
+        assert ld.obsm["X_joint"].shape == (40, 5)
+
+    def test_missing_modality_raises(self):
+        ld, _ = _synthetic_ldata(n_cells=40, r_true=2, seed=3, add_count=False)
+        with pytest.raises(ValueError, match="modality 'transcript_imputed' not present"):
+            tl.joint_embedding(
+                ld, modalities=("gene", "transcript_imputed"), method="concat_pca",
+            )
+
+    def test_mofa_without_mofapy2_raises_pointing_at_extras(self, monkeypatch):
+        ld, _ = _synthetic_ldata(n_cells=40, r_true=2, seed=3, add_count=False)
+        monkeypatch.setitem(sys.modules, "mofapy2.run.entry_point", None)
+        with pytest.raises(ImportError, match=r"sclr\[mofa\]"):
+            tl.joint_embedding(ld, modalities=("gene", "gene_sr"), method="mofa")

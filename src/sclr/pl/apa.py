@@ -16,7 +16,7 @@ from lrdata import LongData
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from sclr._resolvers import dense_subframe
+from sclr._resolvers import dense_subframe, require_layer
 from sclr.pl._palettes import resolve_palette
 from sclr.pl._utils import (
     _finalize,
@@ -89,7 +89,7 @@ def apa_volcano(  # noqa: PLR0913
     ldata.require("apa")
     sub, ga, gb = pair_table(
         ldata, key, modality="apa", group_a=group_a, group_b=group_b,
-        pvalue_col=pvalue_col, effect_col=effect_col,
+        pvalue_col=pvalue_col, effect_col=effect_col, producer="sclr.tl.apa_test",
     )
     labels = resolve_label_text(ldata, sub.index.get_level_values("gene_id"), label_col)
     ax = prepare_ax(ax, figsize=figsize)
@@ -124,7 +124,7 @@ def _site_counts(
             msg = f"sites {wrong!r} are not assigned to gene {gene!r}."
             raise ValueError(msg)
         gene_sites = list(sites)
-    matrix = apa.X if layer is None else apa.layers[layer]
+    matrix = require_layer(apa, layer, modality="apa")
     return dense_subframe(apa, matrix, gene_sites)
 
 

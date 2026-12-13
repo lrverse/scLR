@@ -10,6 +10,8 @@ from lrdata import LongData
 from sklearn import cluster as sk_cluster
 from sklearn.decomposition import PCA
 
+from sclr._resolvers import require_layer
+
 __all__ = ["cluster_by_splicing"]
 
 
@@ -73,9 +75,15 @@ def cluster_by_splicing(  # noqa: PLR0913 -- retain existing API while exposing 
     if copy:
         ldata = ldata.copy()
     ad = ldata.require(on)
-    X = np.asarray(ad.layers[layer], dtype=np.float64)
+    X = np.asarray(
+        require_layer(ad, layer, modality=on, producer="sclr.pp.knn_impute_psi"),
+        dtype=np.float64,
+    )
     if indicator_layer is not None:
-        ind = np.asarray(ad.layers[indicator_layer], dtype=np.float64)
+        ind = np.asarray(
+            require_layer(ad, indicator_layer, modality=on, producer="sclr.pp.knn_impute_psi"),
+            dtype=np.float64,
+        )
         X = np.stack([X, ind], axis=2).reshape(X.shape[0], -1)
 
     n_comp = max(2, min(int(n_pca), X.shape[1] - 1, X.shape[0] - 1))

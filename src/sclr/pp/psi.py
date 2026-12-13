@@ -36,8 +36,8 @@ def compute_psi(
     Parameters
     ----------
     ldata
-        Container with ``mod["junction"]`` and a catalog; events are
-        detected on the catalog when ``catalog.events`` is ``None``.
+        Container with ``mod["junction"]`` and a catalog whose ``events``
+        table has been built (:meth:`~lrdata.TranscriptCatalog.detect_events`).
     event_types
         Event types to include.
     min_total
@@ -68,7 +68,8 @@ def compute_psi(
         msg = f"unknown event_types {sorted(unknown)!r}; valid: {EVENT_TYPES}"
         raise ValueError(msg)
     if cat.events is None:
-        cat.detect_events()
+        msg = "catalog has no events; call ldata.catalog.detect_events() first"
+        raise ValueError(msg)
     events = distinct_events(cat.events[cat.events["event_type"].isin(requested)])
 
     if len(events):

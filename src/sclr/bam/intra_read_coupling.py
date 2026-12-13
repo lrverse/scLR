@@ -244,6 +244,9 @@ def collect_read_event_matrix(
         ``cells`` (with ``return_cells``) gives each row's cell.
     """
     cat = ldata.catalog
+    if cat is None:
+        msg = "ldata has no catalog; assign TranscriptCatalog.from_gtf(...) to ldata.catalog"
+        raise ValueError(msg)
     if cat.events is None:
         msg = "catalog has no events table; call ldata.catalog.detect_events() first"
         raise ValueError(msg)

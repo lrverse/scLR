@@ -82,6 +82,15 @@ def isoform_diversity(
         raise ValueError(msg)
     tx = ldata.require("transcript")
     gene = ldata.require("gene")
+    groups = None
+    pairs: list[tuple[str, str]] = []
+    if groupby is not None:
+        groups = gene.obs[groupby].astype(str).to_numpy()
+        group_labels = sorted(pd.unique(groups).tolist())
+        if len(group_labels) < 2:
+            msg = f"need ≥2 groups in obs[{groupby!r}]; got {group_labels!r}"
+            raise ValueError(msg)
+        pairs = resolve_group_pairs(group_labels, reference=reference)
 
     gene_to_cols = {
         g: cols
@@ -101,13 +110,6 @@ def isoform_diversity(
     )
     if groupby is None:
         return ldata if copy else None
-
-    groups = gene.obs[groupby].astype(str).to_numpy()
-    group_labels = sorted(pd.unique(groups).tolist())
-    if len(group_labels) < 2:
-        msg = f"need ≥2 groups in obs[{groupby!r}]; got {group_labels!r}"
-        raise ValueError(msg)
-    pairs = resolve_group_pairs(group_labels, reference=reference)
 
     rows: list[dict] = []
     for g_a, g_b in pairs:

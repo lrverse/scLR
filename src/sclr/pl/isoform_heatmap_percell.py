@@ -16,7 +16,7 @@ from anndata import AnnData
 from lrdata import LongData
 from matplotlib.figure import Figure
 
-from sclr._resolvers import dense_subframe, gene_modality
+from sclr._resolvers import dense_subframe, gene_modality, require_layer
 from sclr.pl._utils import _finalize, ordered_categories, resolve_transcripts_for_gene
 
 
@@ -49,8 +49,9 @@ def isoform_heatmap_percell(
     top_n
         Cap on the number of isoforms drawn.
     normalize
-        ``"psi"`` draws each cell's within-gene proportion (cells without a
-        read are blank); ``"counts"`` draws raw counts.
+        ``"psi"`` draws ``mod['transcript'].layers['proportion']`` from
+        :func:`sclr.pp.normalize_proportion` (undetected cells are blank);
+        ``"counts"`` draws raw counts.
     max_cells_per_group
         Cells sampled per group, with ``random_state`` seeding the draw.
     random_state
@@ -66,23 +67,34 @@ def isoform_heatmap_percell(
         ``None`` when ``show=True``.
     """
     tx_ad = ldata.require("transcript")
+    all_tx = [t for t in resolve_transcripts_for_gene(ldata, gene, None)
+              if t in tx_ad.var_names]
     tx_ids = [t for t in resolve_transcripts_for_gene(ldata, gene, transcripts)
               if t in tx_ad.var_names]
     if not tx_ids:
         msg = f"gene {gene!r} has no transcripts in mod['transcript']."
         raise ValueError(msg)
-    X = dense_subframe(tx_ad, tx_ad.X, tx_ids)
-    if transcripts is None:
-        tx_ids = X.sum(axis=0).nlargest(top_n).index.tolist()
-        X = X[tx_ids]
-    M = X.to_numpy()
     if normalize == "psi":
-        rsum = M.sum(axis=1, keepdims=True)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            M = np.where(rsum > 0, M / rsum, np.nan)
+        prop = require_layer(
+            tx_ad, "proportion", modality="transcript", producer="sclr.pp.normalize_proportion",
+        )
+        full = dense_subframe(tx_ad, prop, all_tx)
+        undetected = full.to_numpy().sum(axis=1) == 0
+        X = full[tx_ids]
+        if transcripts is None:
+            tx_ids = X.sum(axis=0).nlargest(top_n).index.tolist()
+            X = X[tx_ids]
+        M = X.to_numpy(dtype=float, copy=True)
+        M[undetected, :] = np.nan
         kwargs.setdefault("vmin", 0.0)
         kwargs.setdefault("vmax", 1.0)
-    elif normalize != "counts":
+    elif normalize == "counts":
+        X = dense_subframe(tx_ad, tx_ad.X, tx_ids)
+        if transcripts is None:
+            tx_ids = X.sum(axis=0).nlargest(top_n).index.tolist()
+            X = X[tx_ids]
+        M = X.to_numpy()
+    else:
         msg = f"normalize={normalize!r}; expected 'psi' or 'counts'."
         raise ValueError(msg)
 

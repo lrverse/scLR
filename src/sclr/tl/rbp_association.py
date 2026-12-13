@@ -16,6 +16,7 @@ from lrdata import LongData
 from sclr._resolvers import (
     dense_subframe,
     read_uns_payload,
+    require_layer,
     resolve_gene_groups,
     resolve_obs_groups,
     resolve_rbp_list,
@@ -87,7 +88,7 @@ def rbp_association(  # noqa: PLR0913
     rbp_genes = resolve_rbp_list(rbp_list)
     expr_ad = ldata.require(expression_modality)
     expr = dense_subframe(
-        expr_ad, expr_ad.X if expression_layer is None else expr_ad.layers[expression_layer], rbp_genes,
+        expr_ad, require_layer(expr_ad, expression_layer, modality=expression_modality), rbp_genes,
     )
     _warn_unmatched("RBP gene symbol(s)", rbp_genes, expr.columns, f"mod[{expression_modality!r}].var_names")
     if expr.shape[1] == 0:
@@ -150,7 +151,7 @@ def _warn_unmatched(kind: str, requested: Sequence[str], found, where: str) -> N
 
 def _module_activity(ldata: LongData, target_key: str, counts_layer: str | None) -> pd.DataFrame:
     """Cells × ``module_<id>`` mean dominant-transcript fraction over each module's genes."""
-    _, modules_df = read_uns_payload(ldata, target_key, modality="gene", table="modules")
+    _, modules_df = read_uns_payload(ldata, target_key, modality="gene", table="modules", producer="sclr.tl.coordinated_splicing")
     if modules_df.empty:
         msg = f"mod['gene'].uns[{target_key!r}] holds no module; run tl.coordinated_splicing with detect_modules=True."
         raise ValueError(msg)

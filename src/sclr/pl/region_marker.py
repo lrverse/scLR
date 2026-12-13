@@ -64,7 +64,7 @@ def region_marker_grid(
     :class:`~matplotlib.axes.Axes` or None
         ``None`` when ``show=True``.
     """
-    _, df = read_uns_payload(ldata, key)
+    _, df = read_uns_payload(ldata, key, producer="sclr.tl.die")
     df = df.reset_index().dropna(subset=["top_isoform_id"])
     if df.empty:
         msg = f"mod['gene'].uns[{key!r}] has no rows with a top_isoform_id to draw."

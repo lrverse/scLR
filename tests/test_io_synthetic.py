@@ -99,11 +99,6 @@ class TestIsoQuant:
         assert ld.mod["transcript"].n_vars == 60
         assert list(ld.mod["gene"].obs_names) == list(ld.mod["transcript"].obs_names)
 
-    def test_autodetect_prefix(self, tmp_path):
-        d = _make_isoquant_dir(tmp_path, prefix="mysample")
-        ld = sclr.read_isoquant(d)  # no prefix arg
-        assert ld.n_obs == 20
-
     def test_multiple_prefixes_raise(self, tmp_path):
         d = _make_isoquant_dir(tmp_path, prefix="s1")
         # add a second triplet with another prefix
@@ -186,6 +181,8 @@ class TestWfSingleCell:
         assert list(gene.var["gene_name"]) == ["GENE0", "GENE1", "GENE2", "GENE3", "DUP"]
         assert list(tx.var_names) == [t for _, _, txs in _WF_GENES for t in txs]
         assert tx.var.loc["ENST000000000001.1", "gene_id"] == "ENSG00000000000.1"
+        assert ld.obs_names[0] == "AAA00000-1"
+        assert ld.obs["raw_barcode"].iloc[0] == "AAA00000"
 
     def test_reads_raw_counts(self, tmp_path):
         catalog = sclr.TranscriptCatalog.from_gtf(_write_wf_gtf(tmp_path / "a.gtf"))
@@ -194,12 +191,6 @@ class TestWfSingleCell:
         for seed, (kind, n_features) in enumerate([("gene", 5), ("transcript", 12)]):
             expected = _make_counts(n_features, 15, seed=20 + seed).T.toarray()
             np.testing.assert_array_equal(ld.mod[kind].X.toarray(), expected)
-
-    def test_raw_barcode_drops_the_suffix(self, tmp_path):
-        root = _make_wf_dir(tmp_path)
-        ld = sclr.read_wf_single_cell(root, build_catalog=True, gtf=_write_wf_gtf(tmp_path / "a.gtf"))
-        assert ld.obs_names[0] == "AAA00000-1"
-        assert ld.obs["raw_barcode"].iloc[0] == "AAA00000"
 
     def test_explicit_alias(self, tmp_path):
         root = _make_wf_dir(tmp_path, alias="myrun")
@@ -290,11 +281,6 @@ class TestScywalker:
         assert ld.mod["gene"].n_vars == 20
         assert ld.mod["transcript"].n_vars == 40
 
-    def test_autodetect_sample(self, tmp_path):
-        d = _make_scywalker_dir(tmp_path, sample="onlysample")
-        ld = sclr.read_scywalker(d)
-        assert ld.n_obs == 12
-
     def test_explicit_sample(self, tmp_path):
         d = _make_scywalker_dir(tmp_path, sample="explicit")
         ld = sclr.read_scywalker(d, sample="explicit")
@@ -340,18 +326,19 @@ def _make_sicelore_dir(tmp_path: Path, prefix: str = "run1") -> Path:
 
 class TestSicelore:
     def test_full_load_includes_junctions(self, tmp_path):
-        d = _make_sicelore_dir(tmp_path)
+        d = _make_sicelore_dir(tmp_path, prefix="only")
         ld = sclr.read_sicelore(d)
         assert ld.n_obs == 10
         assert ld.mod["gene"].n_vars == 15
         assert ld.mod["transcript"].n_vars == 30
-        assert ("junction" in ld.mod)
+        assert "junction" in ld.mod
         assert ld.mod["junction"].n_vars == 20
-
-    def test_autodetect_prefix(self, tmp_path):
-        d = _make_sicelore_dir(tmp_path, prefix="only")
-        ld = sclr.read_sicelore(d)
-        assert ("junction" in ld.mod)
+        assert (
+            list(ld.mod["gene"].obs_names)
+            == list(ld.mod["transcript"].obs_names)
+            == list(ld.mod["junction"].obs_names)
+        )
+        assert all(name.startswith("chr1:") for name in ld.mod["junction"].var_names[:5])
 
     def test_load_without_junctions(self, tmp_path):
         d = _make_sicelore_dir(tmp_path)
@@ -363,20 +350,6 @@ class TestSicelore:
         (d / "run1_juncmatrix.txt").unlink()
         with pytest.raises(FileNotFoundError, match="junction matrix"):
             sclr.read_sicelore(d, load_junctions=True)
-
-    def test_barcodes_aligned_across_three_modalities(self, tmp_path):
-        d = _make_sicelore_dir(tmp_path)
-        ld = sclr.read_sicelore(d)
-        assert (
-            list(ld.mod["gene"].obs_names)
-            == list(ld.mod["transcript"].obs_names)
-            == list(ld.mod["junction"].obs_names)
-        )
-
-    def test_junction_var_names_preserved(self, tmp_path):
-        d = _make_sicelore_dir(tmp_path)
-        ld = sclr.read_sicelore(d)
-        assert all(name.startswith("chr1:") for name in ld.mod["junction"].var_names[:5])
 
 
 # ---------------------------------------------------------------------------

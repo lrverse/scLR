@@ -22,6 +22,7 @@ from scipy.stats import chi2
 from sclr._resolvers import (
     dense_matrix,
     gene_modality,
+    require_layer,
     resolve_gene_groups,
     write_uns_payload,
 )
@@ -131,7 +132,7 @@ def traj_switch(
     pt = pt_col.to_numpy(dtype=np.float64)
     pt_finite = np.isfinite(pt)
 
-    X = tx_ad.X if layer is None else tx_ad.layers[layer]
+    X = require_layer(tx_ad, layer, modality="transcript")
     counts_dense = dense_matrix(X)
     tx_names = tx_ad.var_names.to_numpy().astype(str)
     testable_genes = [

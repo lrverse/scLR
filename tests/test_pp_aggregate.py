@@ -62,7 +62,7 @@ class TestAggregateBasic:
             assert (layer != 0).any()
 
     def test_layer_missing_raises(self, ldata):
-        with pytest.raises(KeyError):
+        with pytest.raises(ValueError, match="not_a_layer"):
             pp.aggregate_tx_to_gene(ldata, layer="not_a_layer")
 
     def test_missing_modality_raises(self, gene_adata, tx_adata):
@@ -88,9 +88,14 @@ class TestAggregateFromCatalog:
         ld = LongData(
             {"gene": gene_adata, "transcript": tx_adata}, catalog=minimal_catalog
         )
-        # catalog.transcripts has gene_id per tx_id; this should work
+        expected = _agg_manual(
+            ld.mod["transcript"].X,
+            minimal_catalog.transcripts.loc[ld.mod["transcript"].var_names, "gene_id"].values,
+            ld.mod["gene"].var_names,
+        )
         pp.aggregate_tx_to_gene(ld, key_added="counts")
-        assert "counts" in ld.mod["gene"].layers
+        actual = ld.mod["gene"].layers["counts"]
+        np.testing.assert_allclose(actual.toarray() if sp.issparse(actual) else actual, expected, rtol=1e-5)
 
 
 class TestAggregateUnknownGeneTx:
@@ -99,8 +104,15 @@ class TestAggregateUnknownGeneTx:
         new = list(ldata.mod["transcript"].var["gene_id"])
         new[0] = "ENSG_NOT_IN_GENE"
         ldata.mod["transcript"].var["gene_id"] = new
+        expected = _agg_manual(
+            ldata.mod["transcript"].X,
+            ldata.mod["transcript"].var["gene_id"].values,
+            ldata.mod["gene"].var_names,
+        )
         with pytest.warns(UserWarning, match="not present in mod"):
             pp.aggregate_tx_to_gene(ldata)
+        actual = ldata.mod["gene"].X
+        np.testing.assert_allclose(actual.toarray() if sp.issparse(actual) else actual, expected, rtol=1e-5)
 
 
 class TestAggregateCopy:

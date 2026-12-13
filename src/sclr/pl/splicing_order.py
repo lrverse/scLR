@@ -61,7 +61,7 @@ def splicing_order_arrows(
     -------
     ggplot2_py.ggplot
     """
-    _, df = read_uns_payload(ldata, key, modality=None)
+    _, df = read_uns_payload(ldata, key, modality=None, producer="sclr.bam.splicing_order")
     if gene_id not in df.index.get_level_values("gene_id"):
         msg = f"gene_id={gene_id!r} not in results."
         raise ValueError(msg)

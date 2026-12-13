@@ -13,7 +13,7 @@ import pandas as pd
 from lrdata import LongData
 from matplotlib.axes import Axes
 
-from sclr._resolvers import dense_subframe, read_uns_payload
+from sclr._resolvers import dense_subframe, read_uns_payload, require_layer
 from sclr.pl._palettes import resolve_palette
 from sclr.pl._utils import (
     _finalize,
@@ -102,7 +102,7 @@ def switch_plot(  # noqa: PLR0913
         bin_idx, centers = bin_continuous(values.to_numpy(dtype=float), n_bins=n_bins)
         labels = None
 
-    frame = dense_subframe(tx_ad, tx_ad.layers[layer], tx_list)
+    frame = dense_subframe(tx_ad, require_layer(tx_ad, layer, modality="transcript", producer="sclr.pp.normalize_proportion"), tx_list)
     means = frame.groupby(bin_idx).mean().drop(index=-1, errors="ignore").fillna(0.0)
     centers = centers[means.index.to_numpy()]
     means = means[means.mean().sort_values(ascending=False).index]

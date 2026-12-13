@@ -563,3 +563,17 @@ class TestEndToEndCategorization:
             "Genic", "GenicIntron", "Antisense", "Intergenic", "Fusion",
         }
         assert set(SQANTI_CATEGORIES) == sqanti3_canonical
+
+    def test_write_flags_and_canonical_junctions(self, query_cat, ref_cat):
+        df = classify_sqanti(query_cat, ref_cat, write=False)
+        assert "sqanti_category" not in query_cat.transcripts.columns
+        assert "sqanti_category" in df.columns
+        for tx in ("Q_FSM_REFMATCH", "Q_ISM_5P", "Q_NIC_CKS", "Q_NNC", "Q_INTER"):
+            assert bool(df.loc[tx, "all_canonical_junctions"])
+
+        classify_sqanti(query_cat, ref_cat, write=True)
+        for col in (
+            "sqanti_category", "sqanti_subcategory", "reference_tx_id",
+            "RTS_stage", "intra_priming_flag", "all_canonical_junctions",
+        ):
+            assert col in query_cat.transcripts.columns

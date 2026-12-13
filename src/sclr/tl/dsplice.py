@@ -19,6 +19,7 @@ from scipy.stats import chi2, mannwhitneyu, ttest_ind
 
 from sclr._resolvers import (
     dense_subframe,
+    require_layer,
     resolve_group_labels,
     resolve_group_pairs,
     write_uns_payload,
@@ -113,8 +114,12 @@ def dsplice(
         )
     event_ids = ev.var_names[keep]
     psi = dense_subframe(ev, ev.X, event_ids).to_numpy()
-    incl = dense_subframe(ev, ev.layers["inclusion"], event_ids).to_numpy()
-    excl = dense_subframe(ev, ev.layers["exclusion"], event_ids).to_numpy()
+    incl = dense_subframe(
+        ev, require_layer(ev, "inclusion", modality="event", producer="sclr.pp.compute_psi"), event_ids,
+    ).to_numpy()
+    excl = dense_subframe(
+        ev, require_layer(ev, "exclusion", modality="event", producer="sclr.pp.compute_psi"), event_ids,
+    ).to_numpy()
 
     groups = resolve_group_labels(ldata, groupby, modality="event")
     group_labels = sorted(pd.unique(groups).tolist())

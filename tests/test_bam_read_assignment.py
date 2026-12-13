@@ -34,7 +34,7 @@ CELLS = ["c_0001-1", "c_0002-1"]
 RAW_BCS = ["c_0001", "c_0002"]
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def cat_two_tx():
     """2 transcripts sharing E1+E4 but differing in middle exons.
 
@@ -114,8 +114,8 @@ def ld_2cells(cat_two_tx, assignment_bam):
     return ld
 
 
-@pytest.fixture
-def assignment_bam(tmp_path):
+@pytest.fixture(scope="module")
+def assignment_bam(tmp_path_factory):
     """Synthetic BAM with reads in 4 categories."""
     # CIGAR for each category:
     #   TX_short — 101M 299N 101M 299N 101M  (introns 201-499 & 601-899)
@@ -152,7 +152,7 @@ def assignment_bam(tmp_path):
     #   2 novel introns. Best match would be TX_long (201-399 in common =
     #   Jaccard 1/4), but the novel introns trigger is_novel.
 
-    return write_bam(tmp_path / "assign.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("bam_assign") / "assign.bam", reads)
 
 
 # ===========================================================================
@@ -212,11 +212,20 @@ class TestAssign:
         with pytest.raises(ValueError, match="unknown gene_id"):
             bam.assign_reads_to_transcripts(ld_2cells, genes=["BOGUS"])
 
-    def test_dedupe_umi_false_keeps_duplicates(self, ld_2cells, assignment_bam):
-        # every UMI of the synthetic BAM is unique: the row count is the same
-        df_dedup = bam.assign_reads_to_transcripts(ld_2cells, dedupe_umi=True)
-        df_nodedup = bam.assign_reads_to_transcripts(ld_2cells, dedupe_umi=False)
-        assert len(df_dedup) == len(df_nodedup) == 55
+    def test_dedupe_umi_false_keeps_duplicates(self, tmp_path):
+        # 3 PCR duplicates sharing (CB, U_DUP) + 1 distinct molecule (CB, U_UNIQ)
+        txs = {"G.T1": [(100, 200), (500, 600), (900, 1000)]}
+        reads = [
+            ("dup_0", 100, "101M299N101M299N101M", "U_DUP"),
+            ("dup_1", 100, "101M299N101M299N101M", "U_DUP"),
+            ("dup_2", 100, "101M299N101M299N101M", "U_DUP"),
+            ("uniq",  100, "101M299N101M299N101M", "U_UNIQ"),
+        ]
+        ld = _gtf_ld(tmp_path, [("G", "+", txs)], reads)
+        df_dedup = bam.assign_reads_to_transcripts(ld, dedupe_umi=True)
+        df_nodedup = bam.assign_reads_to_transcripts(ld, dedupe_umi=False)
+        assert len(df_dedup) == 2
+        assert len(df_nodedup) == 4
 
 
 # ===========================================================================

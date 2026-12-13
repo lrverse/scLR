@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 import sclr
@@ -47,3 +48,33 @@ class TestSwitchContrasts:
             sclr.tl.switch(
                 ld_sw, along="cell_type", contrasts=[("not_a_state", "another_bad")],
             )
+
+
+class TestSwitchValidation:
+    def test_categorical_switch_detected(self):
+        import scipy.sparse as sp
+
+        from tests._fixtures.builders import make_ldata
+
+        rng = np.random.default_rng(7)
+        n = 30
+        ld = make_ldata(n, {"G1": 2}, obs={"cluster": ["A"] * 15 + ["B"] * 15}, seed=7)
+        X = np.zeros((n, 2), dtype=np.float32)
+        X[:15, 0], X[:15, 1] = rng.poisson(40, 15), rng.poisson(4, 15)
+        X[15:, 0], X[15:, 1] = rng.poisson(4, 15), rng.poisson(40, 15)
+        ld.mod["transcript"].X = sp.csr_matrix(X)
+        sclr.pp.normalize_proportion(ld)
+        sclr.tl.switch(ld, along="cluster", ref_state="A", alt_state="B", min_delta_pi=0.1)
+        res = ld.mod["gene"].uns["switch"]["tables"]["results"]
+        assert "G1" in res.index.get_level_values("gene_id")
+        assert bool(res.iloc[0]["is_switched"])
+
+    def test_numeric_along_raises_pointing_to_traj_switch(self, ld_sw):
+        ld = ld_sw.copy()
+        ld.mod["gene"].obs["pt"] = np.linspace(0, 1, ld.n_obs)
+        with pytest.raises(ValueError, match="traj_switch"):
+            sclr.tl.switch(ld, along="pt", min_delta_pi=0.1)
+
+    def test_missing_along_raises(self, ld_sw):
+        with pytest.raises(KeyError, match="not_a_col"):
+            sclr.tl.switch(ld_sw, along="not_a_col")

@@ -69,7 +69,7 @@ def isoform_coexpression_network(
     :class:`~matplotlib.axes.Axes` or None
         ``None`` when ``show=True``.
     """
-    payload, edges = read_uns_payload(ldata, key, modality=modality, table="edges")
+    payload, edges = read_uns_payload(ldata, key, modality=modality, table="edges", producer="sclr.tl.isoform_coexpression")
     if edges.empty:
         msg = f"mod[{modality!r}].uns[{key!r}] has no edges to plot."
         raise ValueError(msg)
@@ -134,7 +134,7 @@ def isoform_coexpression_heatmap(
     :class:`~matplotlib.axes.Axes` or None
         ``None`` when ``show=True``.
     """
-    payload, edges = read_uns_payload(ldata, key, modality=modality, table="edges")
+    payload, edges = read_uns_payload(ldata, key, modality=modality, table="edges", producer="sclr.tl.isoform_coexpression")
     tables = payload["tables"]
     if kind == "eigengene":
         mat = tables["module_eigengenes"]

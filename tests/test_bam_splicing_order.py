@@ -31,10 +31,6 @@ highly significant against p=0.5.
 
 from __future__ import annotations
 
-import matplotlib
-
-matplotlib.use("Agg")
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -110,8 +106,8 @@ def ld_2cells(cat_gene_2_introns, order_bam):
     return ld
 
 
-@pytest.fixture
-def order_bam(tmp_path):
+@pytest.fixture(scope="module")
+def order_bam(tmp_path_factory):
     """Synthesize the four splicing-state populations."""
     # Read CIGARs for each state:
     #   (s, s) : exon1(101bp) N(intron1, 299bp) exon2(101bp) N(intron2, 299bp) exon3(101bp)
@@ -138,7 +134,7 @@ def order_bam(tmp_path):
                 "cigar": cigar, "cb": cb_raw, "ub": f"UMI{umi:06d}",
             })
             umi += 1
-    return write_bam(tmp_path / "order.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("so_order") / "order.bam", reads)
 
 
 # ===========================================================================
@@ -422,8 +418,8 @@ def _ld_for(cat, bam_path):
     return ld
 
 
-@pytest.fixture
-def antisense_bam(tmp_path):
+@pytest.fixture(scope="module")
+def antisense_bam(tmp_path_factory):
     """Write the order BAM plus 60 reverse-mapped reads running through both introns.
 
     They stand for an antisense gene's exonic reads: on the '+' gene they
@@ -437,7 +433,7 @@ def antisense_bam(tmp_path):
                    "cb": RAW_BCS[i % 2], "ub": f"{state}{i:04d}"} for i in range(n)]
     reads += [{"name": f"anti_{i}", "ref_start_0based": 99, "cigar": "901M", "cb": RAW_BCS[i % 2],
                "ub": f"AS{i:04d}", "is_reverse": True} for i in range(60)]
-    return write_bam(tmp_path / "antisense.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("so_anti") / "antisense.bam", reads)
 
 
 class TestReadStrand:
@@ -464,8 +460,8 @@ class TestReadStrand:
         assert ld_2cells.uns["splicing_order"]["params"]["strand"] == "forward"
 
 
-@pytest.fixture
-def minus_umi_bam(tmp_path):
+@pytest.fixture(scope="module")
+def minus_umi_bam(tmp_path_factory):
     """Write a '-' gene's molecules, each read twice: a short read first in the file, then the full one.
 
     On '-' the 5' end is on the right, so a molecule's reads share their
@@ -477,7 +473,7 @@ def minus_umi_bam(tmp_path):
         for name, cigar in (("short", "101M299N101M"), ("full", "101M299N101M299N401M")):
             reads.append({"name": f"{name}_{i}", "ref_start_0based": 99, "cigar": cigar, "cb": RAW_BCS[0],
                           "ub": f"M{i:04d}", "is_reverse": True})
-    return write_bam(tmp_path / "minus_umi.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("so_minus") / "minus_umi.bam", reads)
 
 
 class TestOneReadPerMolecule:

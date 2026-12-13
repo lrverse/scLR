@@ -69,7 +69,7 @@ def differential_variability_volcano(  # noqa: PLR0913
     :class:`~matplotlib.axes.Axes` or None
         ``None`` when ``show=True``.
     """
-    payload, df = read_uns_payload(ldata, key, table="per_feature")
+    payload, df = read_uns_payload(ldata, key, table="per_feature", producer="sclr.tl.differential_variability")
     if df.empty:
         msg = f"mod['gene'].uns[{key!r}]['per_feature'] is empty; nothing to plot."
         raise ValueError(msg)
@@ -131,7 +131,7 @@ def differential_coordination_networks(
     :class:`~matplotlib.figure.Figure` or None
         ``None`` when ``show=True``.
     """
-    payload, edge_class = read_uns_payload(ldata, key, table="edge_class")
+    payload, edge_class = read_uns_payload(ldata, key, table="edge_class", producer="sclr.tl.differential_coordination")
     if edge_class.empty:
         msg = f"mod['gene'].uns[{key!r}] holds no classified edges."
         raise ValueError(msg)

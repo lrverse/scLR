@@ -118,7 +118,7 @@ def coordinated_splicing_network(
     :class:`~matplotlib.axes.Axes` or None
         ``None`` when ``show=True``.
     """
-    payload, edges = read_uns_payload(ldata, key, table="edges")
+    payload, edges = read_uns_payload(ldata, key, table="edges", producer="sclr.tl.coordinated_splicing")
     if edges.empty:
         msg = f"mod['gene'].uns[{key!r}] has no significant edges to plot."
         raise ValueError(msg)
@@ -173,7 +173,7 @@ def module_activity(
     :class:`~matplotlib.axes.Axes` or None
         ``None`` when ``show=True``.
     """
-    _, mat = read_uns_payload(ldata, key, table="module_activity")
+    _, mat = read_uns_payload(ldata, key, table="module_activity", producer="sclr.tl.coordinated_splicing")
     if mat.empty:
         msg = f"mod['gene'].uns[{key!r}] holds no module activity (no modules detected)."
         raise ValueError(msg)

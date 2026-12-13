@@ -18,7 +18,7 @@ import scipy.sparse as sp
 from anndata import AnnData
 from lrdata import LongData, TranscriptCatalog
 
-__all__ = ["make_catalog", "make_ldata"]
+__all__ = ["attach_synthetic_junctions", "make_catalog", "make_ldata", "make_se_catalog"]
 
 
 def make_catalog(
@@ -105,3 +105,35 @@ def make_ldata(
         var=pd.DataFrame(index=genes),
     )
     return LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=catalog)
+
+
+def make_se_catalog(*, detect_events: bool = True) -> TranscriptCatalog:
+    """Two-isoform gene ``G1`` (``TX_A`` 3 exons, ``TX_B`` skips exon 2) yielding one SE event."""
+    cat = make_catalog(
+        {
+            "TX_A": [(100, 200), (400, 500), (800, 1000)],
+            "TX_B": [(100, 200), (800, 1000)],
+        },
+        gene_of={"TX_A": "G1", "TX_B": "G1"},
+    )
+    if detect_events:
+        cat.detect_events()
+    return cat
+
+
+def attach_synthetic_junctions(ld: LongData) -> None:
+    """Attach ``mod['junction']`` from ``tx_X @ catalog.tx2junctions``."""
+    import mudata
+
+    tx_X = ld.mod["transcript"].X
+    if not sp.issparse(tx_X):
+        tx_X = sp.csr_matrix(tx_X)
+    jc = sp.csr_matrix(tx_X @ ld.catalog.tx2junctions.astype(np.float32))
+    jc_ad = AnnData(
+        X=jc,
+        obs=pd.DataFrame(index=ld.mod["transcript"].obs_names.copy()),
+        var=ld.catalog.junctions.copy(),
+    )
+    with mudata.set_options(pull_on_update=False):
+        ld.mod["junction"] = jc_ad
+        ld.update()

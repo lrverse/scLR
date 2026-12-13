@@ -87,7 +87,7 @@ def classify_dtu_vs_dge(  # noqa: PLR0913
         raise ValueError(msg)
 
     dtu_ad = ldata.require(dtu_modality)
-    _, dtu_df = read_uns_payload(ldata, dtu_key, modality=dtu_modality)
+    _, dtu_df = read_uns_payload(ldata, dtu_key, modality=dtu_modality, producer="sclr.tl.dtu")
     eff_col = "delta_pi" if "delta_pi" in dtu_df.columns else "effect_size"
     dtu_df = dtu_df[["p_adj", eff_col]].rename(columns={eff_col: "delta_pi"})
 

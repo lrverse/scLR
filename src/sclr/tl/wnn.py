@@ -53,8 +53,7 @@ def wnn(  # noqa: PLR0913
     """Weighted Nearest Neighbors graph across k >= 2 modalities (Hao et al. 2021).
 
     Each modality contributes the first ``n_components`` columns of its
-    ``obsm[rep_keys[m]]`` representation; ``"X_pca"`` is computed with
-    :func:`scanpy.pp.pca` where missing.
+    precomputed ``obsm[rep_keys[m]]`` representation.
 
     Parameters
     ----------
@@ -76,7 +75,7 @@ def wnn(  # noqa: PLR0913
     spectral_embedding
         Also write a Laplacian-eigenvector embedding of the graph.
     random_state
-        Seeds the PCA and the eigensolver start vector.
+        Seeds the eigensolver start vector.
     key_added
         Prefix of every output key.
     copy
@@ -104,14 +103,12 @@ def wnn(  # noqa: PLR0913
     embeddings = []
     for m in modalities:
         ad = ldata.require(m)
-        if reps[m] == "X_pca" and "X_pca" not in ad.obsm:
-            import scanpy as sc
-
-            sc.pp.pca(
-                ad, n_comps=min(n_components, ad.n_vars - 1, ad.n_obs - 1),
-                random_state=random_state,
-            )
-        embeddings.append(np.asarray(ad.obsm[reps[m]], dtype=np.float64)[:, :n_components])
+        key = reps[m]
+        if key not in ad.obsm:
+            have = sorted(map(str, ad.obsm.keys()))
+            msg = f"mod[{m!r}].obsm[{key!r}] not found (have: {have}); compute it first (e.g. sc.pp.pca)."
+            raise ValueError(msg)
+        embeddings.append(np.asarray(ad.obsm[key], dtype=np.float64)[:, :n_components])
 
     graph = WeightedNearestNeighbors(
         embeddings,

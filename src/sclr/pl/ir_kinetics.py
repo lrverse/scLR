@@ -15,7 +15,7 @@ from lrdata import LongData
 from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 
-from sclr._resolvers import dense_subframe, read_uns_payload
+from sclr._resolvers import dense_subframe, read_uns_payload, require_layer
 from sclr.pl._palettes import resolve_palette
 from sclr.pl._utils import (
     _finalize,
@@ -40,11 +40,11 @@ def _ri_summaries(
         msg = f"thresholds must satisfy 0 < co_threshold < post_threshold < 1; got {co_threshold}, {post_threshold}."
         raise ValueError(msg)
     ev = ldata.require("event")
-    _, results = read_uns_payload(ldata, key, modality="event")
+    _, results = read_uns_payload(ldata, key, modality="event", producer="sclr.tl.dsplice")
     ids = results.index.get_level_values("event_id").unique()
     ids = ids[ev.var.loc[ids, "event_type"].to_numpy() == "RI"]
-    incl = dense_subframe(ev, ev.layers["inclusion"], ids)
-    excl = dense_subframe(ev, ev.layers["exclusion"], ids)
+    incl = dense_subframe(ev, require_layer(ev, "inclusion", modality="event", producer="sclr.pp.compute_psi"), ids)
+    excl = dense_subframe(ev, require_layer(ev, "exclusion", modality="event", producer="sclr.pp.compute_psi"), ids)
     psi = dense_subframe(ev, ev.X, ids)
     summary = pd.DataFrame({
         "coverage": incl.sum(axis=0) + excl.sum(axis=0),

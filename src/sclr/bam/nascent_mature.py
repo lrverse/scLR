@@ -178,6 +178,11 @@ def classify_nascent_mature(  # noqa: PLR0913
         msg = "ldata has no catalog; assign TranscriptCatalog.from_gtf(...) to ldata.catalog"
         raise ValueError(msg)
     tx_ad = ldata.require("transcript")
+    if aggregate_to_gene:
+        if "gene_id" not in tx_ad.var.columns:
+            msg = "aggregate_to_gene=True needs var['gene_id'] on the transcript modality"
+            raise ValueError(msg)
+        gene_modality(ldata)
     cat = ldata.catalog
     tx_names = list(tx_ad.var_names.astype(str))
     tx_to_idx = {t: i for i, t in enumerate(tx_names)}

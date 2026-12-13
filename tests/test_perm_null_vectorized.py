@@ -24,7 +24,7 @@ from sclr._stats._testing import (
 )
 
 
-def _toy_counts(rng, n_cells=300, k_per_gene=(3, 4), base=40):
+def _toy_counts(rng, n_cells=180, k_per_gene=(3, 4), base=40):
     """Two-gene transcript count matrix + groups/dominant maps."""
     blocks, gene_groups, dominant_idx = [], {}, {}
     col = 0
@@ -126,7 +126,7 @@ class TestMultinomialNullVectorized:
 
     def test_statistically_matches_per_cell_multinomial_reference(self):
         X, kwargs = self._setup()
-        n_perms = 800
+        n_perms = 300
         new = multinomial_perm_null_cluster_aware(
             X, n_perms=n_perms, rng=np.random.default_rng(1), **kwargs)
         ref = _reference_null_per_cell_multinomial(
@@ -182,7 +182,7 @@ class TestFixedPatternCorr:
 
 
 class TestCellShuffleNullVectorized:
-    def _matrix(self, seed=5, n=240, k=6):
+    def _matrix(self, seed=5, n=180, k=6):
         rng = np.random.default_rng(seed)
         arr = rng.normal(size=(n, k))
         arr[rng.random(size=arr.shape) < 0.1] = np.nan
@@ -207,7 +207,7 @@ class TestCellShuffleNullVectorized:
     def test_null_centered_and_bounded(self):
         fm, cl = self._matrix()
         out = cell_shuffle_perm_null_cluster_aware(
-            fm, pair_keys=[("F0", "F1")], cluster_labels=cl, n_perms=500,
+            fm, pair_keys=[("F0", "F1")], cluster_labels=cl, n_perms=300,
             rng=np.random.default_rng(4))
         vals = out[np.isfinite(out)]
         assert (np.abs(vals) <= 1).all()

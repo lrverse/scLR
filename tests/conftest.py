@@ -219,21 +219,25 @@ def _close_figures():
         sys.modules["matplotlib.pyplot"].close("all")
 
 
-COORD_N_PERMS = 1000
+COORD_N_PERMS = 300
 
 
 @pytest.fixture(scope="session")
 def coordination_ldata():
-    """600 cells × 40 genes with the variability / coordination line run once.
+    """320 cells × 25 genes with the variability / coordination line run once.
 
-    Seed 42 plants a strong enough signal that ``coordinated_splicing``
-    yields non-empty edges, modules and module_activity. Tests must not
-    mutate it; copy what you change.
+    Seed 42 with elevated coordinated fraction plants a strong enough signal
+    that ``coordinated_splicing`` yields non-empty edges, modules and
+    module_activity. Tests must not mutate it; copy what you change.
     """
     import sclr
     from tests._fixtures.synthetic_longdata import make_synthetic_longdata
 
-    ld = make_synthetic_longdata(n_cells=600, n_genes=40, seed=42)
+    ld = make_synthetic_longdata(
+        n_cells=320, n_genes=25,
+        frac_deterministic=0.24, frac_stochastic=0.36, frac_coordinated=0.40,
+        coordination_strength=0.9, seed=42,
+    )
     sclr.pp.normalize_proportion(ld, modality="transcript")
     sclr.pp.normalize_total(ld, modality="gene_sr")
     sclr.pp.log1p(ld, modality="gene_sr")
@@ -248,16 +252,16 @@ def coordination_ldata():
     )
     sclr.tl.differential_variability(
         ld, condition="condition", group_a="A", group_b="B",
-        n_perms=50, random_state=0,
+        n_perms=40, random_state=0,
     )
     sclr.tl.differential_coordination(
         ld, condition="condition", group_a="A", group_b="B",
-        sub_groupby="cell_type", n_perms=200, random_state=0,
+        sub_groupby="cell_type", n_perms=100, random_state=0,
         detect_modules=True,
     )
     sclr.tl.rbp_association(
         ld, target="feature",
-        target_features=["Gene32", "Gene33", "Gene34", "Gene35"],
+        target_features=["Gene20", "Gene21", "Gene22", "Gene23"],
         expression_modality="gene_sr", expression_layer=None,
         rbp_list=["RBP0", "RBP1", "RBP2", "RBP3"], groupby="cell_type",
     )

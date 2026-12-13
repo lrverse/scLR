@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import matplotlib
-
-matplotlib.use("Agg")
-
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -14,13 +10,8 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from sclr import LongData, pl, pp
-from tests._fixtures.builders import make_ldata
-
-
-@pytest.fixture(autouse=True)
-def _close_figures():
-    yield
-    plt.close("all")
+from sclr.pl._coords import mapper_from_gene
+from tests._fixtures.builders import make_catalog, make_ldata
 
 
 @pytest.fixture
@@ -84,13 +75,46 @@ class TestTracks:
         assert out.stat().st_size > 0
 
 
+    def test_longest_isoform_on_top_and_productivity_suffix(self):
+        from ggplot2_py.plot import ggplot_build
+
+        cat = make_catalog(
+            {
+                "TX_short": [(100, 250), (500, 600)],
+                "TX_long": [(100, 250), (500, 600), (700, 800)],
+            },
+            gene_of={"TX_short": "G", "TX_long": "G"},
+        )
+        ld = make_ldata(4, {"G": 2}, obs={"cluster": ["A", "A", "B", "B"]}, catalog=cat, seed=0)
+        built = ggplot_build(pl.tracks(ld, "G"))
+        boxes = pd.concat([d for d in built.data if d is not None and "xmin" in d.columns])
+        top = boxes.loc[boxes["xmin"] == boxes["xmin"].max(), "y"]
+        assert (top == boxes["y"].max()).all()
+        assert boxes["y"].nunique() == 2
+
+        ld.catalog.transcripts["productivity"] = ["PTC", "PRO"]
+        p_prod = pl.tracks(ld, "G", productivity_col="productivity")
+        assert {str(c) for layer in p_prod.layers for c in layer.data["y"].cat.categories} == {
+            "TX_short [PTC]", "TX_long [PRO]",
+        }
+        p_plain = pl.tracks(ld, "G", productivity_col=None)
+        assert {str(c) for layer in p_plain.layers for c in layer.data["y"].cat.categories} == {
+            "TX_short", "TX_long",
+        }
+
+    def test_mapper_from_gene(self):
+        cat = make_catalog({"T1": [(1000, 1199), (3000, 3499), (5000, 5299)]}, gene_of={"T1": "G1"})
+        m = mapper_from_gene(cat, "G1", intron_scale=0.1)
+        assert m.genomic_extent[0] == 1000
+        assert m.display_extent[0] == 0.0
+
+
 class TestIsoformSummary:
     @pytest.mark.parametrize("fn", [pl.isoform_heatmap, pl.isoform_dotplot, pl.isoform_stacked_bar])
     def test_returns_axes(self, ld, fn):
         gene = _gene_with_at_least_n_transcripts(ld)
         ax = fn(ld, gene, "cluster", show=False)
         assert isinstance(ax, Axes)
-        assert fn(ld, gene, "cluster", show=True) is None
 
     @pytest.mark.parametrize("fn", [pl.isoform_heatmap, pl.isoform_dotplot, pl.isoform_stacked_bar])
     def test_accepts_external_ax(self, ld, fn):
@@ -108,7 +132,7 @@ class TestIsoformSummary:
     def test_missing_layer_raises(self, ldata_with_catalog):
         ldata_with_catalog.mod["gene"].obs["cluster"] = "A"
         gene = _gene_with_at_least_n_transcripts(ldata_with_catalog)
-        with pytest.raises(KeyError):
+        with pytest.raises(ValueError, match="normalize_proportion"):
             pl.isoform_heatmap(ldata_with_catalog, gene, "cluster", show=False)
 
     def test_unknown_groupby_raises(self, ld):
@@ -154,6 +178,7 @@ class TestIsoformHeatmapPerCell:
     def _ld():
         ld = make_ldata(3, {"G1": 2, "G2": 2}, seed=0)
         ld.mod["gene"].obs["cluster"] = ["A", "A", "B"]
+        pp.normalize_proportion(ld)
         return ld
 
     def test_renders(self):

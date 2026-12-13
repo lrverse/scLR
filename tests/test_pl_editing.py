@@ -8,11 +8,6 @@ and edited/unedited pie composition.
 
 from __future__ import annotations
 
-import matplotlib
-
-matplotlib.use("Agg")
-
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
@@ -29,9 +24,9 @@ chr1\tt\texon\t850\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_1"; exon_numb
 """
 
 
-@pytest.fixture
-def ldata_editing(tmp_path):
-    gtf = tmp_path / "ed.gtf"
+@pytest.fixture(scope="module")
+def ldata_editing(tmp_path_factory):
+    gtf = tmp_path_factory.mktemp("pl_editing") / "ed.gtf"
     gtf.write_text(_EDITING_GTF)
     cat = TranscriptCatalog.from_gtf(gtf)
 
@@ -136,11 +131,6 @@ class TestEditingTrackSmoke:
         assert isinstance(p, GGPlot)
         ggplot_build(p)
 
-    def test_with_groupby(self, ldata_editing):
-        p = pl.editing_track(ldata_editing, "G1", groupby="cluster")
-        assert isinstance(p, GGPlot)
-        ggplot_build(p)
-
     def test_saves_file(self, ldata_editing, tmp_path):
         out = tmp_path / "t.png"
         pl.editing_track(ldata_editing, "G1", save=out)
@@ -203,9 +193,10 @@ class TestEditingTrackOptions:
 class TestEditingTrackEmptyGene:
     def test_no_sites_raises(self, ldata_editing):
         # no editing sites for the gene → ValueError, not an empty figure
-        ldata_editing.mod["editing"].var["gene_id"] = "G_other"
+        ld = ldata_editing.copy()
+        ld.mod["editing"].var["gene_id"] = "G_other"
         with pytest.raises(ValueError, match="no editing sites"):
-            pl.editing_track(ldata_editing, "G1")
+            pl.editing_track(ld, "G1")
 
 
 # ---------------------------------------------------------------------------
@@ -214,19 +205,23 @@ class TestEditingTrackEmptyGene:
 
 
 class TestEditingPieSmoke:
-    def test_molecule_mode_single_site(self, ldata_editing):
-        fig = pl.editing_pie(
-            ldata_editing, "site_A_hi", "cluster", show=False,
-        )
-        assert fig is not None
-        plt.close(fig)
-
     def test_pooled_sites(self, ldata_editing):
         fig = pl.editing_pie(
             ldata_editing, ["site_A_hi", "site_flat"], "cluster",
             show=False,
         )
-        plt.close(fig)
+        edited_frac = {}
+        for ax in fig.axes:
+            wedges = [c for c in ax.patches if hasattr(c, "theta1")]
+            if not wedges:
+                continue
+            spans = [(w.theta2 - w.theta1) / 360.0 for w in wedges]
+            assert abs(sum(spans) - 1.0) < 1e-6
+            edited_frac[ax.get_title()] = spans[0]
+        assert set(edited_frac) == {"A", "B"}
+        assert edited_frac["A"] > 0.6
+        assert edited_frac["B"] < 0.45
+        assert edited_frac["A"] > edited_frac["B"]
 
 
 class TestEditingPieValidation:
@@ -245,7 +240,6 @@ class TestEditingPieValidation:
             )
 
 
-
 class TestEditingPieComposition:
     def test_molecule_mode_proportions_sum_to_one(self, ldata_editing):
         fig = pl.editing_pie(
@@ -258,14 +252,15 @@ class TestEditingPieComposition:
                 continue
             spans = [(w.theta2 - w.theta1) / 360.0 for w in wedges]
             assert abs(sum(spans) - 1.0) < 1e-6
-        plt.close(fig)
 
     def test_directional_signal_group_A_dominant_edited(self, ldata_editing):
-        # site_A_hi is strongly edited in A (cells 0–19).
+        # site_A_hi is strongly edited in A (cells 0–19) and unedited in B.
         fig = pl.editing_pie(ldata_editing, "site_A_hi", "cluster", show=False)
-        # one pie axis per group
-        pie_axes = [ax for ax in fig.axes if any(
-            hasattr(p, "theta1") for p in ax.patches
-        )]
-        assert len(pie_axes) == 2
-        plt.close(fig)
+        edited_frac = {}
+        for ax in fig.axes:
+            wedges = [c for c in ax.patches if hasattr(c, "theta1")]
+            if wedges:
+                edited_frac[ax.get_title()] = (wedges[0].theta2 - wedges[0].theta1) / 360.0
+        assert set(edited_frac) == {"A", "B"}
+        assert edited_frac["A"] > 0.7
+        assert edited_frac["B"] < 0.3

@@ -16,7 +16,7 @@ from lrdata import LongData
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from sclr._resolvers import dense_subframe, gene_modality, read_uns_payload
+from sclr._resolvers import dense_subframe, gene_modality, read_uns_payload, require_layer
 from sclr.pl._palettes import resolve_palette
 from sclr.pl._utils import _finalize, bin_continuous, truncate_labels
 
@@ -86,14 +86,14 @@ def traj_switch_curves(  # noqa: PLR0913
     :class:`~matplotlib.axes.Axes` or None
         ``None`` when ``show=True``.
     """
-    payload, results = read_uns_payload(ldata, key)
+    payload, results = read_uns_payload(ldata, key, producer="sclr.tl.traj_switch")
     params = payload["params"]
     row = results.loc[(gene, lineage)]
     tx_ad = ldata.require("transcript")
     tx_in_gene = list(tx_ad.var_names[tx_ad.var["gene_id"].astype(str) == str(gene)])
     pt, mask = _lineage_cells(ldata, params, lineage)
     layer = params["layer"]
-    counts = dense_subframe(tx_ad, tx_ad.X if layer is None else tx_ad.layers[layer], tx_in_gene)
+    counts = dense_subframe(tx_ad, require_layer(tx_ad, layer, modality="transcript"), tx_in_gene)
     counts = counts[mask]
     pi = counts.div(counts.sum(axis=1).replace(0.0, np.nan), axis=0)
     centres, means = _binned(pt[mask], pi, n_bins or int(params["n_pseudotime_bins"]), "mean")
@@ -173,7 +173,7 @@ def traj_switch_heatmap(  # noqa: PLR0913
     :class:`~matplotlib.figure.Figure` or None
         ``None`` when ``show=True``.
     """
-    payload, results = read_uns_payload(ldata, key)
+    payload, results = read_uns_payload(ldata, key, producer="sclr.tl.traj_switch")
     params = payload["params"]
     sub = results.xs(lineage, level="lineage")
     if significant_only:
@@ -193,7 +193,7 @@ def traj_switch_heatmap(  # noqa: PLR0913
     pt, mask = _lineage_cells(ldata, params, lineage)
     layer = params["layer"]
     ids = list(pd.unique(np.concatenate([incumbents, challengers])))
-    counts = dense_subframe(tx_ad, tx_ad.X if layer is None else tx_ad.layers[layer], ids)[mask]
+    counts = dense_subframe(tx_ad, require_layer(tx_ad, layer, modality="transcript"), ids)[mask]
     centres, sums = _binned(pt[mask], counts, n_bins or int(params["n_pseudotime_bins"]), "sum")
     sums = sums.reindex(columns=ids)
     inc = sums[incumbents].to_numpy().T

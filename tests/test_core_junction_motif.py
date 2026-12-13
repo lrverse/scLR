@@ -273,6 +273,8 @@ def cat_central_junction():
     )
 
 
+@pytest.mark.slow
+@pytest.mark.spliceai
 class TestSpliceAI:
     def test_smoke_runs_and_writes_columns(
         self, cat_central_junction, fasta_random_long,

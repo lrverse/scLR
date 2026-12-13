@@ -9,7 +9,7 @@ import pandas as pd
 import scipy.sparse as sp
 from lrdata import LongData
 
-from sclr._resolvers import dense_matrix, resolve_tx_gene_mapping
+from sclr._resolvers import dense_matrix, require_layer, resolve_tx_gene_mapping
 
 
 def normalize_total(
@@ -87,7 +87,7 @@ def log1p(
         ldata = ldata.copy()
     ad = ldata.require(modality)
     if layer is not None:
-        ad.layers[layer] = sc.pp.log1p(ad.layers[layer], base=base)
+        ad.layers[layer] = sc.pp.log1p(require_layer(ad, layer, modality=modality), base=base)
         return ldata if copy else None
     if "log1p" in ad.uns:
         warnings.warn(f"mod[{modality!r}].X is already log-transformed", UserWarning, stacklevel=2)
@@ -126,7 +126,7 @@ def normalize_clr(
     if copy:
         ldata = ldata.copy()
     ad = ldata.require(modality)
-    x = ad.X if layer is None else ad.layers[layer]
+    x = require_layer(ad, layer, modality=modality)
     arr = dense_matrix(x) + pseudocount
     if not (arr > 0).all():
         msg = "non-positive or NaN values after adding pseudocount; raise `pseudocount`"
@@ -187,7 +187,7 @@ def normalize_proportion(
     if from_layer is None and "log1p" in ad.uns:
         msg = f"mod[{modality!r}].X is log-transformed (uns['log1p']); pass from_layer= pointing at counts"
         raise ValueError(msg)
-    x = ad.X if from_layer is None else ad.layers[from_layer]
+    x = require_layer(ad, from_layer, modality=modality)
     values = x.data if sp.issparse(x) else np.asarray(x)
     if values.size and not (values >= 0).all():
         msg = "proportions need non-negative counts; the source holds negative or NaN values"

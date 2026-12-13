@@ -9,6 +9,7 @@ from scipy.stats import mannwhitneyu
 
 from sclr._resolvers import (
     dense_matrix,
+    require_layer,
     resolve_group_pairs,
     resolve_obs_groups,
     write_uns_payload,
@@ -71,7 +72,7 @@ def differential_utr3_length(
     if copy:
         ldata = ldata.copy()
     gene_ad = ldata.require("gene")
-    utr3_mat = dense_matrix(gene_ad.layers[layer])
+    utr3_mat = dense_matrix(require_layer(gene_ad, layer, modality="gene", producer="sclr.pp.utr3_length_matrix"))
     gene_ids = gene_ad.var_names.astype(str)
     labels = resolve_obs_groups(ldata, groupby, modality="gene").astype(str)
     pairs = resolve_group_pairs(labels, reference=reference)

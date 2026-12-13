@@ -26,7 +26,7 @@ from lrdata import LongData
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from sclr._resolvers import dense_subframe
+from sclr._resolvers import dense_subframe, require_layer
 from sclr.pl._coords import mapper_from_gene
 from sclr.pl._palettes import PaletteSpec, resolve_palette
 from sclr.pl._utils import _finalize, get_obs_column, ordered_categories
@@ -103,8 +103,10 @@ def editing_track(
         mapper = mapper_from_gene(cat, gene)
 
     site_ids = list(sites.index)
-    edited = dense_subframe(ed, ed.layers["edited"], site_ids)
-    total = edited + dense_subframe(ed, ed.layers["unedited"], site_ids)
+    edited_l = require_layer(ed, "edited", modality="editing", producer="sclr.bam.recover_editing_from_bam")
+    unedited_l = require_layer(ed, "unedited", modality="editing", producer="sclr.bam.recover_editing_from_bam")
+    edited = dense_subframe(ed, edited_l, site_ids)
+    total = edited + dense_subframe(ed, unedited_l, site_ids)
     ratio = edited / total.where(total > 0)
     if groupby is None:
         mean = ratio.mean().to_frame("all").T
@@ -205,8 +207,8 @@ def editing_pie(
     groups = get_obs_column(ldata, groupby)
     labels = [str(g) for g in ordered_categories(groups)]
     counts = pd.DataFrame({
-        "edited": dense_subframe(ed, ed.layers["edited"], sites_list).sum(axis=1),
-        "unedited": dense_subframe(ed, ed.layers["unedited"], sites_list).sum(axis=1),
+        "edited": dense_subframe(ed, require_layer(ed, "edited", modality="editing", producer="sclr.bam.recover_editing_from_bam"), sites_list).sum(axis=1),
+        "unedited": dense_subframe(ed, require_layer(ed, "unedited", modality="editing", producer="sclr.bam.recover_editing_from_bam"), sites_list).sum(axis=1),
     })
     per_group = counts.groupby(groups.astype(str).to_numpy()).sum().reindex(labels, fill_value=0.0)
     props = per_group.div(per_group.sum(axis=1).replace(0, np.nan), axis=0).fillna(0.0)

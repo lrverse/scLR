@@ -13,10 +13,6 @@ We check:
 
 from __future__ import annotations
 
-import matplotlib
-
-matplotlib.use("Agg")  # headless
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -108,8 +104,8 @@ def ldata_gene1(catalog_gene1, bam_two_clusters):
     return ld
 
 
-@pytest.fixture
-def bam_two_clusters(tmp_path):
+@pytest.fixture(scope="module")
+def bam_two_clusters(tmp_path_factory):
     """Write 5 Tx_A reads for cluster A cells (0001, 0002) and 3 Tx_B reads for cluster B (0003)."""
     reads = []
     for i in range(5):
@@ -126,7 +122,7 @@ def bam_two_clusters(tmp_path):
             "cigar": "101M300N101M200N101M",
             "cb": "cell_0003", "ub": f"UB{i}",
         })
-    return write_bam(tmp_path / "two_clusters.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("pl_bam") / "two_clusters.bam", reads)
 
 
 # ---------------------------------------------------------------------------
@@ -231,21 +227,28 @@ class TestReadStack:
         ggplot_build(p)  # real BAM → aligned_blocks → grammar render, builds
 
     def test_cluster_by_tss(self, ldata_gene1, bam_two_clusters):
-        from ggplot2_py.plot import GGPlot
+        from ggplot2_py.plot import GGPlot, ggplot_build
         p = pl.read_stack(ldata_gene1, "GENE1", cluster_by="tss")
         assert isinstance(p, GGPlot)
+        built = ggplot_build(p)
+        ys = {y for d in built.data if d is not None and "y" in d.columns for y in d["y"].dropna()}
+        assert len(ys) == 8
 
     def test_groupby_makes_n_panels(self, ldata_gene1, bam_two_clusters):
         p = pl.read_stack(ldata_gene1, "GENE1", groupby="cluster")
         assert _n_panels(p) == 2  # two clusters
 
     def test_max_reads_per_cluster(self, ldata_gene1, bam_two_clusters):
-        from ggplot2_py.plot import GGPlot
+        from ggplot2_py.plot import GGPlot, ggplot_build
         p = pl.read_stack(
             ldata_gene1, "GENE1",
             cluster_by="intron_chain", max_reads_per_cluster=2,
         )
         assert isinstance(p, GGPlot)
+        built = ggplot_build(p)
+        # 2 intron-chain clusters capped at 2 reads each -> at most 4 distinct read rows
+        ys = {y for d in built.data if d is not None and "y" in d.columns for y in d["y"].dropna()}
+        assert 1 <= len(ys) <= 4
 
 
 # ---------------------------------------------------------------------------

@@ -267,9 +267,17 @@ def _toy_longdata(*, n_cells: int = 80, seed: int = 0) -> LongData:
     return LongData({"gene": gene, "transcript": tx, "gene_sr": sr})
 
 
+def _with_pca(ld: LongData, *, n_comps: int = 10) -> LongData:
+    import scanpy as sc
+
+    for ad in ld.mod.values():
+        sc.pp.pca(ad, n_comps=min(n_comps, ad.n_vars - 1, ad.n_obs - 1), random_state=0)
+    return ld
+
+
 class TestTlWnnAPI:
     def test_writes_obsp_obs_obsm_uns(self):
-        ld = _toy_longdata(n_cells=80, seed=0)
+        ld = _with_pca(_toy_longdata(n_cells=80, seed=0))
         tl.wnn(
             ld, modalities=["gene", "gene_sr"],
             n_neighbors=10, n_neighbors_inner=30, n_neighbors_bw=10, n_components=8,
@@ -285,6 +293,7 @@ class TestTlWnnAPI:
     def test_rep_keys_mapping_form(self):
         ld = _toy_longdata(n_cells=60, seed=1)
         import scanpy as sc
+        sc.pp.pca(ld.mod["gene"], n_comps=6)
         sc.pp.pca(ld.mod["gene_sr"], n_comps=6)
         ld.mod["gene_sr"].obsm["X_custom"] = ld.mod["gene_sr"].obsm["X_pca"]
         tl.wnn(
@@ -297,14 +306,24 @@ class TestTlWnnAPI:
 
     def test_missing_custom_rep_raises(self):
         ld = _toy_longdata(n_cells=60, seed=3)
-        with pytest.raises(KeyError):
+        with pytest.raises(ValueError, match="X_custom"):
             tl.wnn(
                 ld, modalities=["gene", "gene_sr"], rep_keys="X_custom",
                 n_neighbors=10, n_neighbors_inner=25, n_neighbors_bw=10,
             )
 
+    def test_missing_default_pca_raises_without_mutating(self):
+        ld = _toy_longdata(n_cells=60, seed=3)
+        with pytest.raises(ValueError, match="X_pca"):
+            tl.wnn(
+                ld, modalities=["gene", "gene_sr"],
+                n_neighbors=10, n_neighbors_inner=25, n_neighbors_bw=10,
+            )
+        assert "X_pca" not in ld.mod["gene"].obsm
+        assert "X_pca" not in ld.mod["gene_sr"].obsm
+
     def test_3_modality_call_succeeds(self):
-        ld = _toy_longdata(n_cells=80, seed=4)
+        ld = _with_pca(_toy_longdata(n_cells=80, seed=4))
         tl.wnn(
             ld, modalities=["gene", "gene_sr", "transcript"],
             n_neighbors=12, n_neighbors_inner=30, n_neighbors_bw=10, n_components=8,

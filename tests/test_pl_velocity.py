@@ -5,10 +5,6 @@ from __future__ import annotations
 import warnings
 
 import matplotlib
-
-matplotlib.use("Agg")
-
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
@@ -29,10 +25,9 @@ def _quiet():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         yield
-    plt.close("all")
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def ldata_after_velocity():
     rng = np.random.default_rng(7)
     n_cells, n_genes, per_gene = 80, 25, 3
@@ -84,9 +79,11 @@ class TestStream:
             pl.velocity_stream(ldata_after_velocity, show=False, **kwargs)
 
     def test_missing_velocity_layer_raises(self, ldata_after_velocity):
-        del ldata_after_velocity.mod["transcript"].layers["velocity"]
+        ld = ldata_after_velocity.copy()
+        del ld.mod["transcript"].layers["velocity"]
+        ld.mod["transcript"].obsm.pop("velocity_umap", None)
         with pytest.raises(KeyError, match="velocity"):
-            pl.velocity_stream(ldata_after_velocity, level="transcript", show=False)
+            pl.velocity_stream(ld, level="transcript", show=False)
 
 
 class TestPhase:

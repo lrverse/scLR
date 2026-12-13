@@ -23,7 +23,7 @@ from sclr import (
 )
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def ldata_with_us_layers():
     """100 cells x 30 genes x 3 transcripts each, with u/s layers and PCA."""
     import scanpy as sc
@@ -67,16 +67,18 @@ def _run(fn, ld, **kwargs):
 
 class TestGeneVelocity:
     def test_runs_and_writes_layers(self, ldata_with_us_layers):
-        _run(tl.gene_velocity, ldata_with_us_layers)
-        gene = ldata_with_us_layers.mod["gene"]
+        ld = ldata_with_us_layers.copy()
+        _run(tl.gene_velocity, ld)
+        gene = ld.mod["gene"]
         assert gene.layers["velocity"].shape == (gene.n_obs, gene.n_vars)
         assert "velocity_gamma" in gene.var.columns
         assert "velocity_graph" in gene.uns
 
     def test_missing_layers_raises(self, ldata_with_us_layers):
-        del ldata_with_us_layers.mod["gene"].layers["unspliced"]
+        ld = ldata_with_us_layers.copy()
+        del ld.mod["gene"].layers["unspliced"]
         with pytest.raises(ValueError, match="unspliced"):
-            tl.gene_velocity(ldata_with_us_layers)
+            tl.gene_velocity(ld)
 
     def test_unknown_mode_raises(self, ldata_with_us_layers):
         with pytest.raises(ValueError, match=r"[Mm]ode"):
@@ -91,26 +93,22 @@ class TestGeneVelocity:
 
 class TestIsoformVelocity:
     def test_runs_and_writes_layers(self, ldata_with_us_layers):
-        _run(tl.isoform_velocity, ldata_with_us_layers)
-        tx = ldata_with_us_layers.mod["transcript"]
+        ld = ldata_with_us_layers.copy()
+        _run(tl.isoform_velocity, ld)
+        tx = ld.mod["transcript"]
         assert tx.layers["velocity"].shape == (tx.n_obs, tx.n_vars)
         assert "velocity_gamma" in tx.var.columns
 
     def test_missing_layers_raises(self, ldata_with_us_layers):
-        del ldata_with_us_layers.mod["transcript"].layers["spliced"]
+        ld = ldata_with_us_layers.copy()
+        del ld.mod["transcript"].layers["spliced"]
         with pytest.raises(ValueError, match="spliced"):
-            tl.isoform_velocity(ldata_with_us_layers)
+            tl.isoform_velocity(ld)
 
     def test_empty_layer_raises(self, ldata_with_us_layers):
-        tx = ldata_with_us_layers.mod["transcript"]
+        ld = ldata_with_us_layers.copy()
+        tx = ld.mod["transcript"]
         tx.layers["unspliced"] = sp.csr_matrix((tx.n_obs, tx.n_vars), dtype=np.float32)
         with pytest.raises(ValueError, match="empty"):
-            tl.isoform_velocity(ldata_with_us_layers)
+            tl.isoform_velocity(ld)
 
-
-class TestBothAxes:
-    def test_independent_results(self, ldata_with_us_layers):
-        _run(tl.gene_velocity, ldata_with_us_layers)
-        _run(tl.isoform_velocity, ldata_with_us_layers)
-        assert "velocity" in ldata_with_us_layers.mod["gene"].layers
-        assert "velocity" in ldata_with_us_layers.mod["transcript"].layers

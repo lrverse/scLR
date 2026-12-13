@@ -9,7 +9,7 @@ from typing import Literal
 import numpy as np
 from lrdata import LongData
 
-from sclr._resolvers import dense_matrix
+from sclr._resolvers import dense_matrix, require_layer
 
 JointEmbeddingMethod = Literal["concat_pca", "mofa"]
 MofaLikelihood = Literal["gaussian", "poisson", "bernoulli"]
@@ -62,7 +62,8 @@ def joint_embedding(
     """
     if copy:
         ldata = ldata.copy()
-    mats = {m: _dense(ldata.require(m), layer) for m in modalities}
+    gene_ad = ldata.require("gene")
+    mats = {m: _dense(ldata.require(m), layer, modality=m) for m in modalities}
 
     if method == "concat_pca":
         if likelihoods is not None:
@@ -80,13 +81,12 @@ def joint_embedding(
         raise ValueError(msg)
 
     ldata.obsm[key_added] = emb
-    ldata.require("gene").obsm[key_added] = emb
+    gene_ad.obsm[key_added] = emb
     return ldata if copy else None
 
 
-def _dense(ad, layer: str | None) -> np.ndarray:
-    X = ad.X if layer is None else ad.layers[layer]
-    return dense_matrix(X)
+def _dense(ad, layer: str | None, *, modality: str) -> np.ndarray:
+    return dense_matrix(require_layer(ad, layer, modality=modality))
 
 
 def _zscore_observed(X: np.ndarray) -> np.ndarray:

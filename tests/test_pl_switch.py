@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import matplotlib
-
-matplotlib.use("Agg")
-
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -14,12 +11,6 @@ import scipy.sparse as sp
 from anndata import AnnData
 
 from sclr import LongData, pl, tl
-
-
-@pytest.fixture(autouse=True)
-def _close_figures():
-    yield
-    plt.close("all")
 
 
 @pytest.fixture
@@ -92,7 +83,7 @@ class TestSwitchPlot:
             pl.switch_plot(ldata_switch, "G_NOPE", show=False)
 
     def test_layer_missing_raises(self, ldata_switch):
-        with pytest.raises(KeyError):
+        with pytest.raises(ValueError, match="bogus"):
             pl.switch_plot(ldata_switch, "G0", layer="bogus", show=False)
 
 

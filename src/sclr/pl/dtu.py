@@ -67,7 +67,7 @@ def dtu_volcano(  # noqa: PLR0913
     """
     sub, ga, gb = pair_table(
         ldata, key, modality="gene", group_a=group_a, group_b=group_b,
-        pvalue_col=pvalue_col, effect_col=effect_col,
+        pvalue_col=pvalue_col, effect_col=effect_col, producer="sclr.tl.dtu",
     )
     labels = resolve_label_text(ldata, sub.index.get_level_values("gene_id"), label_col)
     ax = prepare_ax(ax, figsize=figsize)

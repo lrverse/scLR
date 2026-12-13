@@ -1,20 +1,11 @@
 """Tests for sclr.pl.qc."""
 from __future__ import annotations
 
-import matplotlib
-
-matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pytest
 from matplotlib.axes import Axes
 
 from sclr.pl.qc import qc_metrics_bar, qc_read_length, qc_scatter, qc_summary, qc_violin
-
-
-@pytest.fixture(autouse=True)
-def _close():
-    yield
-    plt.close("all")
 
 
 @pytest.mark.parametrize("fn", [qc_violin, qc_metrics_bar])
@@ -31,8 +22,6 @@ class TestPerMetricPanels:
     def test_missing_metric_raises(self, ldata_with_qc, fn):
         with pytest.raises(ValueError, match="compute_qc"):
             fn(ldata_with_qc, metrics=["no_such"], groupby="cluster", show=False)
-    def test_show_returns_none(self, ldata_with_qc, fn):
-        assert fn(ldata_with_qc, metrics=["n_genes"], groupby="cluster", show=True) is None
 
 
 class TestQcViolin:

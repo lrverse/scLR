@@ -23,7 +23,7 @@ from lrdata import LongData
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from sclr._resolvers import dense_subframe, gene_modality
+from sclr._resolvers import dense_subframe, gene_modality, require_layer
 from sclr.pl._palettes import resolve_palette
 from sclr.pl._utils import (
     _finalize,
@@ -74,7 +74,7 @@ def _gene_view(
     if not tx_ids:
         msg = f"gene {gene!r}: none of its transcripts are in mod['transcript']."
         raise ValueError(msg)
-    full = dense_subframe(tx_ad, tx_ad.layers[layer], all_tx)
+    full = dense_subframe(tx_ad, require_layer(tx_ad, layer, modality="transcript", producer="sclr.pp.normalize_proportion"), all_tx)
     keep = _decode_undetected(full.to_numpy(), undetected)
     groups = gene_modality(ldata).obs[groupby]
     obs = pd.DataFrame({groupby: pd.Categorical(

@@ -113,8 +113,8 @@ def ld_4cells(cat_2genes, synthetic_bam):
     return ld
 
 
-@pytest.fixture
-def synthetic_bam(tmp_path):
+@pytest.fixture(scope="module")
+def synthetic_bam(tmp_path_factory):
     """20 reads per gene per peak; 2 peaks per gene; ± strand genes."""
     reads = []
     umi_counter = 0
@@ -164,7 +164,7 @@ def synthetic_bam(tmp_path):
             })
             umi_counter += 1
 
-    return write_bam(tmp_path / "tss_tes.bam", reads, ref_len=REF_LEN)
+    return write_bam(tmp_path_factory.mktemp("tss_tes") / "tss_tes.bam", reads, ref_len=REF_LEN)
 
 
 # ---------------------------------------------------------------------------

@@ -27,50 +27,14 @@ import pytest
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr import LongData, TranscriptCatalog, pp
+from sclr import LongData, pp
+from tests._fixtures.builders import attach_synthetic_junctions, make_se_catalog
 from tests._fixtures.planted import event_longdata
-
-_SE_GTF = """\
-chr1\tt\ttranscript\t100\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_A";
-chr1\tt\texon\t100\t200\t.\t+\t.\tgene_id "G1"; transcript_id "TX_A"; exon_number "1";
-chr1\tt\texon\t400\t500\t.\t+\t.\tgene_id "G1"; transcript_id "TX_A"; exon_number "2";
-chr1\tt\texon\t800\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_A"; exon_number "3";
-chr1\tt\ttranscript\t100\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_B";
-chr1\tt\texon\t100\t200\t.\t+\t.\tgene_id "G1"; transcript_id "TX_B"; exon_number "1";
-chr1\tt\texon\t800\t1000\t.\t+\t.\tgene_id "G1"; transcript_id "TX_B"; exon_number "2";
-"""
 
 
 @pytest.fixture
-def real_se_catalog(tmp_path):
-    gtf = tmp_path / "se.gtf"
-    gtf.write_text(_SE_GTF)
-    cat = TranscriptCatalog.from_gtf(gtf)
-    cat.detect_events()
-    return cat
-
-
-def _attach_synthetic_junctions(ld: LongData) -> None:
-    """Build a cells × junctions modality from ``tx_X @ catalog.tx2junctions`` and attach it.
-
-    For the SE fixture (no novel transcripts, every read fully spans its
-    transcript's intron chain) this is mathematically equivalent to a
-    sicelore-native or BAM-derived junction matrix, so it serves as a
-    valid input for ``compute_psi``.
-    """
-    import mudata
-
-    tx_X = ld.mod["transcript"].X if sp.issparse(ld.mod["transcript"].X) else sp.csr_matrix(ld.mod["transcript"].X)
-    tx2j = ld.catalog.tx2junctions.astype(np.float32)
-    JC = sp.csr_matrix(tx_X @ tx2j)
-    jc_ad = AnnData(
-        X=JC,
-        obs=pd.DataFrame(index=ld.mod["transcript"].obs_names.copy()),
-        var=ld.catalog.junctions.copy(),
-    )
-    with mudata.set_options(pull_on_update=False):
-        ld.mod["junction"] = jc_ad
-        ld.update()
+def real_se_catalog():
+    return make_se_catalog(detect_events=True)
 
 
 @pytest.fixture
@@ -102,7 +66,7 @@ def ldata_for_psi(real_se_catalog):
         {"gene": gene_ad, "transcript": tx_ad},
         catalog=real_se_catalog,
     )
-    _attach_synthetic_junctions(ld)
+    attach_synthetic_junctions(ld)
     return ld
 
 
@@ -166,7 +130,7 @@ class TestComputePsi:
         ld = LongData(
             {"gene": gene_ad, "transcript": tx_ad}, catalog=real_se_catalog,
         )
-        _attach_synthetic_junctions(ld)
+        attach_synthetic_junctions(ld)
         pp.compute_psi(ld, min_total=0)
 
         ev = ld.mod["event"]

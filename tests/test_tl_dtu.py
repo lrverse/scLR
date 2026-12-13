@@ -102,7 +102,8 @@ class TestDTUPseudobulkGLM:
         tl.dtu(ldata_dtu, groupby="cluster", method="pseudobulk_glm",
                sample="sample")
         results = ldata_dtu.mod["gene"].uns["dtu"]["tables"]["results"]
-        assert len(results) >= 1
+        assert results.xs(("G0", "A", "B"))["p_value"] < 0.05
+        assert results.xs(("G1", "A", "B"))["p_value"] > 0.05
 
     def test_requires_sample(self, ldata_dtu):
         with pytest.raises(ValueError, match="sample"):
@@ -127,10 +128,11 @@ class TestMostShiftedTranscript:
         from sclr.tl.dtu import _chi2_from_totals, _dtu_dirichlet_multinomial
 
         rng = np.random.default_rng(0)
-        a = rng.multinomial(20, [first, second], size=80)
-        b = rng.multinomial(20, [second, first], size=80)
+        # Mild DM overdispersion (rho=0.05) avoids rho=0 boundary stalling.
+        a = np.array([rng.multinomial(20, p) for p in rng.dirichlet(np.array([first, second]) * 19.0, size=60)])
+        b = np.array([rng.multinomial(20, p) for p in rng.dirichlet(np.array([second, first]) * 19.0, size=60)])
         counts = np.vstack([a, b]).astype(float)
-        in_a = np.r_[np.ones(80, dtype=bool), np.zeros(80, dtype=bool)]
+        in_a = np.r_[np.ones(60, dtype=bool), np.zeros(60, dtype=bool)]
         return (_dtu_dirichlet_multinomial(counts, in_a, ~in_a)["effect_size"],
                 _chi2_from_totals(a.sum(axis=0), b.sum(axis=0))["effect_size"])
 
@@ -397,3 +399,16 @@ class TestDTUStrata:
         ldata_dtu.mod["gene"].obs["one"] = "s"
         with pytest.raises(ValueError, match="strata= needs method='chi2'"):
             tl.dtu(ldata_dtu, groupby="cluster", method="dirichlet_multinomial", strata="one")
+
+
+class TestMarkers:
+    def test_transcript_markers(self, ldata_dtu):
+        tl.markers(ldata_dtu, groupby="cluster", modality="transcript")
+        payload = ldata_dtu.mod["transcript"].uns["markers"]
+        assert "names" in payload
+        assert "T0_0" in set(payload["names"]["A"][:3])
+        assert "T0_2" in set(payload["names"]["B"][:3])
+
+    def test_missing_groupby_raises(self, ldata_dtu):
+        with pytest.raises(KeyError, match="not_a_col"):
+            tl.markers(ldata_dtu, groupby="not_a_col", modality="transcript")

@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import matplotlib
-
-matplotlib.use("Agg")
-
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -14,12 +11,6 @@ from matplotlib.patches import Wedge
 
 from sclr import LongData, pl, pp
 from tests._fixtures.builders import make_ldata
-
-
-@pytest.fixture(autouse=True)
-def _close_figures():
-    yield
-    plt.close("all")
 
 
 @pytest.fixture
@@ -98,6 +89,7 @@ class TestDispatch:
 def _ld_isoforms(n_cells: int, seed: int) -> LongData:
     """G1 has two isoforms; spatial coordinates mirrored onto every modality."""
     ld = make_ldata(n_cells, {"G1": 2, "G2": 1, "G3": 1}, seed=seed)
+    pp.normalize_proportion(ld)
     ld.mod["gene"].obsm["spatial"] = np.random.default_rng(seed).uniform(0, 100, (n_cells, 2))
     pp.mirror_obsm(ld, "spatial")
     return ld
@@ -132,5 +124,13 @@ class TestSpatialIsoformPie:
         assert any(isinstance(p, Wedge) for p in ax.patches)
 
     def test_top_n_capped(self):
-        ax = pl.spatial_isoform_pie(_ld_isoforms(10, seed=1), "G1", top_n=1, show=False)
-        assert any(isinstance(p, Wedge) for p in ax.patches)
+        ld = make_ldata(10, {"G1": 3, "G2": 1}, seed=1)
+        pp.normalize_proportion(ld)
+        ld.mod["gene"].obsm["spatial"] = np.random.default_rng(1).uniform(0, 100, (10, 2))
+        pp.mirror_obsm(ld, "spatial")
+        ax = pl.spatial_isoform_pie(ld, "G1", top_n=1, show=False)
+        wedges = [p for p in ax.patches if isinstance(p, Wedge)]
+        assert len(wedges) > 0
+        legend_labels = [t.get_text() for t in ax.get_legend().get_texts()]
+        assert len(legend_labels) == 2
+        assert "_other" in legend_labels

@@ -14,7 +14,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Wedge
 from scipy.spatial import cKDTree
 
-from sclr._resolvers import dense_subframe
+from sclr._resolvers import dense_subframe, require_layer
 from sclr.pl._palettes import resolve_palette
 from sclr.pl._utils import (
     _finalize,
@@ -72,8 +72,9 @@ def spatial_isoform(
     transcripts
         Explicit transcript list; ``None`` draws every transcript of ``gene``.
     normalize
-        ``"counts"`` colours by raw count, ``"psi"`` by the within-gene
-        proportion per spot (0 where the gene is undetected).
+        ``"counts"`` colours by raw count; ``"psi"`` colours by
+        ``mod['transcript'].layers['proportion']`` from
+        :func:`sclr.pp.normalize_proportion` (0 where the gene is undetected).
     spatial_key
         ``obsm`` key holding the coordinates (copied from ``gene`` if absent).
     ncols
@@ -99,11 +100,14 @@ def spatial_isoform(
     ad = src[:, tx_ids].copy()
     if spatial_key not in ad.obsm:
         ad.obsm[spatial_key] = ldata.require("gene").obsm[spatial_key]
-    counts = dense_subframe(ad, ad.X, tx_ids)
     if normalize == "psi":
-        ad.layers["psi"] = counts.div(counts.sum(axis=1).replace(0, np.nan), axis=0).fillna(0.0).to_numpy()
+        prop = require_layer(
+            src, "proportion", modality="transcript", producer="sclr.pp.normalize_proportion",
+        )
+        ad.layers["psi"] = dense_subframe(src, prop, tx_ids).fillna(0.0).to_numpy()
         layer, vmax = "psi", 1.0
     elif normalize == "counts":
+        counts = dense_subframe(ad, ad.X, tx_ids)
         layer, vmax = None, float(counts.to_numpy().max())
     else:
         msg = f"normalize={normalize!r}; expected 'counts' or 'psi'."
@@ -145,7 +149,8 @@ def spatial_isoform_pie(  # noqa: PLR0913
     Parameters
     ----------
     ldata
-        Container with a ``transcript`` modality and spatial coordinates.
+        Container with ``mod['transcript'].layers['proportion']`` (from
+        :func:`sclr.pp.normalize_proportion`) and spatial coordinates.
     gene
         Gene id whose transcripts are drawn.
     transcripts
@@ -171,15 +176,20 @@ def spatial_isoform_pie(  # noqa: PLR0913
     owner = src if spatial_key in src.obsm else ldata.require("gene")
     coords = np.asarray(owner.obsm[spatial_key], dtype=float)[:, :2]
 
-    counts = dense_subframe(src, src.X, tx_ids)
-    order = counts.sum(axis=0).sort_values(ascending=False).index
+    prop = require_layer(
+        src, "proportion", modality="transcript", producer="sclr.pp.normalize_proportion",
+    )
+    df = dense_subframe(src, prop, tx_ids)
+    order = df.sum(axis=0).sort_values(ascending=False).index
     if top_n < len(order):
-        pooled = counts[order[top_n:]].sum(axis=1)
-        counts = counts[order[:top_n]].assign(_other=pooled)
+        pooled = df[order[top_n:]].sum(axis=1)
+        df = df[order[:top_n]].assign(_other=pooled)
     else:
-        counts = counts[order]
-    props = counts.div(counts.sum(axis=1).replace(0, np.nan), axis=0).dropna()
-    labels = list(counts.columns)
+        df = df[order]
+    row_sum = df.sum(axis=1)
+    props = df.loc[row_sum > 0]
+    props = props.div(row_sum.loc[props.index], axis=0)
+    labels = list(df.columns)
     colours = resolve_palette(labels, "scLR28")
 
     ax = prepare_ax(ax, figsize=figsize, frameon=False, title=gene)

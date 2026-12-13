@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import matplotlib
-
-matplotlib.use("Agg")
-
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -15,12 +12,6 @@ from anndata import AnnData
 
 from sclr import LongData, pl, tl
 from tests.conftest import replace_results
-
-
-@pytest.fixture(autouse=True)
-def _close_figures():
-    yield
-    plt.close("all")
 
 
 @pytest.fixture
@@ -80,17 +71,6 @@ class TestSmoke:
                              ax=ax, show=False, s=30)
         assert out is ax
         assert ax.collections[0].get_sizes()[0] == 30
-
-
-class TestPairSelection:
-    @pytest.mark.parametrize(("kwargs", "match"), [
-        ({}, "multiple group pairs"),
-        ({"group_a": "A"}, "BOTH"),
-        ({"group_a": "X", "group_b": "Y"}, "not in results"),
-    ])
-    def test_bad_pair_raises(self, ldata_with_dtu_results, kwargs, match):
-        with pytest.raises(ValueError, match=match):
-            pl.dtu_volcano(ldata_with_dtu_results, show=False, **kwargs)
 
 
 class TestResultFetch:

@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import matplotlib
-
-matplotlib.use("Agg")
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -112,7 +108,8 @@ class TestAltTssTest:
 
     def test_dirichlet_multinomial_runs(self, ld_with_tss):
         tl.alt_tss_test(ld_with_tss, "cluster", method="dirichlet_multinomial")
-        assert len(ld_with_tss.mod["tss"].uns["alt_tss"]["tables"]["results"]) >= 1
+        df = ld_with_tss.mod["tss"].uns["alt_tss"]["tables"]["results"]
+        assert df.xs("GENE_PLUS", level="gene_id").iloc[0]["p_value"] < 0.05
 
     def test_missing_groupby_raises(self, ld_with_tss):
         with pytest.raises(ValueError, match="groupby"):
@@ -137,7 +134,8 @@ class TestAltTesTest:
             ld_with_tss.mod["tes"] = tes_ad
             ld_with_tss.update()
         tl.alt_tes_test(ld_with_tss, "cluster", method="chi2")
-        assert "alt_tes" in ld_with_tss.mod["tes"].uns
+        df = ld_with_tss.mod["tes"].uns["alt_tes"]["tables"]["results"]
+        assert df.xs("GENE_PLUS", level="gene_id").iloc[0]["p_adj"] < 0.01
 
 
 class TestTssArch:
@@ -166,8 +164,10 @@ class TestTssArch:
             assert abs(float(sub["yend"].sum()) - 1.0) < 1e-5
 
     def test_single_peak_gene_renders(self, ld_with_tss):
-        from ggplot2_py.plot import GGPlot
-        assert isinstance(pl.tss_arch(ld_with_tss, "GENE_MINUS"), GGPlot)
+        from ggplot2_py.plot import GGPlot, ggplot_build
+        p = pl.tss_arch(ld_with_tss, "GENE_MINUS")
+        assert isinstance(p, GGPlot)
+        assert any(d is not None and not d.empty for d in ggplot_build(p).data)
 
     def test_unknown_gene_raises(self, ld_with_tss):
         with pytest.raises(ValueError, match="catalog"):
@@ -177,8 +177,3 @@ class TestTssArch:
         with pytest.raises(ValueError, match="modality"):
             pl.tss_arch(ld_with_tss, "GENE_PLUS", modality="bad")
 
-
-class TestBrowserTssPeaks:
-    def test_tss_peaks_panel_rejected(self, ld_with_tss):
-        with pytest.raises(ValueError, match="panel"):
-            pl.browser(ld_with_tss, "GENE_PLUS", panels=("tss_peaks", "tracks"))

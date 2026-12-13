@@ -63,6 +63,8 @@ class TestIsoformCoexpressionRecovery:
             f"Expected >= 3 edges among planted isoforms; "
             f"got {len(planted_edges)}"
         )
+        me_df = payload["tables"]["module_eigengenes"]
+        assert me_df.shape == (ld.mod["transcript"].n_obs, summary["n_modules"])
 
     def test_empty_result_on_too_few_cells(self):
         """With min_cells > total cells, expect an empty result."""
@@ -87,13 +89,3 @@ class TestIsoformCoexpressionRecovery:
         assert ld2 is not None
         assert "test_copy" not in ld.mod["transcript"].uns
         assert "test_copy" in ld2.mod["transcript"].uns
-
-    def test_eigengene_table(self):
-        """Module eigengenes table has the right shape."""
-        ld = coexpression_longdata(n_cells=100, seed=3)
-        isoform_coexpression(ld, modality="transcript", key_added="test_me")
-        me_df = ld.mod["transcript"].uns["test_me"]["tables"]["module_eigengenes"]
-        n_mod = ld.mod["transcript"].uns["test_me"]["summary"]["n_modules"]
-        if n_mod > 0:
-            assert me_df.shape[1] == n_mod
-            assert me_df.shape[0] == ld.mod["transcript"].n_obs

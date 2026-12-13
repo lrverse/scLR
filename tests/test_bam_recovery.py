@@ -81,8 +81,8 @@ def ldata3(cell_names_3):
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def editing_bam(tmp_path):
+@pytest.fixture(scope="module")
+def editing_bam(tmp_path_factory):
     """Write reads spanning an editing site at chr1:300 (1-based)."""
     # Site is at 1-based position 300 → ref0 = 299. We place reads with
     # length 50 starting at 280, so the site is at query index 19.
@@ -129,7 +129,7 @@ def editing_bam(tmp_path):
              "cigar": "19M1D30M", "cb": "cell_0002", "ub": "U5"}
     )
 
-    path = tmp_path / "editing.bam"
+    path = tmp_path_factory.mktemp("rec_ed") / "editing.bam"
     return write_bam(path, reads)
 
 
@@ -166,19 +166,8 @@ def test_recover_editing_basic_majority_vote(ldata3, editing_bam):
     assert ratio[i1] == pytest.approx(0.5)
     assert ratio[i2] == pytest.approx(1.0)
     assert np.isnan(ratio[i3])  # ambiguous UMI yields zero coverage → NaN
-
-
-def test_recover_editing_attaches_to_modality(ldata3, editing_bam):
-    ldata3.add_bam(str(editing_bam), sample_name="sample1")
-    sites = pd.DataFrame(
-        {"chrom": ["chr1"], "pos": [300], "strand": ["+"]},
-        index=["chr1:300:+:A>G"],
-    )
-    bam.recover_editing_from_bam(ldata3, sites)
-    assert ("editing" in ldata3.mod)
-    assert ldata3.mod["editing"].n_obs == 3
-    assert ldata3.mod["editing"].n_vars == 1
-    # var contract
+    assert "editing" in ldata3.mod
+    assert ldata3.mod["editing"].shape == (3, 1)
     for col in ("chrom", "pos", "strand", "ref_base", "alt_base", "gene_id",
                 "transcript_ids", "region", "coverage_min"):
         assert col in ldata3.mod["editing"].var.columns
@@ -286,8 +275,8 @@ def test_recover_editing_multiple_bams_sum(ldata3, tmp_path):
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def apa_bam(tmp_path):
+@pytest.fixture(scope="module")
+def apa_bam(tmp_path_factory):
     """Write + strand reads whose 3' end lies near polyA sites at chr1:400 and 1:500."""
     # site_A: chr1:400 (+ strand). Reads with reference_end == 400 (i.e.
     # ref_start=350, CIGAR 50M → reference_end=400, three_prime=399).
@@ -314,7 +303,7 @@ def apa_bam(tmp_path):
         {"name": "c0", "seq": "A" * 50, "ref_start_0based": 250,
              "cigar": "50M", "cb": "cell_0003", "ub": "U4"}
     )
-    return write_bam(tmp_path / "apa.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("rec_apa") / "apa.bam", reads)
 
 
 def test_recover_apa_basic(ldata3, apa_bam):
@@ -347,15 +336,6 @@ def test_recover_apa_basic(ldata3, apa_bam):
     prop = np.asarray(ad.layers["proportion"].todense(), dtype=np.float32)
     assert prop[i1, 0] == pytest.approx(1.0)
     assert prop[i2, 1] == pytest.approx(1.0)
-
-
-def test_recover_apa_var_schema(ldata3, apa_bam):
-    ldata3.add_bam(str(apa_bam), sample_name="sample1")
-    sites = pd.DataFrame(
-        {"chrom": ["chr1"], "polya_position": [400], "strand": ["+"]},
-        index=["chr1:400:+"],
-    )
-    ad = bam.recover_apa_from_bam(ldata3, sites, write=False)
     for col in ("gene_id", "chrom", "polya_position", "strand", "utr_length", "ip_motif"):
         assert col in ad.var.columns
 
@@ -365,8 +345,8 @@ def test_recover_apa_var_schema(ldata3, apa_bam):
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def junction_bam(tmp_path):
+@pytest.fixture(scope="module")
+def junction_bam(tmp_path_factory):
     """Spliced reads on chr1: intron at 250-350 (50M 100N 50M)."""
     reads = []
     # cell_0001 / U1: two reads spanning the same junction → 1 molecule vote.
@@ -380,7 +360,7 @@ def junction_bam(tmp_path):
         {"name": "j2", "seq": "A" * 100, "ref_start_0based": 200,
              "cigar": "50M100N50M", "cb": "cell_0002", "ub": "U2"}
     )
-    return write_bam(tmp_path / "junc.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("rec_jc") / "junc.bam", reads)
 
 
 def test_derive_junction_matrix_discovers(ldata3, junction_bam):
@@ -405,12 +385,12 @@ def test_derive_junction_matrix_discovers(ldata3, junction_bam):
     assert ad.var_names[0] == "chr1:251-350:+"
 
 
-@pytest.fixture
-def junction_bam_bare_contig(tmp_path):
+@pytest.fixture(scope="module")
+def junction_bam_bare_contig(tmp_path_factory):
     """One spliced read on a BAM whose contig is ``1`` rather than ``chr1``."""
     reads = [{"name": "j0", "seq": "A" * 100, "ref_start_0based": 200,
                   "cigar": "50M100N50M", "cb": "cell_0001", "ub": "U1"}]
-    return write_bam(tmp_path / "junc_bare.bam", reads, ref_name="1")
+    return write_bam(tmp_path_factory.mktemp("rec_jc_bare") / "junc_bare.bam", reads, ref_name="1")
 
 
 def test_derive_junction_matrix_supplied_set_follows_its_chrom_names(
@@ -445,8 +425,8 @@ def test_derive_junction_matrix_catalog_table_round_trips_to_h5lr(
     assert list(back.mod["junction"].var_names) == ["chr1:251-350:+"]
 
 
-@pytest.fixture
-def straddling_molecule_bam(tmp_path):
+@pytest.fixture(scope="module")
+def straddling_molecule_bam(tmp_path_factory):
     """Write one molecule (cell_0001 / U1) whose two reads straddle position 1000.
 
     Both reads share the intron 1101-1200 but start on either side of 1000.
@@ -459,7 +439,7 @@ def straddling_molecule_bam(tmp_path):
         {"name": "c", "seq": "A" * 100, "ref_start_0based": 1050,
              "cigar": "50M100N50M", "cb": "cell_0002", "ub": "U2"},
     ]
-    return write_bam(tmp_path / "straddle.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("rec_straddle") / "straddle.bam", reads)
 
 
 def test_derive_junction_matrix_parallel_windows_vote_once_per_molecule(

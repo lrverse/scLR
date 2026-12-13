@@ -39,6 +39,12 @@ def _pair_matrix(block: pd.DataFrame, col: str) -> pd.DataFrame:
 
 def _event_labels(catalog, event_ids) -> list[str]:
     """``TYPE:alt_start-alt_end`` per event, from the catalog's typed columns."""
+    if catalog is None:
+        msg = "ldata has no catalog; assign TranscriptCatalog.from_gtf(...) to ldata.catalog"
+        raise ValueError(msg)
+    if catalog.events is None:
+        msg = "catalog has no events; call ldata.catalog.detect_events() first"
+        raise ValueError(msg)
     ev = catalog.events.loc[list(event_ids), ["event_type", "alt_start", "alt_end"]]
     return [f"{t}:{s}-{e}" for t, s, e in ev.itertuples(index=False)]
 
@@ -155,7 +161,7 @@ def intra_read_coupling_heatmap(  # noqa: PLR0913
     if value not in _COLUMN:
         msg = f"value={value!r}; expected one of {sorted(_COLUMN)}."
         raise ValueError(msg)
-    payload, df = read_uns_payload(ldata, key, modality=None)
+    payload, df = read_uns_payload(ldata, key, modality=None, producer="sclr.bam.intra_read_coupling")
     if gene_id not in df.index.get_level_values("gene_id"):
         msg = f"gene_id {gene_id!r} not in results."
         raise ValueError(msg)

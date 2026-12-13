@@ -138,8 +138,8 @@ def ld_2cells(cat_two_tx, classify_bam):
     return ld
 
 
-@pytest.fixture
-def classify_bam(tmp_path):
+@pytest.fixture(scope="module")
+def classify_bam(tmp_path_factory):
     """Synthetic BAM with the 6 read categories from the module docstring."""
     reads: list = []
     umi_counter = 0
@@ -182,7 +182,7 @@ def classify_bam(tmp_path):
         "cigar": "101M299N702M", "cb": RAW_BCS[0], "ub": "UMI_dup",
     })
 
-    return write_bam(tmp_path / "classify.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("nm_classify") / "classify.bam", reads)
 
 
 # ---------------------------------------------------------------------------
@@ -433,8 +433,8 @@ def cat_ambig():
                              junctions=juncs, tx2junctions=tx2j)
 
 
-@pytest.fixture
-def ambig_bam(tmp_path):
+@pytest.fixture(scope="module")
+def ambig_bam(tmp_path_factory):
     reads: list = []
     k = 0
     for name, cigar, start, n in (("a_mature", "101M299N601M", 99, 5),
@@ -445,7 +445,7 @@ def ambig_bam(tmp_path):
             reads.append({"name": f"{name}_{i}", "ref_start_0based": start, "cigar": cigar,
                                     "cb": RAW_BCS[0], "ub": f"UMI{k:06d}"})
             k += 1
-    return write_bam(tmp_path / "ambig.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("nm_ambig") / "ambig.bam", reads)
 
 
 @pytest.fixture
@@ -461,8 +461,8 @@ def ld_ambig(cat_ambig, ambig_bam):
     return ld
 
 
-@pytest.fixture
-def intronic_bam(tmp_path):
+@pytest.fixture(scope="module")
+def intronic_bam(tmp_path_factory):
     """Write two junction-free reads, each wholly inside an intron.
 
     One lies inside the intron shared by TX_a and TX_b (201-499), one inside
@@ -472,7 +472,7 @@ def intronic_bam(tmp_path):
                         "cb": RAW_BCS[0], "ub": "UMI000100"},
              {"name": "in_b_intron", "ref_start_0based": 749, "cigar": "101M",
                         "cb": RAW_BCS[0], "ub": "UMI000101"}]
-    return write_bam(tmp_path / "intronic.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("nm_intronic") / "intronic.bam", reads)
 
 
 class TestIntronicOnlyReads:
@@ -611,8 +611,8 @@ class TestIsoformUniqueLayers:
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def exonic_bam(tmp_path):
+@pytest.fixture(scope="module")
+def exonic_bam(tmp_path_factory):
     """Write reads lying within TX_long's second exon (400-700) plus one retained read.
 
     The exon overlaps both TX_short introns (201-499, 601-899): under TX_long
@@ -624,7 +624,7 @@ def exonic_bam(tmp_path):
                         "cb": RAW_BCS[0], "ub": f"UMI00020{i}"} for i in range(4)]
     reads.append({"name": "short_ret_spanned", "ref_start_0based": 99, "cigar": "101M299N702M",
                             "cb": RAW_BCS[0], "ub": "UMI000300"})
-    return write_bam(tmp_path / "exonic.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("nm_exonic") / "exonic.bam", reads)
 
 
 class TestExonicInOtherTranscript:

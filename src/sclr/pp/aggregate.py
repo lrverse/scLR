@@ -8,7 +8,7 @@ import numpy as np
 import scipy.sparse as sp
 from lrdata import LongData
 
-from sclr._resolvers import gene_modality, resolve_tx_gene_mapping
+from sclr._resolvers import gene_modality, require_layer, resolve_tx_gene_mapping
 
 
 def aggregate_tx_to_gene(
@@ -44,7 +44,7 @@ def aggregate_tx_to_gene(
         ldata = ldata.copy()
     gene = gene_modality(ldata)
     tx = ldata.require("transcript")
-    src = tx.X if layer is None else tx.layers[layer]
+    src = require_layer(tx, layer, modality="transcript")
 
     cols = gene.var_names.get_indexer(resolve_tx_gene_mapping(ldata).reindex(tx.var_names).to_numpy())
     known = cols >= 0

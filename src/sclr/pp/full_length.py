@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 from lrdata import LongData
 
-from sclr._resolvers import dense_matrix
+from sclr._resolvers import dense_matrix, require_layer
 
 
 def full_length_ratio(
@@ -37,12 +37,8 @@ def full_length_ratio(
     if copy:
         ldata = ldata.copy()
     tx = ldata.require("transcript")
-    for name in (total_layer, full_length_layer):
-        if name not in tx.layers:
-            msg = f"layer {name!r} not found on mod['transcript']"
-            raise ValueError(msg)
-    total = dense_matrix(tx.layers[total_layer])
-    full = dense_matrix(tx.layers[full_length_layer])
+    total = dense_matrix(require_layer(tx, total_layer, modality="transcript"))
+    full = dense_matrix(require_layer(tx, full_length_layer, modality="transcript"))
     if (full > total).any():
         msg = f"{full_length_layer!r} exceeds {total_layer!r} somewhere; the two layers may be swapped"
         raise ValueError(msg)

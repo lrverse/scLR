@@ -11,8 +11,6 @@ import inspect
 import matplotlib
 import pytest
 
-matplotlib.use("Agg")
-
 from sclr import pl
 
 GRAMMAR = {

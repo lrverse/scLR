@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 from lrdata import LongData
 
-from sclr._resolvers import dense_matrix, gene_modality, resolve_gene_groups
+from sclr._resolvers import dense_matrix, gene_modality, require_layer, resolve_gene_groups
 from sclr._stats._usage import nan_undetected_composition
 
 
@@ -48,11 +48,10 @@ def highly_variable_isoforms(
     if copy:
         ldata = ldata.copy()
     ad = ldata.require(modality)
-    if layer not in ad.layers:
-        msg = f"layer {layer!r} not found on mod[{modality!r}]; run pp.normalize_proportion first"
-        raise ValueError(msg)
     arr = nan_undetected_composition(
-        dense_matrix(ad.layers[layer]),
+        dense_matrix(
+            require_layer(ad, layer, modality=modality, producer="sclr.pp.normalize_proportion"),
+        ),
         resolve_gene_groups(ad),
     )
     observed = ~np.isnan(arr).all(axis=0)

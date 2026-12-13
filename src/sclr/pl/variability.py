@@ -60,7 +60,7 @@ def splicing_variability_landscape(
         The two-panel figure, or the histogram :class:`~matplotlib.axes.Axes`
         when ``ax`` is given; ``None`` when ``show=True``.
     """
-    _, cl = read_uns_payload(ldata, key, table="feature_classification")
+    _, cl = read_uns_payload(ldata, key, table="feature_classification", producer="sclr.tl.splicing_variability")
     classes = cl["classification"].astype(str)
     if ax is None:
         fig, (ax_hist, ax_pie) = plt.subplots(1, 2, figsize=figsize)
@@ -136,7 +136,7 @@ def variability_heatmap(
     :class:`~matplotlib.axes.Axes` or None
         ``None`` when ``show=True``.
     """
-    payload, cl = read_uns_payload(ldata, key, table="feature_classification")
+    payload, cl = read_uns_payload(ldata, key, table="feature_classification", producer="sclr.tl.splicing_variability")
     per = payload["tables"]["per_feature_group"]
     if features is None:
         rows = cl.sort_values("rho_max", ascending=False).head(top_n).index.tolist()

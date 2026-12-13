@@ -66,7 +66,7 @@ def switch_grid(  # noqa: PLR0913
     :class:`~matplotlib.axes.Axes` or None
         ``None`` when ``show=True``.
     """
-    _, df = read_uns_payload(ldata, key)
+    _, df = read_uns_payload(ldata, key, producer="sclr.tl.switch")
     if df.empty:
         msg = f"mod['gene'].uns[{key!r}] holds no switch rows; nothing to plot."
         raise ValueError(msg)

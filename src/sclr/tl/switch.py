@@ -20,6 +20,7 @@ from scipy.stats import ttest_ind
 from sclr._resolvers import (
     dense_matrix,
     gene_modality,
+    require_layer,
     resolve_gene_groups,
     resolve_group_pairs,
     write_uns_payload,
@@ -116,7 +117,9 @@ def switch(
     # The layer stores 0.0 for a gene a cell never detected; decode those
     # blocks to NaN so they do not enter any mean.
     proportions = nan_undetected_composition(
-        dense_matrix(tx_ad.layers[layer]),
+        dense_matrix(
+            require_layer(tx_ad, layer, modality="transcript", producer="sclr.pp.normalize_proportion"),
+        ),
         gene_to_idx,
     )
     finite = ~np.isnan(proportions)

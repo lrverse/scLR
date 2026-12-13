@@ -90,9 +90,10 @@ def pair_table(
     group_b: str | None,
     pvalue_col: str,
     effect_col: str,
+    producer: str | None = None,
 ) -> tuple[pd.DataFrame, str, str]:
     """One ``(group_a, group_b)`` slice of ``mod[modality].uns[key]['tables']['results']``."""
-    _, df = read_uns_payload(ldata, key, modality=modality)
+    _, df = read_uns_payload(ldata, key, modality=modality, producer=producer)
     if df.empty:
         msg = f"mod[{modality!r}].uns[{key!r}]['results'] is empty; nothing to plot."
         raise ValueError(msg)

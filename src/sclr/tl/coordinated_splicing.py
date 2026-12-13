@@ -23,6 +23,7 @@ from lrdata import LongData
 from sclr._resolvers import (
     dense_subframe,
     edge_table_to_varp,
+    require_layer,
     resolve_counts_matrix,
     resolve_gene_groups,
     resolve_obs_groups,
@@ -238,7 +239,7 @@ def coordinated_features(  # noqa: PLR0913
         msg = "junction features need layer= naming a ratio layer ('clr' or 'proportion')."
         raise ValueError(msg)
     feature_ad = ldata.require(on)
-    matrix = feature_ad.X if layer is None else feature_ad.layers[layer]
+    matrix = require_layer(feature_ad, layer, modality=on)
     rng, seed = _rng(random_state)
     params = {
         "on": on, "layer": layer, "method": method, "groupby": groupby,

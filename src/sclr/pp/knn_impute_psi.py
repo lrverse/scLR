@@ -7,7 +7,7 @@ from typing import Literal
 import numpy as np
 from lrdata import LongData
 
-from sclr._resolvers import dense_matrix
+from sclr._resolvers import dense_matrix, require_layer
 
 
 def _row_mean_prefill(psi: np.ndarray, *, rng: np.random.Generator, noise_std: float = 0.01) -> np.ndarray:
@@ -129,7 +129,7 @@ def knn_impute_psi(  # noqa: PLR0913
         msg = f"init_fill={init_fill!r} must be 'row_mean' or 'zero'"
         raise ValueError(msg)
     ad = ldata.require(on)
-    psi = dense_matrix(ad.X if layer is None else ad.layers[layer])
+    psi = dense_matrix(require_layer(ad, layer, modality=on))
     if np.isinf(psi).any():
         msg = f"source matrix of mod[{on!r}] holds infinite values; NaN marks missing coverage, ±inf is a data error"
         raise ValueError(msg)

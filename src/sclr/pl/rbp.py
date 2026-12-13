@@ -55,7 +55,7 @@ def rbp_association_dotplot(
     :class:`~matplotlib.figure.Figure` or None
         ``None`` when ``show=True``.
     """
-    _, df = read_uns_payload(ldata, key, modality=None, table="per_target_rbp")
+    _, df = read_uns_payload(ldata, key, modality=None, table="per_target_rbp", producer="sclr.tl.rbp_association")
     if target_id is not None:
         df = df[df["target_id"].astype(str) == str(target_id)]
     if df.empty:

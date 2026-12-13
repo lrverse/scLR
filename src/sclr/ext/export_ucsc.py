@@ -61,7 +61,6 @@ def export_ucsc(  # noqa: PLR0913
     dict[str, list[Path]]
         ``{group_label: [written paths]}``.
     """
-    require_pysam()
     formats = tuple(formats)
     bad = [f for f in formats if f not in _FORMATS]
     if bad:
@@ -70,6 +69,10 @@ def export_ucsc(  # noqa: PLR0913
     if normalize not in ("cpm", "raw"):
         msg = f"normalize={normalize!r}; expected 'cpm' or 'raw'"
         raise ValueError(msg)
+    need_cov = "bedgraph" in formats or "bigwig" in formats
+    need_bed = "bed" in formats or "bigbed" in formats
+    if need_cov:
+        require_pysam()
     if "bigwig" in formats or "bigbed" in formats:
         try:
             import pyBigWig  # noqa: F401
@@ -79,14 +82,17 @@ def export_ucsc(  # noqa: PLR0913
         if chromsizes is None:
             msg = "chromsizes= is required for bigwig / bigbed"
             raise ValueError(msg)
+    labels = _cell_labels(ldata, groupby)
+    bed = _bed12_rows(ldata.catalog) if need_bed else None
+    coverage = (
+        _coverage_by_label(
+            ldata, labels, sample_col=sample_col, cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq, bin_size=bin_size,
+        )
+        if need_cov
+        else {str(label): {} for label in pd.unique(labels.dropna())}
+    )
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    labels = _cell_labels(ldata, groupby)
-    coverage = _coverage_by_label(
-        ldata, labels, sample_col=sample_col, cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq, bin_size=bin_size,
-    )
-    bed = _bed12_rows(ldata.catalog) if ("bed" in formats or "bigbed" in formats) else None
     outputs: dict[str, list[Path]] = {}
     for label, by_chrom in coverage.items():
         if normalize == "cpm":

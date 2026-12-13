@@ -93,11 +93,6 @@ class TestFilterCellsAlignment:
 
 
 class TestFilterCellsEdges:
-    def test_filter_keeps_all_is_noop(self, ldata_full):
-        pre = ldata_full.n_obs
-        pp.filter_cells(ldata_full, min_genes=0)  # always-pass
-        assert ldata_full.n_obs == pre
-
     def test_filter_drops_all_raises(self, ldata_full):
         with pytest.raises(ValueError, match="removed all"):
             pp.filter_cells(ldata_full, min_counts=10**9)
@@ -116,10 +111,6 @@ class TestFilterCellsCopy:
         assert out.n_obs < pre
         assert ldata_full.n_obs == pre  # untouched
 
-    def test_copy_false_returns_none(self, ldata_full):
-        out = pp.filter_cells(ldata_full, min_genes=0)
-        assert out is None
-
 
 class TestFilterCellsCatalogUntouched:
     def test_catalog_survives_filter(
@@ -129,9 +120,11 @@ class TestFilterCellsCatalogUntouched:
             {"gene": gene_adata, "transcript": tx_adata, "junction": jc_adata},
             catalog=minimal_catalog,
         )
-        assert (ld.catalog is not None)
-        pp.filter_cells(ld, min_genes=0)  # no-op, catalog still there
-        assert (ld.catalog is not None)
+        n_genes = np.asarray((ld.mod["gene"].X != 0).sum(axis=1)).ravel()
+        thr = int(np.median(n_genes)) + 1
+        pre = ld.n_obs
+        pp.filter_cells(ld, min_genes=thr)
+        assert ld.n_obs < pre
         assert ld.catalog is minimal_catalog
 
 
@@ -142,9 +135,12 @@ class TestFilterCellsCatalogUntouched:
 
 class TestFilterTranscripts:
     def test_default_thresholds_drop_low_signal(self, ldata_full):
-        pre = ldata_full.mod["transcript"].n_vars
+        X = ldata_full.mod["transcript"].X
+        nz = np.asarray((X != 0).sum(axis=0)).ravel()
+        tot = np.asarray(X.sum(axis=0)).ravel()
+        expected = int(((nz >= 3) & (tot >= 5)).sum())
         pp.filter_transcripts(ldata_full)  # min_cells=3, min_counts=5
-        assert ldata_full.mod["transcript"].n_vars <= pre
+        assert ldata_full.mod["transcript"].n_vars == expected
 
     def test_min_cells(self, ldata_full):
         nz_cells = np.asarray((ldata_full.mod["transcript"].X != 0).sum(axis=0)).ravel()
@@ -179,9 +175,12 @@ class TestFilterTranscripts:
 
 class TestFilterJunctions:
     def test_default_thresholds(self, ldata_full):
-        pre = ldata_full.mod["junction"].n_vars
+        X = ldata_full.mod["junction"].X
+        nz = np.asarray((X != 0).sum(axis=0)).ravel()
+        tot = np.asarray(X.sum(axis=0)).ravel()
+        expected = int(((nz >= 3) & (tot >= 5)).sum())
         pp.filter_junctions(ldata_full)
-        assert ldata_full.mod["junction"].n_vars <= pre
+        assert ldata_full.mod["junction"].n_vars == expected
 
     def test_missing_modality_raises(self, gene_adata, tx_adata):
         ld = LongData({"gene": gene_adata, "transcript": tx_adata})

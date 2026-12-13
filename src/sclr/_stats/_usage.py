@@ -14,6 +14,8 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
+from sclr._resolvers import require_layer
+
 __all__ = [
     "dominant_fraction",
     "dominant_tx_per_gene",
@@ -89,7 +91,7 @@ def dominant_tx_per_gene(
     ``pooled_total``, ``pooled_margin`` (``(top1 − top2) / total``) and
     ``n_isoforms``.
     """
-    X = tx_ad.X if counts_layer is None else tx_ad.layers[counts_layer]
+    X = require_layer(tx_ad, counts_layer, modality="transcript")
     var_names = tx_ad.var_names
     pooled = np.asarray(X.sum(axis=0), dtype=np.float64).ravel()
     rows = {}
@@ -140,7 +142,7 @@ def dominant_fraction(
     transcripts are dropped), NaN where the cell's gene total is below
     ``min_total_count``.
     """
-    X = tx_ad.X if counts_layer is None else tx_ad.layers[counts_layer]
+    X = require_layer(tx_ad, counts_layer, modality="transcript")
     dom = dominant_tx_per_gene(tx_ad, counts_layer=counts_layer, gene_groups=gene_groups)
     genes = list(dom.index) if genes is None else [g for g in genes if g in dom.index]
     return dom, _fractions(X, tx_ad.obs_names, gene_groups, dom, min_total_count, genes)
@@ -160,7 +162,7 @@ def isoform_entropy_per_cell_gene(
     different isoform order tie exactly in a rank test instead of being
     ordered by float64 summation noise.
     """
-    X = tx_ad.X if counts_layer is None else tx_ad.layers[counts_layer]
+    X = require_layer(tx_ad, counts_layer, modality="transcript")
     codes, inc = _incidence(gene_groups, X.shape[1])
     cols = np.flatnonzero(codes >= 0)
     X, codes, inc = _dense(X[:, cols]), codes[cols], inc[cols]
@@ -196,7 +198,7 @@ def gene_passes_coordination_filter(
     (``n_isoforms``, ``n_cells_expressed``, ``n_cells_multi_isoform``,
     ``n_qualifying_isoforms``).
     """
-    X = tx_ad.X if counts_layer is None else tx_ad.layers[counts_layer]
+    X = require_layer(tx_ad, counts_layer, modality="transcript")
     X_bin = sp.csc_matrix(sp.csc_matrix(X) > 0, dtype=np.int32)
     cells_per_isoform = np.asarray(X_bin.sum(axis=0)).ravel()
     rows = {}

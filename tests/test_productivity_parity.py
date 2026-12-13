@@ -313,3 +313,33 @@ class TestEndToEndProductivity:
             cds_starts=np.array([150]), cds_ends=np.array([200]),
         )
         assert pos == 155
+
+    def test_writes_categorical_and_nmd_bool(self):
+        """write=True writes Categorical ``productivity`` and boolean ``nmd`` columns."""
+        transcripts = [
+            {"tx_id": "Tx_PRO", "gene_id": "G", "chrom": "chr1", "start": 100, "end": 1000,
+             "strand": "+", "biotype": "", "length": 303, "novel": False},
+            {"tx_id": "Tx_PTC", "gene_id": "G", "chrom": "chr1", "start": 100, "end": 1000,
+             "strand": "+", "biotype": "", "length": 303, "novel": False},
+            {"tx_id": "Tx_NGO", "gene_id": "G", "chrom": "chr1", "start": 100, "end": 200,
+             "strand": "+", "biotype": "", "length": 101, "novel": False},
+        ]
+        exons = [
+            *_exons_for("Tx_PRO", "chr1", "+", (100, 200), (500, 600), (900, 1000)),
+            *_exons_for("Tx_PTC", "chr1", "+", (100, 200), (500, 600), (900, 1000)),
+            *_exons_for("Tx_NGO", "chr1", "+", (100, 200)),
+        ]
+        cds = [
+            *_cds_for("Tx_PRO", "chr1", "+", (150, 200), (500, 600), (900, 950)),
+            *_cds_for("Tx_PTC", "chr1", "+", (150, 200), (500, 525)),
+        ]
+        cat = _make_cat(transcripts=transcripts, exons=exons, cds=cds)
+        predict_productivity(cat, write=True)
+        prod = cat.transcripts["productivity"]
+        assert isinstance(prod.dtype, pd.CategoricalDtype)
+        assert set(prod.cat.categories) == {"PRO", "PTC", "NST", "NGO"}
+        nmd = cat.transcripts["nmd"]
+        assert nmd.dtype == bool
+        assert nmd.loc["Tx_PTC"]
+        assert not nmd.loc["Tx_PRO"]
+        assert not nmd.loc["Tx_NGO"]

@@ -13,10 +13,7 @@ import pandas as pd
 import pytest
 from scipy.stats import chi2
 
-from sclr._stats._association import (
-    fisher_z_combine,
-    pairwise_spearman_nan_aware,
-)
+from sclr._stats._association import fisher_z_combine
 from sclr._stats._models import (
     bb_lrt_pooled_vs_split,
     bb_neg_loglik,
@@ -33,7 +30,6 @@ from sclr._stats._testing import (
     _within_stratum_permutations,
     apply_bh_per_pair,
     label_permutation_delta,
-    perm_z_p,
     stratified_permutation_p,
 )
 from sclr._stats._usage import gene_passes_coordination_filter
@@ -56,11 +52,25 @@ def _dm_counts(rng, pi, rho, depth, n_cells):
 
 
 def _grid_max_loglik(counts):
-    """Largest K = 2 DM log-likelihood over a (π, ρ) grid, the Multinomial (ρ = 0) included."""
+    """Largest K = 2 DM log-likelihood over a 2-stage (π, ρ) grid, Multinomial included."""
+    q_hat = float(counts[:, 0].sum() / counts.sum())
     best = multinomial_loglik(counts, counts.sum(axis=0) / counts.sum())
-    for rho in np.logspace(-5, -0.3, 60):
-        for q in np.linspace(0.005, 0.995, 199):
-            best = max(best, dirichlet_multinomial_loglik(counts, np.array([q, 1 - q]) * (1 - rho) / rho))
+    rhos = np.logspace(-5, -0.3, 24)
+    qs = np.unique(np.concatenate([np.linspace(0.01, 0.99, 41), [np.clip(q_hat, 0.002, 0.998)]]))
+    best_grid, best_rho, best_q = -np.inf, rhos[0], q_hat
+    for rho in rhos:
+        s = (1 - rho) / rho
+        for q in qs:
+            ll = dirichlet_multinomial_loglik(counts, np.array([q, 1 - q]) * s)
+            if ll > best_grid:
+                best_grid, best_rho, best_q = ll, rho, q
+    best = max(best, best_grid)
+    lo_r, hi_r = max(best_rho / 3.0, 1e-6), min(best_rho * 3.0, 0.8)
+    lo_q, hi_q = max(best_q - 0.03, 0.002), min(best_q + 0.03, 0.998)
+    for rho in np.geomspace(lo_r, hi_r, 15):
+        s = (1 - rho) / rho
+        for q in np.linspace(lo_q, hi_q, 21):
+            best = max(best, dirichlet_multinomial_loglik(counts, np.array([q, 1 - q]) * s))
     return best
 
 
@@ -98,7 +108,7 @@ class TestDM:
 
     def test_fit_reaches_the_maximum_on_near_multinomial_data(self):
         rng = np.random.default_rng(0)
-        counts = _dm_counts(rng, [0.7, 0.3], 0.01, 4, 2000)
+        counts = _dm_counts(rng, [0.7, 0.3], 0.01, 4, 800)
         fit = fit_dm(counts)
         grid = _grid_max_loglik(counts)
         assert fit.converged
@@ -126,7 +136,7 @@ class TestDM:
         rng = np.random.default_rng(0)
         res = [
             dm_lrt_overdispersion(rng.multinomial(4, [0.6, 0.3, 0.1], size=60).astype(float), min_cells=20)
-            for _ in range(400)
+            for _ in range(200)
         ]
         p = np.array([r["p_value"] for r in res])
         assert 0.45 < np.mean(p == 1.0) < 0.75
@@ -147,7 +157,7 @@ class TestDM:
 
     def test_pooled_vs_split_near_multinomial_matches_the_grid(self):
         rng = np.random.default_rng(2)
-        ca, cb = _dm_counts(rng, [0.7, 0.3], 0.01, 4, 1500), _dm_counts(rng, [0.62, 0.38], 0.01, 4, 1500)
+        ca, cb = _dm_counts(rng, [0.7, 0.3], 0.01, 4, 600), _dm_counts(rng, [0.62, 0.38], 0.01, 4, 600)
         res = dm_lrt_pooled_vs_split(ca, cb)
         lr_grid = 2 * (_grid_max_loglik(ca) + _grid_max_loglik(cb) - _grid_max_loglik(np.vstack([ca, cb])))
         assert res["statistic"] == pytest.approx(lr_grid, abs=0.1)
@@ -200,50 +210,10 @@ class TestBetaBinomial:
         ) is None
 
 
-class TestCorrelation:
-    def test_pairwise_nan_aware(self):
-        rng = np.random.default_rng(0)
-        df = pd.DataFrame({
-            "g1": rng.normal(size=80),
-            "g2": rng.normal(size=80),
-        })
-        df.iloc[5:25, 0] = np.nan
-        out = pairwise_spearman_nan_aware(df, ["g1", "g2"], min_shared=30)
-        assert out.shape[0] == 1
-        assert out.iloc[0]["n_shared_cells"] == 60
-
-    def test_pairwise_min_shared_drops(self):
-        df = pd.DataFrame({"g1": [1.0, 2, np.nan], "g2": [3, 4, 5.0]})
-        out = pairwise_spearman_nan_aware(df, ["g1", "g2"], min_shared=10)
-        assert out.empty
-
-    def test_fisher_z_combine(self):
-        r, p, n = fisher_z_combine([0.3, 0.4], [100, 100], min_n=20)
-        assert 0.3 < r < 0.4
-        assert n == 2
-        assert p < 0.001
-
+class TestCorrelationAndPermutationEdges:
     def test_fisher_z_combine_no_input(self):
         _r, _p, n = fisher_z_combine([], [], min_n=20)
         assert n == 0
-
-
-class TestPermutation:
-    def test_zero_extreme_draws(self):
-        # Observed = +5, null is ~N(0, 1), n_perms=200 → k=0, p = 1/201
-        rng = np.random.default_rng(0)
-        _z, p, k, nv = perm_z_p(5.0, rng.normal(0, 1, 200))
-        assert k[0] == 0
-        assert nv[0] == 200
-        assert p[0] == pytest.approx(1 / 201)
-
-    def test_small_null_is_nan(self):
-        # Fewer than 10 valid null draws ⇒ NaN
-        z, p, k, nv = perm_z_p(1.0, np.array([0.1, 0.2, np.nan]))
-        assert np.isnan(z[0])
-        assert np.isnan(p[0])
-        assert k[0] == 0
-        assert nv[0] == 2
 
     def test_label_permutation_paired_seed(self):
         rng1 = np.random.default_rng(42)

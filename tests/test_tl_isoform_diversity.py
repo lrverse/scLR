@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import matplotlib
-
-matplotlib.use("Agg")
 import math
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
@@ -128,7 +124,7 @@ class TestValidation:
             tl.isoform_diversity(ld_known_props, groupby="not_a_col")
 
     def test_unknown_layer_raises(self, ld_known_props):
-        with pytest.raises(KeyError, match="bogus"):
+        with pytest.raises(ValueError, match="bogus"):
             tl.isoform_diversity(ld_known_props, layer="bogus")
 
 
@@ -136,22 +132,22 @@ class TestPlots:
     def test_violin_summary_renders(self, ld_known_props):
         tl.isoform_diversity(ld_known_props, groupby="cluster")
         ax = pl.isoform_diversity_violin(ld_known_props, groupby="cluster", show=False)
-        assert ax is not None
-        plt.close(ax.figure)
+        assert [t.get_text() for t in ax.get_xticklabels()] == ["A", "B"]
+        assert ax.collections or ax.patches
 
     def test_violin_for_specific_gene(self, ld_known_props):
         tl.isoform_diversity(ld_known_props, groupby="cluster")
         ax = pl.isoform_diversity_violin(
             ld_known_props, groupby="cluster", gene="G1", show=False,
         )
-        assert ax is not None
-        plt.close(ax.figure)
+        assert "G1" in ax.get_title()
+        assert ax.collections or ax.patches
 
     def test_volcano_renders(self, ld_known_props):
         tl.isoform_diversity(ld_known_props, groupby="cluster")
         ax = pl.isoform_diversity_volcano(ld_known_props, show=False)
-        assert ax is not None
-        plt.close(ax.figure)
+        assert len(ax.collections) >= 1
+        assert sum(len(c.get_offsets()) for c in ax.collections) == 2
 
     def test_violin_unknown_gene_raises(self, ld_known_props):
         tl.isoform_diversity(ld_known_props, groupby="cluster")

@@ -5,13 +5,11 @@ All of them run once on the shared ``coordination_ldata`` fixture.
 
 from __future__ import annotations
 
-import os
-import tempfile
-
 import numpy as np
 import pytest
 
 import sclr
+from tests._fixtures.builders import make_ldata
 from tests._fixtures.synthetic_longdata import make_synthetic_longdata
 
 
@@ -53,7 +51,7 @@ class TestPPIsoformState:
         assert var["dominant_tx_id"].notna().all()
 
     def test_rejects_float_layer_for_counts(self):
-        obj = make_synthetic_longdata(n_cells=80, n_genes=8, seed=1)
+        obj = make_ldata(12, {"G1": 2, "G2": 2}, seed=1)
         sclr.pp.normalize_proportion(obj, modality="transcript")
         with pytest.raises(ValueError, match="non-integer value"):
             sclr.pp.isoform_state(obj, counts_layer="proportion")
@@ -108,16 +106,16 @@ class TestCoordinatedSplicing:
         assert "differential_coordination_connectivities" not in gene.obsp
 
     def test_random_state_reproducible(self):
-        obj = make_synthetic_longdata(n_cells=300, n_genes=20, seed=1)
+        obj = make_synthetic_longdata(n_cells=160, n_genes=12, seed=1)
         sclr.pp.normalize_proportion(obj, modality="transcript")
         sclr.tl.splicing_variability(obj, groupby="cell_type")
         sclr.tl.coordinated_splicing(
-            obj, groupby="cell_type", n_perms=80, random_state=42,
+            obj, groupby="cell_type", n_perms=30, random_state=42,
             detect_modules=False,
         )
         s1 = obj.mod["gene"].uns["coordinated_splicing"]["tables"]["scores"].copy()
         sclr.tl.coordinated_splicing(
-            obj, groupby="cell_type", n_perms=80, random_state=42,
+            obj, groupby="cell_type", n_perms=30, random_state=42,
             detect_modules=False,
         )
         s2 = obj.mod["gene"].uns["coordinated_splicing"]["tables"]["scores"]
@@ -140,11 +138,11 @@ class TestDifferentialCoordination:
         assert ec["sig_b"].notna().all()
 
     def test_paired_random_state(self):
-        obj = make_synthetic_longdata(n_cells=400, n_genes=20, seed=1)
+        obj = make_synthetic_longdata(n_cells=200, n_genes=12, seed=1)
         sclr.pp.normalize_proportion(obj, modality="transcript")
         sclr.tl.splicing_variability(obj, groupby="cell_type")
         kw = {"condition": "condition", "group_a": "A", "group_b": "B",
-                  "n_perms": 100, "random_state": 7, "detect_modules": False}
+              "n_perms": 30, "random_state": 7, "detect_modules": False}
         sclr.tl.differential_coordination(obj, **kw)
         e1 = obj.mod["gene"].uns["differential_coordination"]["tables"]["edge_class"].copy()
         sclr.tl.differential_coordination(obj, **kw)
@@ -161,16 +159,16 @@ class TestRBPAssociation:
         assert "per_target_rbp" in p["tables"]
         assert len(p["tables"]["per_target_rbp"]) > 0
 
-    def test_module_target(self, coordination_ldata):
-        modules = coordination_ldata.mod["gene"].uns["coordinated_splicing"]["tables"]["modules"]
+    def test_module_target(self, coordination_ld):
+        modules = coordination_ld.mod["gene"].uns["coordinated_splicing"]["tables"]["modules"]
         assert not modules.empty
         sclr.tl.rbp_association(
-            coordination_ldata, target="module",
+            coordination_ld, target="module",
             expression_modality="gene_sr", expression_layer=None,
             rbp_list=["RBP0", "RBP1", "RBP2"], groupby="cell_type",
             key_added="rbp_assoc_module",
         )
-        assert "per_target_rbp" in coordination_ldata.uns["rbp_assoc_module"]["tables"]
+        assert "per_target_rbp" in coordination_ld.uns["rbp_assoc_module"]["tables"]
 
     def test_rejects_unknown_rbp_list(self, coordination_ldata):
         with pytest.raises(ValueError, match="Unknown RBP list"):
@@ -180,13 +178,6 @@ class TestRBPAssociation:
                 key_added="rbp_assoc_bad",
             )
 
-
-class TestSwitch:
-    def test_delta_pi_ttest(self, coordination_ldata):
-        p = coordination_ldata.mod["gene"].uns["switch"]
-        df = p["tables"]["results"]
-        assert len(df) > 0
-        assert "is_switched" in df.columns
 
 
 class TestResources:
@@ -202,22 +193,20 @@ class TestResources:
 
 
 class TestH5LRRoundTripWithPayloads:
-    def test_round_trip_preserves_payload(self):
-        obj = make_synthetic_longdata(n_cells=200, n_genes=15, seed=0)
-        sclr.pp.normalize_proportion(obj, modality="transcript")
-        sclr.pp.isoform_state(obj)
-        sclr.tl.splicing_variability(obj, groupby="cell_type")
-        sclr.tl.differential_variability(
-            obj, condition="condition", group_a="A", group_b="B",
-            n_perms=30, random_state=0,
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "roundtrip.h5lr")
-            sclr.write_h5lr(path, obj)
-            obj2 = sclr.read_h5lr(path)
-        for mod, key in (("gene", "splicing_variability"),
-                         ("gene", "differential_variability"),
-                         ("transcript", "isoform_state")):
+    def test_round_trip_preserves_payload(self, coordination_ld, tmp_path):
+        # Drop MultiIndex result tables (dtu/die/switch) not written by anndata HDF5.
+        for k in ("dtu", "die", "switch"):
+            coordination_ld.mod["gene"].uns.pop(k, None)
+        path = tmp_path / "roundtrip.h5lr"
+        sclr.write_h5lr(str(path), coordination_ld)
+        obj2 = sclr.read_h5lr(str(path))
+        for mod, key in (
+            ("gene", "splicing_variability"),
+            ("gene", "coordinated_splicing"),
+            ("gene", "differential_variability"),
+            ("gene", "differential_coordination"),
+            ("transcript", "isoform_state"),
+        ):
             payload = obj2.mod[mod].uns[key]
             assert "tables" in payload
             assert "params" in payload

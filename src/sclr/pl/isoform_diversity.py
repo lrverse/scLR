@@ -12,7 +12,7 @@ import numpy as np
 from lrdata import LongData
 from matplotlib.axes import Axes
 
-from sclr._resolvers import gene_modality, read_uns_payload
+from sclr._resolvers import gene_modality, read_uns_payload, require_layer
 from sclr.pl._utils import _finalize, prepare_ax
 from sclr.pl._volcano import draw_volcano, select_pair
 
@@ -67,7 +67,8 @@ def isoform_diversity_violin(
             raise ValueError(msg)
         key = f"isoform_entropy:{gene}"
         ad = gene_ad[:, [gene]].copy()
-        ad.obs[key] = np.asarray(gene_ad.layers[layer][:, gene_ad.var_names.get_loc(gene)]).ravel()
+        ent = require_layer(gene_ad, layer, modality="gene", producer="sclr.tl.isoform_diversity")
+        ad.obs[key] = np.asarray(ent[:, gene_ad.var_names.get_loc(gene)]).ravel()
     ax = prepare_ax(ax, figsize=figsize)
     sc.pl.violin(ad, keys=key, groupby=groupby, ax=ax, show=False, **kwargs)
     ax.set_ylabel("isoform entropy (bits)")
@@ -123,7 +124,7 @@ def isoform_diversity_volcano(  # noqa: PLR0913
     :class:`~matplotlib.axes.Axes` or None
         ``None`` when ``show=True``.
     """
-    _, df = read_uns_payload(ldata, key)
+    _, df = read_uns_payload(ldata, key, producer="sclr.tl.isoform_diversity")
     if df.empty:
         msg = f"mod['gene'].uns[{key!r}] holds no tested pairs; run tl.isoform_diversity with groupby=."
         raise ValueError(msg)

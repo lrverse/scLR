@@ -27,6 +27,7 @@ __all__ = [
     "gene_modality",
     "mirror_obsm",
     "read_uns_payload",
+    "require_layer",
     "resolve_counts_matrix",
     "resolve_gene_groups",
     "resolve_group_labels",
@@ -41,6 +42,29 @@ __all__ = [
 def gene_modality(ldata: LongData) -> AnnData:
     """Return the ``gene`` modality, or raise a :class:`ValueError` naming what is present."""
     return ldata.require("gene")
+
+
+def require_layer(
+    adata: AnnData,
+    layer: str | None,
+    *,
+    modality: str | None = None,
+    producer: str | None = None,
+):
+    """Return ``adata.X`` when ``layer is None``, else ``adata.layers[layer]``.
+
+    Raises :class:`ValueError` listing the available layers (and an optional
+    ``producer`` function) when ``layer`` is absent.
+    """
+    if layer is None:
+        return adata.X
+    if layer not in adata.layers:
+        where = f"mod[{modality!r}].layers" if modality else "adata.layers"
+        have = sorted(map(str, adata.layers.keys()))
+        hint = f"; run {producer} first." if producer else "."
+        msg = f"{where}[{layer!r}] not found (have: {have}){hint}"
+        raise ValueError(msg)
+    return adata.layers[layer]
 
 
 def resolve_counts_matrix(
@@ -59,7 +83,7 @@ def resolve_counts_matrix(
     non-negativity check, for EM output that is fractional by construction.
     The CSR form shares the stored matrix when it already is ``float64`` CSR.
     """
-    X = adata.X if counts_layer is None else adata.layers[counts_layer]
+    X = require_layer(adata, counts_layer)
     if sparse:
         out = sp.csr_matrix(X, dtype=np.float64)
         arr = out.data
@@ -272,21 +296,21 @@ def read_uns_payload(
     modality: str | None = "gene",
     table: str = "results",
     require: bool = True,
+    producer: str | None = None,
 ) -> tuple[dict[str, Any], pd.DataFrame] | None:
     """``(payload, payload["tables"][table])`` from ``mod[modality].uns[key]``.
 
     ``modality=None`` reads the container-level ``ldata.uns``;
-    ``require=False`` returns ``None`` when ``key`` is absent.
+    ``require=False`` returns ``None`` when ``key`` is absent; ``producer``
+    names the function to run in the missing-key error message.
     """
     uns = ldata.uns if modality is None else ldata.require(modality).uns
     where = "uns" if modality is None else f"mod[{modality!r}].uns"
     if key not in uns:
         if not require:
             return None
-        msg = (
-            f"{where}[{key!r}] not found (have: {sorted(map(str, uns))}); "
-            "run the sclr function that writes it first."
-        )
+        action = f"run {producer} first." if producer else "run the sclr function that writes it first."
+        msg = f"{where}[{key!r}] not found (have: {sorted(map(str, uns))}); {action}"
         raise ValueError(msg)
     payload = uns[key]
     if table not in payload["tables"]:

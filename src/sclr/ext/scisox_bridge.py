@@ -42,6 +42,9 @@ def scisox_bridge(
         ``{"counts", "metadata", "transcripts"[, "loader"]: path}``.
     """
     ad = ldata.require(modality)
+    obs = gene_modality(ldata).obs
+    obs_out = obs if obs_cols is None else obs[obs_cols]
+    var_out = ad.var if var_cols is None else ad.var[var_cols]
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = {
@@ -50,9 +53,8 @@ def scisox_bridge(
         "transcripts": out_dir / f"{prefix}_transcripts.tsv.gz",
     }
     dense_subframe(ad, ad.X, ad.var_names).T.to_csv(paths["counts"], sep="\t", compression="gzip")
-    obs = gene_modality(ldata).obs
-    (obs if obs_cols is None else obs[obs_cols]).to_csv(paths["metadata"], sep="\t", compression="gzip")
-    (ad.var if var_cols is None else ad.var[var_cols]).to_csv(paths["transcripts"], sep="\t", compression="gzip")
+    obs_out.to_csv(paths["metadata"], sep="\t", compression="gzip")
+    var_out.to_csv(paths["transcripts"], sep="\t", compression="gzip")
     if write_r_loader:
         paths["loader"] = out_dir / f"{prefix}_load.R"
         paths["loader"].write_text(_R_LOADER.format(

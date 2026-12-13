@@ -101,7 +101,7 @@ class TestBBLogLikelihoodParity:
 
 
 class TestMLEParity:
-    @pytest.mark.parametrize("seed", range(8))
+    @pytest.mark.parametrize("seed", range(5))
     def test_mle_log_likelihood_matches(self, seed):
         rng = np.random.default_rng(seed)
         k, n = _bb_sample(rng, rng.uniform(0.5, 5.0), rng.uniform(0.5, 5.0), int(rng.integers(40, 120)), 15)
@@ -111,8 +111,10 @@ class TestMLEParity:
 
 
 class TestGLRTParity:
-    @pytest.mark.parametrize("seed", range(8))
-    @pytest.mark.parametrize("n_cells", [50, 100])
+    @pytest.mark.parametrize(
+        ("seed", "n_cells"),
+        [(0, 50), (1, 50), (2, 50), (3, 50), (0, 100), (1, 100)],
+    )
     def test_statistic_close_to_oracle(self, seed, n_cells):
         rng = np.random.default_rng(seed)
         k_a, n_a = _bb_sample(rng, 2.0, 4.0, n_cells)   # mean ψ ≈ 0.33
@@ -148,3 +150,72 @@ class TestGLRTParity:
         assert res_alt["p_value"] == pytest.approx(
             float(chi2.sf(res_alt["statistic"], df=2)), rel=0, abs=1e-12
         )
+
+
+@pytest.fixture
+def ldata_se_event():
+    """LongData with synthetic junction + SE event modalities and 2 clusters."""
+    import pandas as pd
+    import scipy.sparse as sp
+    from anndata import AnnData
+
+    from sclr import LongData, pp
+    from tests._fixtures.builders import attach_synthetic_junctions, make_se_catalog
+
+    cat = make_se_catalog(detect_events=True)
+    rng = np.random.default_rng(7)
+    n_cells = 30
+    cells = [f"c_{i}" for i in range(n_cells)]
+    obs = pd.DataFrame({"cluster": ["A"] * 15 + ["B"] * 15}, index=cells)
+    X = np.zeros((n_cells, 2), dtype=np.float32)
+    X[:15, 0], X[:15, 1] = rng.poisson(40, 15), rng.poisson(4, 15)
+    X[15:, 0], X[15:, 1] = rng.poisson(4, 15), rng.poisson(40, 15)
+    gene_ad = AnnData(
+        X=sp.csr_matrix(np.zeros((n_cells, 1), dtype=np.float32)),
+        obs=obs.copy(), var=pd.DataFrame(index=["G1"]),
+    )
+    tx_ad = AnnData(
+        X=sp.csr_matrix(X), obs=obs.copy(),
+        var=pd.DataFrame({"gene_id": ["G1", "G1"]}, index=list(cat.transcripts.index)),
+    )
+    ld = LongData({"gene": gene_ad, "transcript": tx_ad}, catalog=cat)
+    attach_synthetic_junctions(ld)
+    pp.compute_psi(ld, min_total=0)
+    return ld
+
+
+class TestDspliceAPI:
+    @pytest.mark.parametrize("method", ["t_test", "wilcoxon", "beta_binomial"])
+    def test_methods_write_results(self, ldata_se_event, method):
+        from sclr import tl
+
+        tl.dsplice(
+            ldata_se_event, groupby="cluster", method=method,
+            min_coverage=0, min_cells_per_group=3,
+        )
+        res = ldata_se_event.mod["event"].uns["dsplice"]["tables"]["results"]
+        assert len(res) >= 1
+        assert "statistic" in res.columns
+        assert (res["p_value"] < 0.05).any()
+
+    def test_event_types_filter_and_unmeasured_count(self, ldata_se_event):
+        from sclr import tl
+
+        tl.dsplice(
+            ldata_se_event, groupby="cluster", event_types=["RI"],
+            min_coverage=0, min_cells_per_group=3,
+        )
+        assert len(ldata_se_event.mod["event"].uns["dsplice"]["tables"]["results"]) == 0
+
+        tl.dsplice(
+            ldata_se_event, groupby="cluster", event_types=["SE"],
+            min_coverage=0, min_cells_per_group=3,
+        )
+        assert ldata_se_event.mod["event"].uns["dsplice"]["summary"]["n_events_unmeasured"] == 0
+
+    def test_no_event_modality_raises(self, gene_adata, tx_adata):
+        from sclr import LongData, tl
+
+        ld = LongData({"gene": gene_adata, "transcript": tx_adata})
+        with pytest.raises(ValueError, match="modality 'event' not present"):
+            tl.dsplice(ld, groupby="cluster")

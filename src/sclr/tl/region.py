@@ -6,6 +6,8 @@ import pandas as pd
 from anndata import AnnData
 from lrdata import LongData
 
+from sclr._resolvers import require_layer
+
 __all__ = ["celltype_isoform_matrix"]
 
 
@@ -54,7 +56,7 @@ def celltype_isoform_matrix(
     groups = pd.DataFrame(
         {key: gene_obs[key].astype(str).to_numpy() for key in by}, index=ad.obs_names,
     )
-    matrix = ad.X if layer is None else ad.layers[layer]
+    matrix = require_layer(ad, layer, modality=modality)
     out = sc.get.aggregate(
         AnnData(X=matrix, obs=groups, var=pd.DataFrame(index=ad.var_names)), by=by, func=agg,
     )

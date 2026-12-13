@@ -190,8 +190,8 @@ def _cigar_for_intron_chain(exon_indices, exon_coords):
     return ref_start_0b, "".join(parts)
 
 
-@pytest.fixture
-def coupling_bam(tmp_path):
+@pytest.fixture(scope="module")
+def coupling_bam(tmp_path_factory):
     """Synthesize reads from 4 transcript patterns and write an indexed BAM.
 
     Read counts are chosen so:
@@ -214,7 +214,7 @@ def coupling_bam(tmp_path):
                 "cb": cb_raw,  # raw form (no -1)
                 "ub": ub,
             })
-    return write_bam(tmp_path / "coupling.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("irc_main") / "coupling.bam", reads)
 
 
 @pytest.fixture
@@ -485,8 +485,8 @@ WITHIN_COLS = ("n_cells_multi", "n_molecules_multi", "phi_within_cell",
                "p_value_within_cell", "p_adj_within_cell")
 
 
-@pytest.fixture
-def composition_bam(tmp_path):
+@pytest.fixture(scope="module")
+def composition_bam(tmp_path_factory):
     """Write a BAM where cell 1 holds only TX_111 molecules and cell 2 only TX_000.
 
     Every event pair is perfectly coupled over the pooled molecules, and
@@ -500,7 +500,7 @@ def composition_bam(tmp_path):
             reads.append({"name": f"{tid}_r{i:03d}", "ref_start_0based": ref_start_0b,
                                     "cigar": cigar, "cb": cb_raw, "ub": f"UMI{umi:06d}"})
             umi += 1
-    return write_bam(tmp_path / "composition.bam", reads)
+    return write_bam(tmp_path_factory.mktemp("irc_comp") / "composition.bam", reads)
 
 
 @pytest.fixture

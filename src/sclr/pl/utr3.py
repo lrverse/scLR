@@ -14,7 +14,7 @@ import seaborn as sns
 from lrdata import LongData
 from matplotlib.axes import Axes
 
-from sclr._resolvers import gene_modality, resolve_obs_groups
+from sclr._resolvers import gene_modality, require_layer, resolve_obs_groups
 from sclr.pl._utils import _finalize, prepare_ax, resolve_label_text
 from sclr.pl._volcano import draw_volcano, pair_table
 
@@ -74,7 +74,7 @@ def utr3_volcano(  # noqa: PLR0913
     """
     sub, ga, gb = pair_table(
         ldata, key, modality="gene", group_a=group_a, group_b=group_b,
-        pvalue_col="p_adj", effect_col="delta_utr3",
+        pvalue_col="p_adj", effect_col="delta_utr3", producer="sclr.tl.differential_utr3_length",
     )
     labels = resolve_label_text(ldata, sub.index.get_level_values("gene_id"), label_col)
     ax = prepare_ax(ax, figsize=figsize)
@@ -132,7 +132,8 @@ def utr3_distribution(
     """
     gene_ad = gene_modality(ldata)
     col = gene_ad.var_names.get_loc(gene_id)
-    values = np.asarray(gene_ad.layers[layer][:, col], dtype=float).ravel()
+    mat = require_layer(gene_ad, layer, modality="gene", producer="sclr.pp.utr3_length_matrix")
+    values = np.asarray(mat[:, col], dtype=float).ravel()
     groups = (
         resolve_obs_groups(ldata, groupby, modality="gene").astype(str).to_numpy()
         if groupby is not None else np.full(values.shape, "all")

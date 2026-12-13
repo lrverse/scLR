@@ -18,6 +18,7 @@ from lrdata import LongData
 
 from sclr._resolvers import (
     dense_subframe,
+    require_layer,
     resolve_counts_matrix,
     resolve_gene_groups,
     resolve_obs_groups,
@@ -178,7 +179,7 @@ def _feature_matrix(ldata, modality, layer, min_total_count) -> pd.DataFrame:
         return frac
     if modality in ("event", "junction"):
         ad = ldata.require(modality)
-        return dense_subframe(ad, ad.X if layer is None else ad.layers[layer], ad.var_names)
+        return dense_subframe(ad, require_layer(ad, layer, modality=modality), ad.var_names)
     msg = f"modality={modality!r}; expected 'transcript', 'event' or 'junction'."
     raise ValueError(msg)
 

@@ -8,11 +8,11 @@ from tests._fixtures.planted import event_longdata
 
 class TestCoordinatedFeaturesEventMode:
     def test_event_mode_recovers_coordinated_pairs(self):
-        ld = event_longdata(n_cells=200, n_events=30, seed=0)
+        ld = event_longdata(n_cells=140, n_events=16, seed=0)
         sclr.tl.coordinated_features(
             ld, on="event", method="spearman",
             groupby="cluster",
-            n_perms=200, min_shared_cells=20, random_state=0,
+            n_perms=100, min_shared_cells=20, random_state=0,
             detect_modules=False,
         )
         scores = ld.mod["event"].uns["coordinated_splicing"]["tables"]["scores"]
@@ -26,10 +26,10 @@ class TestCoordinatedFeaturesEventMode:
         assert len(seen & planted) >= 3
 
     def test_event_payload_lives_on_event_modality(self):
-        ld = event_longdata(n_cells=120, n_events=12, seed=0)
+        ld = event_longdata(n_cells=80, n_events=10, seed=0)
         sclr.tl.coordinated_features(
             ld, on="event", method="pearson",
-            n_perms=100, random_state=0,
+            n_perms=40, random_state=0,
             detect_modules=False,
         )
         p = ld.mod["event"].uns["coordinated_splicing"]

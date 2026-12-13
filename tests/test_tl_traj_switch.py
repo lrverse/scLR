@@ -177,7 +177,7 @@ class TestValidation:
             tl.traj_switch(ldata_simple_switch, pseudotime_key="pt", smoothing="lowess")
 
     def test_layer_missing(self, ldata_simple_switch):
-        with pytest.raises(KeyError, match="not_a_layer"):
+        with pytest.raises(ValueError, match="not_a_layer"):
             tl.traj_switch(ldata_simple_switch, pseudotime_key="pt", layer="not_a_layer")
 
 
