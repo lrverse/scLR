@@ -24,7 +24,7 @@ def cluster_by_splicing(  # noqa: PLR0913 -- retain existing API while exposing 
     n_pca: int = 20,
     n_neighbors: int = 10,
     layer: str = "psi_imputed",
-    indicator_layer: str | None = "psi_observed_mask",
+    indicator_layer: str | None = "psi_missing_mask",
     random_state: int = 7,
     key_added: str = "splicing_cluster",
     copy: bool = False,

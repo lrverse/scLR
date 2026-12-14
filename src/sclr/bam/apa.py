@@ -15,6 +15,7 @@ import scipy.sparse as sp
 from anndata import AnnData
 from lrdata import LongData
 
+from sclr._stats._usage import proportion_within_gene
 from sclr.bam._io import (
     BamHandle,
     ReadStrand,
@@ -23,7 +24,6 @@ from sclr.bam._io import (
     iter_reads,
     merge_intervals,
     open_bam,
-    proportion_within_gene,
 )
 from sclr.bam._pysam import require_pysam
 from sclr.bam._resolve import resolve_bam_context

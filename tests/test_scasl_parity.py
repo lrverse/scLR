@@ -310,7 +310,7 @@ class TestKnnImputePsiEndToEndParity:
         # Implementation detail: zero-init produces different values
         # than row_mean — we just confirm the call works and the
         # imputed layer fills every originally-NaN cell.
-        ind = np.asarray(ld.mod["event"].layers["psi_observed_mask"])
+        ind = np.asarray(ld.mod["event"].layers["psi_missing_mask"])
         imp = np.asarray(ld.mod["event"].layers["psi_imputed"])
         assert not np.isnan(imp[ind.astype(bool)]).any()
 
@@ -321,7 +321,7 @@ class TestKnnImputePsiEndToEndParity:
             n_neighbors=5, n_iter=2, random_state=0,
         )
         assert "psi_imputed" in ld.mod["event"].layers
-        assert "psi_observed_mask" not in ld.mod["event"].layers
+        assert "psi_missing_mask" not in ld.mod["event"].layers
 
 
 # ---------------------------------------------------------------------------

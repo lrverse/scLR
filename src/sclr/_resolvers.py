@@ -131,15 +131,36 @@ def _validate_gene_ids(raw: pd.Series, *, where: str) -> pd.Series:
     return raw.astype(str)
 
 
-def resolve_tx_gene_mapping(ldata: LongData) -> pd.Series:
-    """``Series(index=tx var_name, value=gene_id)`` from ``var['gene_id']`` or the catalog."""
+def _clean_optional_gene_ids(raw: pd.Series) -> pd.Series:
+    """Normalize valid ``gene_id`` entries to stripped strings; blank/missing become ``pd.NA``."""
+    out = pd.Series(pd.NA, index=raw.index, dtype=object)
+    valid = ~raw.isna().to_numpy()
+    if valid.any():
+        vpos = np.flatnonzero(valid)
+        stripped = raw.iloc[vpos].astype(str).str.strip()
+        non_empty = (stripped != "").to_numpy()
+        if non_empty.any():
+            out.iloc[vpos[non_empty]] = stripped.to_numpy()[non_empty]
+    return out
+
+
+def resolve_tx_gene_mapping(ldata: LongData, *, allow_missing: bool = False) -> pd.Series:
+    """``Series(index=tx var_name, value=gene_id)`` from ``var['gene_id']`` or the catalog.
+
+    When ``allow_missing=True``, transcripts with blank/NaN ``gene_id`` or
+    absent from ``catalog.transcripts`` receive ``pd.NA`` instead of raising.
+    """
     tx = ldata.require("transcript")
     if "gene_id" in tx.var.columns:
+        if allow_missing:
+            return _clean_optional_gene_ids(tx.var["gene_id"])
         return _validate_gene_ids(tx.var["gene_id"], where="mod['transcript'].var['gene_id']")
     if ldata.catalog is None:
         msg = "cannot map transcripts to genes: set mod['transcript'].var['gene_id'] or attach a catalog."
         raise ValueError(msg)
     mapping = ldata.catalog.transcripts["gene_id"].reindex(tx.var_names)
+    if allow_missing:
+        return _clean_optional_gene_ids(mapping)
     if mapping.isna().any():
         msg = (
             f"{int(mapping.isna().sum())} transcript(s) not in catalog.transcripts "

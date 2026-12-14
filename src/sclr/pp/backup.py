@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from lrdata import LongData
 
+from sclr._resolvers import require_layer
+
 
 def backup_counts(
     ldata: LongData,
@@ -37,8 +39,10 @@ def backup_counts(
     if to_layer in target.layers and not overwrite:
         msg = f"layer {to_layer!r} already exists on mod[{modality!r}]; pass overwrite=True to replace it"
         raise ValueError(msg)
+    require_layer(target, None, modality=modality)
     if copy:
         ldata = ldata.copy()
         target = ldata.mod[modality]
-    target.layers[to_layer] = target.X.copy()
+    x = target.X
+    target.layers[to_layer] = x.to_memory() if hasattr(x, "to_memory") else x.copy()
     return ldata if copy else None

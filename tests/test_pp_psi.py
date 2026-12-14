@@ -231,7 +231,7 @@ class TestKnnImputePsi:
         """
         ld = event_longdata(n_cells=80, n_events=15, seed=0)
         pp.knn_impute_psi(ld, on="event", n_neighbors=5, n_iter=2)
-        ind = np.asarray(ld.mod["event"].layers["psi_observed_mask"])
+        ind = np.asarray(ld.mod["event"].layers["psi_missing_mask"])
         assert ind.shape == ld.mod["event"].X.shape
         np.testing.assert_array_equal(ind.astype(bool), np.isnan(np.asarray(ld.mod["event"].X)))
 

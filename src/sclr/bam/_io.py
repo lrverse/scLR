@@ -14,7 +14,6 @@ from typing import Literal, TypeVar
 
 import numpy as np
 import pandas as pd
-import scipy.sparse as sp
 
 from sclr.bam._pysam import require_pysam
 from sclr.bam._umi import _MISSING_TAGS
@@ -425,37 +424,6 @@ def run_bam_pool(
     with mp.get_context(method).Pool(workers, initializer=init_fn, initargs=init_args) as pool:
         it = pool.imap(worker_fn, tasks) if ordered else pool.imap_unordered(worker_fn, tasks)
         return list(it)
-
-
-def proportion_within_gene(counts: sp.csr_matrix, gene_ids: np.ndarray) -> sp.csr_matrix:
-    """Each feature's share of its gene's counts per cell in O(nnz), without dense allocation.
-
-    Features with blank or missing ``gene_id`` stay 0.
-    """
-    gene_arr = pd.Series(gene_ids).fillna("").astype(str).to_numpy()
-    has_gene = gene_arr != ""
-    if counts.shape[1] == 0 or counts.nnz == 0 or not has_gene.any():
-        return sp.csr_matrix(counts.shape, dtype=np.float32)
-    codes, uniques = pd.factorize(gene_arr, sort=False)
-    n_genes = len(uniques)
-    csr = counts.tocsr()
-    csr.sum_duplicates()
-    rows = np.repeat(np.arange(csr.shape[0], dtype=np.int64), np.diff(csr.indptr))
-    cols = csr.indices
-    data = csr.data.astype(np.float64, copy=False)
-    valid = has_gene[cols]
-    if not valid.any():
-        return sp.csr_matrix(counts.shape, dtype=np.float32)
-    v_rows = rows[valid]
-    v_cols = cols[valid]
-    v_data = data[valid]
-    keys = v_rows * n_genes + codes[v_cols]
-    _, inv = np.unique(keys, return_inverse=True)
-    denom = np.bincount(inv, weights=v_data)[inv]
-    out_data = np.where(denom > 0, v_data / denom, 0.0).astype(np.float32)
-    out = sp.csr_matrix((out_data, (v_rows, v_cols)), shape=counts.shape, dtype=np.float32)
-    out.eliminate_zeros()
-    return out
 
 
 def _end_is_left(strand: str, end: Literal["5p", "3p"]) -> bool:

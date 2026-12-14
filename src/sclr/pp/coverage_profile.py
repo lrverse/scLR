@@ -28,7 +28,7 @@ def coverage_profile(
     n_bins: int = 100,
     min_counts: int = 10,
     cb_tag: str = "CB",
-    ub_tag: str = "UB",
+    ub_tag: str | None = "UB",
     min_mapq: int = 0,
     write: bool = True,
     key_added: str = "coverage_profile",
@@ -49,7 +49,8 @@ def coverage_profile(
     min_counts
         Transcripts covered by fewer distinct molecules are omitted.
     cb_tag, ub_tag, min_mapq
-        BAM barcode / UMI tags and mapping-quality floor.
+        BAM barcode / UMI tags (``ub_tag=None`` disables UMI deduplication)
+        and mapping-quality floor.
     write
         Also store the table under ``ldata.uns[key_added]``.
     key_added
@@ -65,14 +66,25 @@ def coverage_profile(
     if ldata.catalog is None:
         msg = "ldata.catalog is required"
         raise ValueError(msg)
-    cat = ldata.catalog
-    tx_ids = list(cat.transcripts.index.astype(str)) if transcripts is None else [str(t) for t in transcripts]
-    unknown = [t for t in tx_ids if t not in cat.transcripts.index]
-    if unknown:
-        msg = f"{len(unknown)} transcript(s) not in the catalog (e.g. {unknown[:3]!r})"
-        raise ValueError(msg)
     if n_bins < 2 or min_counts < 1:
         msg = f"n_bins={n_bins} must be >= 2 and min_counts={min_counts} >= 1"
+        raise ValueError(msg)
+    if min_mapq < 0:
+        msg = f"min_mapq={min_mapq} must be >= 0"
+        raise ValueError(msg)
+
+    cat = ldata.catalog
+    if transcripts is None:
+        tx_ids = list(dict.fromkeys(cat.transcripts.index.astype(str)))
+    else:
+        tx_ids = list(dict.fromkeys(str(t) for t in transcripts))
+    if not tx_ids:
+        msg = "transcripts must be non-empty"
+        raise ValueError(msg)
+    cat_tx_set = set(cat.transcripts.index.astype(str))
+    unknown = [t for t in tx_ids if t not in cat_tx_set]
+    if unknown:
+        msg = f"{len(unknown)} transcript(s) not in the catalog (e.g. {unknown[:3]!r})"
         raise ValueError(msg)
 
     geo = _build_tx_geometry(cat, tx_ids)
@@ -150,8 +162,17 @@ def _build_tx_geometry(catalog, tx_ids: list[str]) -> list[_TxGeom]:
     rank = np.fromiter((rank_of[t] for t in tx_col), dtype=np.int64, count=tx_col.size)
     starts = src["start"].to_numpy()[hit].astype(np.int64)
     ends = src["end"].to_numpy()[hit].astype(np.int64)
-    chroms = src["chrom"].to_numpy()[hit]
-    strands = src["strand"].to_numpy()[hit]
+
+    tx_meta = catalog.transcripts
+    if "chrom" in src.columns:
+        chroms = src["chrom"].to_numpy()[hit]
+    else:
+        chroms = tx_meta["chrom"].reindex(tx_col).to_numpy()
+    if "strand" in src.columns:
+        strands = src["strand"].to_numpy()[hit]
+    else:
+        strands = tx_meta["strand"].reindex(tx_col).to_numpy()
+
     order = np.lexsort((starts, rank))
     tx_col, rank = tx_col[order], rank[order]
     starts, ends = starts[order], ends[order]
@@ -160,19 +181,23 @@ def _build_tx_geometry(catalog, tx_ids: list[str]) -> list[_TxGeom]:
 
     out: list[_TxGeom] = []
     bounds = np.flatnonzero(np.diff(rank)) + 1
-    for lo_i, hi_i in zip(np.concatenate(([0], bounds)), np.concatenate((bounds, [rank.size])), strict=False):
+    for lo_i, hi_i in zip(np.concatenate(([0], bounds)), np.concatenate((bounds, [rank.size])), strict=True):
         seg_lo, seg_hi = starts[lo_i:hi_i], ends[lo_i:hi_i]
         lens = seg_hi - seg_lo
+        if (lens <= 0).any():
+            msg = f"transcript {str(tx_col[lo_i])!r} has non-positive exon span(s) in catalog.exons"
+            raise ValueError(msg)
+        if seg_lo.size > 1 and (seg_lo[1:] < seg_hi[:-1]).any():
+            msg = f"transcript {str(tx_col[lo_i])!r} has overlapping exons in catalog.exons"
+            raise ValueError(msg)
         mrna_len = int(lens.sum())
-        if mrna_len <= 0:
-            continue
         plus = str(strands[lo_i]) == "+"
         cum = np.concatenate(([0], np.cumsum(lens)[:-1])) if plus else np.cumsum(lens[::-1])[::-1] - lens
         off = cum - seg_lo if plus else cum + seg_hi
         out.append(_TxGeom(
             idx=len(out), tx_id=str(tx_col[lo_i]), chrom=str(chroms[lo_i]),
             lo=int(seg_lo[0]), hi=int(seg_hi.max()), mrna_len=mrna_len, plus=plus,
-            segs=tuple(zip(seg_lo.tolist(), seg_hi.tolist(), off.tolist(), strict=False)),
+            segs=tuple(zip(seg_lo.tolist(), seg_hi.tolist(), off.tolist(), strict=True)),
         ))
     return out
 
@@ -204,8 +229,8 @@ def _accumulate_cluster(
 
     Depth is a per-transcript difference array (+1 at the mRNA start of a
     covered interval, -1 past its end) cumsummed at the end. A molecule
-    (cell × UMI) counts once per transcript it overlaps, so the dedup is
-    per transcript rather than per locus.
+    (cell × UMI) counts once per transcript it actually overlaps on an exon,
+    so intronic alignments never poison per-transcript UMI deduplication.
     """
     n = len(txs)
     diffs = [[0] * (t.mrna_len + 1) for t in txs]
@@ -238,10 +263,8 @@ def _accumulate_cluster(
             still_active.append(k)
             if tx.lo >= r_hi:
                 continue
-            if key is not None:
-                if key in seen[k]:
-                    continue
-                seen[k].add(key)
+            if key is not None and key in seen[k]:
+                continue
             diff = diffs[k]
             contributed = False
             for b_lo, b_hi in blocks:
@@ -260,6 +283,8 @@ def _accumulate_cluster(
                         diff[off - lo] -= 1
                     contributed = True
             if contributed:
+                if key is not None:
+                    seen[k].add(key)
                 hits[k] += 1
         active = still_active
     for k, tx in enumerate(txs):

@@ -12,14 +12,31 @@ import scipy.sparse as sp
 from anndata import AnnData
 from lrdata import EVENT_TYPES, LongData
 
-from sclr._resolvers import distinct_events
+from sclr._resolvers import distinct_events, resolve_counts_matrix
+from sclr.pp._mudata_utils import safe_update
+
+
+def _sparse_col_min(mat: sp.csr_matrix, n_rows: int) -> np.ndarray:
+    """Per-column minimum of a non-negative sparse CSR matrix in O(nnz)."""
+    n_cols = mat.shape[1]
+    out = np.zeros(n_cols, dtype=np.float32)
+    if n_rows == 0 or n_cols == 0 or mat.nnz == 0:
+        return out
+    col_nnz = np.bincount(mat.indices, minlength=n_cols)
+    dense_cols = np.flatnonzero(col_nnz == n_rows)
+    if dense_cols.size:
+        csc = mat.tocsc()
+        for j in dense_cols:
+            s, e = int(csc.indptr[j]), int(csc.indptr[j + 1])
+            out[j] = np.float32(csc.data[s:e].min())
+    return out
 
 
 def compute_psi(
     ldata: LongData,
     *,
     event_types: Iterable[str] = EVENT_TYPES,
-    min_total: int = 10,
+    min_total: float = 10,
     copy: bool = False,
 ) -> LongData | None:
     """Build ``mod["event"]`` with per-cell ψ from junction counts.
@@ -55,28 +72,54 @@ def compute_psi(
     and that side's layer column is all-zero because it was never
     measured), and ``uns["psi_params"]``.
     """
-    if copy:
-        ldata = ldata.copy()
-    jc = ldata.require("junction")
-    cat = ldata.catalog
-    if cat is None:
-        msg = "ldata.catalog is required: event definitions live on catalog.events"
+    if (
+        isinstance(min_total, bool)
+        or not isinstance(min_total, (int, float, np.integer, np.floating))
+        or not np.isfinite(min_total)
+        or float(min_total) < 0.0
+    ):
+        msg = f"min_total must be a finite number >= 0, got {min_total!r}"
         raise ValueError(msg)
+
     requested = set(event_types)
+    if not requested:
+        msg = "event_types must be non-empty"
+        raise ValueError(msg)
     unknown = requested - set(EVENT_TYPES)
     if unknown:
         msg = f"unknown event_types {sorted(unknown)!r}; valid: {EVENT_TYPES}"
         raise ValueError(msg)
+
+    jc_check = ldata.require("junction")
+    cat = ldata.catalog
+    if cat is None:
+        msg = "ldata.catalog is required: event definitions live on catalog.events"
+        raise ValueError(msg)
     if cat.events is None:
         msg = "catalog has no events; call ldata.catalog.detect_events() first"
         raise ValueError(msg)
-    events = distinct_events(cat.events[cat.events["event_type"].isin(requested)])
+    if not jc_check.var_names.is_unique:
+        msg = "mod['junction'].var_names must be unique"
+        raise ValueError(msg)
+    if not cat.events.index.is_unique:
+        msg = "catalog.events.index must be unique"
+        raise ValueError(msg)
+    if "log1p" in jc_check.uns:
+        msg = "mod['junction'].X is log-transformed (uns['log1p']); compute_psi requires raw junction counts"
+        raise ValueError(msg)
 
-    if len(events):
-        inclusion, exclusion, n_incl, n_excl = _gather_inc_excl(jc, events)
+    X_raw = resolve_counts_matrix(jc_check, None, require_nonnegative_int=False, sparse=True)
+    events = distinct_events(cat.events[cat.events["event_type"].isin(requested)])
+    n_obs = jc_check.n_obs
+    n_events = len(events)
+
+    if n_events:
+        inclusion, exclusion, n_incl, n_excl = _gather_inc_excl(jc_check, X_raw, events)
     else:
-        inclusion = exclusion = sp.csr_matrix((jc.n_obs, 0), dtype=np.float32)
-        n_incl = n_excl = np.zeros(0, dtype=np.int64)
+        inclusion = sp.csr_matrix((n_obs, 0), dtype=np.float32)
+        exclusion = sp.csr_matrix((n_obs, 0), dtype=np.float32)
+        n_incl = np.zeros(0, dtype=np.int64)
+        n_excl = np.zeros(0, dtype=np.int64)
 
     computable = (n_incl > 0) & (n_excl > 0)
     if not computable.all():
@@ -87,38 +130,55 @@ def compute_psi(
             UserWarning, stacklevel=2,
         )
 
-    total = (inclusion + exclusion).toarray()
-    measured = computable & (total >= min_total) & (total > 0)
-    psi = inclusion.toarray().astype(np.float32)
-    np.divide(psi, total, out=psi, where=measured)
-    psi[~measured] = np.nan
+    total_csr = (inclusion.astype(np.float64) + exclusion.astype(np.float64)).tocsr()
+    total_csr.sum_duplicates()
+    total_csr.eliminate_zeros()
+
+    psi = np.full((n_obs, n_events), np.nan, dtype=np.float32)
+    min_tot = float(min_total)
+    if total_csr.nnz:
+        t_rows = np.repeat(np.arange(n_obs, dtype=np.int64), np.diff(total_csr.indptr))
+        t_cols = total_csr.indices
+        t_vals = total_csr.data
+        meas = computable[t_cols] & (t_vals >= min_tot) & (t_vals > 0.0)
+        if meas.any():
+            m_rows = t_rows[meas]
+            m_cols = t_cols[meas]
+            m_tot = t_vals[meas]
+            psi[m_rows, m_cols] = 0.0
+            if inclusion.nnz:
+                i_rows = np.repeat(np.arange(n_obs, dtype=np.int64), np.diff(inclusion.indptr))
+                ok = ~np.isnan(psi[i_rows, inclusion.indices])
+                if ok.any():
+                    psi[i_rows[ok], inclusion.indices[ok]] = inclusion.data[ok]
+            psi[m_rows, m_cols] = (psi[m_rows, m_cols].astype(np.float64) / m_tot).astype(np.float32)
 
     # The list-valued junction columns stay on catalog.events; a list column
     # would make the modality unwritable.
-    var = events.drop(columns=["inclusion_junctions", "exclusion_junctions"])
-    var["coverage_min"] = total.min(axis=0).astype(np.int64) if total.size else np.zeros(0, np.int64)
+    var = events.drop(columns=["inclusion_junctions", "exclusion_junctions"]).copy()
+    var["coverage_min"] = _sparse_col_min(total_csr, n_obs)
     var["n_inclusion_junctions_present"] = n_incl
     var["n_exclusion_junctions_present"] = n_excl
     var["psi_incomputable"] = ~computable
 
     ev = AnnData(
         X=psi,
-        obs=pd.DataFrame(index=jc.obs_names.copy()),
+        obs=pd.DataFrame(index=jc_check.obs_names.copy()),
         var=var,
-        layers={
-            "inclusion": sp.csr_matrix(inclusion, dtype=np.float32),
-            "exclusion": sp.csr_matrix(exclusion, dtype=np.float32),
-        },
+        layers={"inclusion": inclusion, "exclusion": exclusion},
     )
-    ev.uns["psi_params"] = {"event_types": sorted(requested), "min_total": int(min_total)}
+    ev.uns["psi_params"] = {"event_types": sorted(requested), "min_total": float(min_total) if not float(min_total).is_integer() else int(min_total)}
+
+    if copy:
+        ldata = ldata.copy()
     if "event" in ldata.mod:
         warnings.warn("replacing the existing event modality", UserWarning, stacklevel=2)
-    ldata.mod["event"] = ev
-    ldata.update()
+    dict.__setitem__(ldata.mod, "event", ev)
+    safe_update(ldata, preserve_obs=True, preserve_var=False)
     return ldata if copy else None
 
 
-def _gather_inc_excl(jc: AnnData, events: pd.DataFrame):
+def _gather_inc_excl(jc: AnnData, X_raw, events: pd.DataFrame):
     """Compute per-(cell, event) inclusion and exclusion means via sparse projectors.
 
     Each projector holds ``1/k`` on the ``k`` junctions of its side present in ``jc``.
@@ -151,7 +211,7 @@ def _gather_inc_excl(jc: AnnData, events: pd.DataFrame):
         missing.update(flat[i] for i in np.flatnonzero(~found))
         rows, cols = rows[found], cols[found]
         n_present = np.bincount(cols, minlength=n_events)
-        weights = (1.0 / n_present[cols]).astype(np.float32)
+        weights = (1.0 / n_present[cols]).astype(np.float64)
         return sp.csr_matrix((weights, (rows, cols)), shape=(jc.n_vars, n_events)), n_present
 
     M_incl, n_incl = projector("inclusion_junctions")
@@ -163,5 +223,11 @@ def _gather_inc_excl(jc: AnnData, events: pd.DataFrame):
             "averaged over the junctions that remain",
             UserWarning, stacklevel=3,
         )
-    X = jc.X.tocsr() if sp.issparse(jc.X) else sp.csr_matrix(jc.X)
-    return X @ M_incl, X @ M_excl, n_incl, n_excl
+    X = X_raw.tocsr(copy=False) if sp.issparse(X_raw) else sp.csr_matrix(X_raw)
+    inc = (X @ M_incl).tocsr().astype(np.float32, copy=False)
+    inc.sum_duplicates()
+    inc.eliminate_zeros()
+    exc = (X @ M_excl).tocsr().astype(np.float32, copy=False)
+    exc.sum_duplicates()
+    exc.eliminate_zeros()
+    return inc, exc, n_incl, n_excl

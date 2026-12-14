@@ -208,8 +208,8 @@ def read_scalpel(
     :data:`sclr.bam.apa.VAR_APA_COLS` ``var`` columns and ``counts`` /
     ``proportion`` layers (proportions are per cell within a gene).
     """
+    from sclr._stats._usage import proportion_within_gene
     from sclr.bam.apa import VAR_APA_COLS
-    from sclr.pp.normalize import _proportion
 
     src_file = _resolve_file(Path(path), sample)
     raw = pd.read_csv(src_file, sep="\t", index_col=0)
@@ -270,14 +270,13 @@ def read_scalpel(
         + [c for c in var.columns if c not in VAR_APA_COLS]
     ]
 
-    codes, _ = pd.factorize(var["gene_id"].to_numpy())
     obs_index = pd.Index(raw.columns.astype(str))
     _check_unique_names(obs_index, axis="obs", source=str(src_file))
     apa = AnnData(
         X=X,
         obs=pd.DataFrame(index=obs_index),
         var=var,
-        layers={"counts": X.copy(), "proportion": _proportion(X, codes)},
+        layers={"counts": X.copy(), "proportion": proportion_within_gene(X, var["gene_id"].to_numpy())},
     )
     if ldata is None:
         return apa

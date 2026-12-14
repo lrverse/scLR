@@ -25,13 +25,13 @@ import scipy.sparse as sp
 from anndata import AnnData
 from lrdata import LongData
 
+from sclr._stats._usage import proportion_within_gene
 from sclr.bam._blocks import aligned_blocks
 from sclr.bam._io import (
     _end_is_left,
     _end_position,
     check_read_strand,
     iter_gene_reads,
-    proportion_within_gene,
     require_gene_strands,
 )
 from sclr.bam._pysam import require_pysam

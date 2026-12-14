@@ -23,6 +23,7 @@ __all__ = [
     "gene_passes_coordination_filter",
     "isoform_entropy_per_cell_gene",
     "nan_undetected_composition",
+    "proportion_within_gene",
 ]
 
 _DOMINANT_COLS = [
@@ -86,8 +87,106 @@ def nan_undetected_composition(
     return arr
 
 
+def proportion_within_gene(
+    counts,
+    gene_ids,
+    *,
+    pseudocount: float = 0.0,
+    chunk_rows: int = 4096,
+):
+    """Divide each entry of ``counts`` (cells × features) by its (cell, gene) total.
+
+    Features whose ``gene_id`` is missing (NaN/None) or blank stay ``0.0``
+    rather than pooling into a synthetic ``""`` or ``"nan"`` gene. For sparse
+    inputs with ``pseudocount == 0``, runs in row chunks in O(nnz) time and
+    memory without materialising a dense ``(n_cells, n_genes)`` totals matrix.
+    """
+    n_cells, n_features = counts.shape
+    is_sparse = sp.issparse(counts)
+    raw = pd.Series(gene_ids)
+    valid_gene = ~raw.isna().to_numpy()
+    codes = np.full(n_features, -1, dtype=np.int64)
+    if n_features and valid_gene.any():
+        vpos = np.flatnonzero(valid_gene)
+        vals = raw.iloc[vpos].astype(str).str.strip()
+        non_empty = (vals != "").to_numpy()
+        vpos = vpos[non_empty]
+        if vpos.size:
+            mapped_codes, uniques = pd.factorize(vals.to_numpy()[non_empty], sort=False)
+            codes[vpos] = mapped_codes
+            n_groups = len(uniques)
+        else:
+            n_groups = 0
+    else:
+        n_groups = 0
+
+    if n_cells == 0 or n_features == 0 or n_groups == 0:
+        if is_sparse and pseudocount == 0.0:
+            return sp.csr_matrix(counts.shape, dtype=np.float32)
+        return np.zeros(counts.shape, dtype=np.float32)
+
+    if is_sparse and pseudocount == 0.0:
+        csr = counts.tocsr(copy=False)
+        if not csr.has_canonical_format:
+            csr = csr.copy()
+            csr.sum_duplicates()
+        if csr.nnz == 0:
+            return sp.csr_matrix(counts.shape, dtype=np.float32)
+        out_data = np.zeros(csr.nnz, dtype=np.float32)
+        indptr = csr.indptr
+        indices = csr.indices
+        data = csr.data
+        for r0 in range(0, n_cells, chunk_rows):
+            r1 = min(r0 + chunk_rows, n_cells)
+            p0, p1 = int(indptr[r0]), int(indptr[r1])
+            if p0 == p1:
+                continue
+            c_idx = indices[p0:p1]
+            c_codes = codes[c_idx]
+            valid = c_codes >= 0
+            if not valid.any():
+                continue
+            local_rows = np.repeat(np.arange(r1 - r0, dtype=np.int64), np.diff(indptr[r0 : r1 + 1]))
+            v_data = data[p0:p1][valid].astype(np.float64, copy=False)
+            keys = local_rows[valid] * n_groups + c_codes[valid]
+            _, inv = np.unique(keys, return_inverse=True)
+            denom = np.bincount(inv, weights=v_data)[inv]
+            chunk_out = np.zeros(p1 - p0, dtype=np.float32)
+            chunk_out[valid] = np.where(denom > 0.0, v_data / denom, 0.0).astype(np.float32)
+            out_data[p0:p1] = chunk_out
+        out = sp.csr_matrix((out_data, indices.copy(), indptr.copy()), shape=counts.shape, dtype=np.float32)
+        out.eliminate_zeros()
+        return out
+
+    valid_cols = np.flatnonzero(codes >= 0)
+    mapped_codes = codes[valid_cols]
+    inc = sp.csr_matrix(
+        (np.ones(valid_cols.size, dtype=np.float64), (valid_cols, mapped_codes)),
+        shape=(n_features, n_groups),
+    )
+    group_sizes = np.bincount(mapped_codes, minlength=n_groups).astype(np.float64)
+    src = counts.tocsr(copy=False) if is_sparse else np.asarray(counts, dtype=np.float64)
+    out_dense = np.zeros((n_cells, n_features), dtype=np.float32)
+    for r0 in range(0, n_cells, chunk_rows):
+        r1 = min(r0 + chunk_rows, n_cells)
+        block = src[r0:r1].toarray().astype(np.float64, copy=False) if is_sparse else np.asarray(src[r0:r1], dtype=np.float64)
+        totals = np.asarray(block @ inc, dtype=np.float64)
+        if pseudocount:
+            totals += pseudocount * group_sizes
+        numer = block[:, valid_cols] + pseudocount if pseudocount else block[:, valid_cols]
+        denom = totals[:, mapped_codes]
+        res = np.zeros_like(numer, dtype=np.float64)
+        np.divide(numer, denom, out=res, where=denom > 0.0)
+        out_dense[r0:r1, valid_cols] = res.astype(np.float32)
+    return out_dense
+
+
 def dominant_tx_per_gene(
-    tx_ad: AnnData, *, counts_layer: str | None, gene_groups: Mapping[str, np.ndarray],
+    tx_ad: AnnData,
+    *,
+    counts_layer: str | None,
+    gene_groups: Mapping[str, np.ndarray],
+    X=None,
 ) -> pd.DataFrame:
     """Compute the dominant transcript of every gene on counts pooled over all cells.
 
@@ -96,9 +195,12 @@ def dominant_tx_per_gene(
     ``pooled_total``, ``pooled_margin`` (``(top1 − top2) / total``) and
     ``n_isoforms``.
     """
-    X = require_layer(tx_ad, counts_layer, modality="transcript")
+    if X is None:
+        X = require_layer(tx_ad, counts_layer, modality="transcript")
+    if hasattr(X, "to_memory"):
+        X = X.to_memory()
     var_names = tx_ad.var_names
-    pooled = np.asarray(X.sum(axis=0), dtype=np.float64).ravel()
+    pooled = np.asarray(X.sum(axis=0, dtype=np.float64), dtype=np.float64).ravel()
     rows = {}
     for g, idx in gene_groups.items():
         p = pooled[idx]
