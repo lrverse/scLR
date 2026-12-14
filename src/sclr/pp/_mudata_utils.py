@@ -69,3 +69,38 @@ def safe_update(
             ldata.varm[k] = v if var_idx is None else _slice_axis_map(v, var_idx)
         for k, v in saved_varp.items():
             ldata.varp[k] = v if var_idx is None else _slice_pairwise_map(v, var_idx)
+def _copy_mapping_value(val):
+    if isinstance(val, pd.DataFrame):
+        return val.copy()
+    if sp.issparse(val):
+        return val.copy()
+    return np.array(val, copy=True)
+
+
+def safe_copy(ldata: LongData) -> LongData:
+    """Deep-copy ``ldata`` without triggering ``mudata 0.3.x``'s ``obsm``/``obsp`` bugs."""
+    mod_keys = set(ldata.mod.keys())
+    saved_obsm = {k: ldata.obsm.pop(k) for k in list(ldata.obsm.keys()) if k not in mod_keys}
+    saved_obsp = {k: ldata.obsp.pop(k) for k in list(ldata.obsp.keys())}
+    saved_varm = {k: ldata.varm.pop(k) for k in list(ldata.varm.keys()) if k not in mod_keys}
+    saved_varp = {k: ldata.varp.pop(k) for k in list(ldata.varp.keys())}
+    try:
+        copied = ldata.copy()
+    finally:
+        for k, v in saved_obsm.items():
+            ldata.obsm[k] = v
+        for k, v in saved_obsp.items():
+            ldata.obsp[k] = v
+        for k, v in saved_varm.items():
+            ldata.varm[k] = v
+        for k, v in saved_varp.items():
+            ldata.varp[k] = v
+    for k, v in saved_obsm.items():
+        copied.obsm[k] = _copy_mapping_value(v)
+    for k, v in saved_obsp.items():
+        copied.obsp[k] = _copy_mapping_value(v)
+    for k, v in saved_varm.items():
+        copied.varm[k] = _copy_mapping_value(v)
+    for k, v in saved_varp.items():
+        copied.varp[k] = _copy_mapping_value(v)
+    return copied

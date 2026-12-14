@@ -131,7 +131,7 @@ class TestOracleAgreement:
         neg_contrib = neg_idx[np.argsort(delta[neg_idx], kind="stable")[:2]]
         pos_sum = float(delta[pos_contrib].sum())
         neg_sum = abs(float(delta[neg_contrib].sum()))
-        if pos_sum >= neg_sum:
+        if pos_sum >= neg_sum - 1e-12:
             signed, winners = +pos_sum, pos_contrib
         else:
             signed, winners = -neg_sum, neg_contrib

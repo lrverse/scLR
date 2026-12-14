@@ -20,17 +20,17 @@ from scipy.signal import savgol_filter
 from scipy.stats import chi2
 
 from sclr._resolvers import (
-    dense_matrix,
     gene_modality,
-    require_layer,
+    resolve_counts_matrix,
     resolve_gene_groups,
     write_uns_payload,
 )
 from sclr._stats._models import bb_lrt_pooled_vs_split
-from sclr._stats._testing import bh_fdr
+from sclr._stats._testing import apply_bh_per_pair
+from sclr._stats._usage import gene_incidence
+from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["traj_switch"]
-
 
 SmoothingMethod = Literal["savgol", "none"]
 
@@ -49,14 +49,39 @@ _RESULT_COLS = [
     "n_cells_early", "n_cells_late", "n_cells_lineage",
     "incumbent_pi_at_early", "challenger_pi_at_late",
 ]
+_RESULT_DTYPES: dict[str, str] = {
+    "is_switched": "bool",
+    "switch_point_pseudotime": "float64",
+    "incumbent_isoform_id": "object",
+    "challenger_isoform_id": "object",
+    "delta_pi": "float64",
+    "statistic": "float64",
+    "p_value": "float64",
+    "p_adj": "float64",
+    "significant": "bool",
+    "n_cells_early": "int64",
+    "n_cells_late": "int64",
+    "n_cells_lineage": "int64",
+    "incumbent_pi_at_early": "float64",
+    "challenger_pi_at_late": "float64",
+}
 
 
-def traj_switch(
+def _empty_traj_frame() -> pd.DataFrame:
+    data = {c: pd.Series(dtype=_RESULT_DTYPES[c]) for c in _RESULT_COLS}
+    idx = pd.MultiIndex.from_arrays(
+        [pd.Index([], dtype=object) for _ in _INDEX_COLS], names=_INDEX_COLS,
+    )
+    return pd.DataFrame(data, index=idx)[_RESULT_COLS]
+
+
+def traj_switch(  # noqa: PLR0913
     ldata: LongData,
     pseudotime_key: str,
     *,
     lineage_key: str | None = None,
     layer: str | None = None,
+    allow_fractional_counts: bool = False,
     min_cells_per_gene_per_lineage: int = 40,
     n_pseudotime_bins: int = 20,
     smoothing: SmoothingMethod = "savgol",
@@ -78,11 +103,14 @@ def traj_switch(
         ``None`` treats all cells as one lineage ``"all"``.
     layer
         Transcript layer holding counts; ``None`` reads ``.X``.
+    allow_fractional_counts
+        Accept fractional EM counts (oarfish, lr_kallisto); non-integer
+        layers are rejected by default.
     min_cells_per_gene_per_lineage
         Cells with at least one read at the gene needed per lineage
         (≥ 34, so each split half keeps five cells).
     n_pseudotime_bins
-        Quantile bins used to localise the switch point.
+        Quantile bins used to localise the switch point (≥ 3).
     smoothing
         ``"savgol"`` (window 7, order 2) or ``"none"`` on the per-bin
         challenger fraction before the 0.5 crossing is read off.
@@ -101,58 +129,78 @@ def traj_switch(
     ``is_switched``, ``switch_point_pseudotime``, ``incumbent_isoform_id``,
     ``challenger_isoform_id``, ``delta_pi`` (late − early challenger
     fraction on the test half), ``statistic``, ``p_value``, ``p_adj``
-    (BH per lineage), ``significant`` (``p_adj < 0.05``), ``n_cells_early``,
-    ``n_cells_late``, ``n_cells_lineage``, ``incumbent_pi_at_early`` and
-    ``challenger_pi_at_late``. Non-switched rows carry NaN statistics; a
-    switched row whose beta-binomial cannot be fit keeps ``is_switched``
-    with NaN ``p_value``.
+    (BH per lineage), ``significant`` (``p_adj < 0.05`` and ``delta_pi > 0``),
+    ``n_cells_early``, ``n_cells_late``, ``n_cells_lineage``,
+    ``incumbent_pi_at_early`` and ``challenger_pi_at_late``. Non-switched
+    rows carry NaN statistics; a switched row whose beta-binomial cannot
+    be fit keeps ``is_switched`` with NaN ``p_value``.
     """
-    if copy:
-        ldata = ldata.copy()
     if min_cells_per_gene_per_lineage < _MIN_CELLS_FLOOR:
         msg = (
             f"min_cells_per_gene_per_lineage={min_cells_per_gene_per_lineage} "
-            f"is below the split-half floor of {_MIN_CELLS_FLOOR} "
-            f"(ceil(10 / {_QUANTILE}))"
+            f"is below the split-half floor {_MIN_CELLS_FLOOR} "
+            f"(each split half of each 30 % tail needs {_MIN_CELLS_PER_SPLIT_HALF} cells)"
         )
+        raise ValueError(msg)
+    if n_pseudotime_bins < 3:
+        msg = f"n_pseudotime_bins={n_pseudotime_bins}; need at least 3"
         raise ValueError(msg)
     if smoothing not in ("savgol", "none"):
         msg = f"smoothing={smoothing!r}; expected 'savgol' or 'none'"
         raise ValueError(msg)
-    if n_pseudotime_bins < 3:
-        msg = f"n_pseudotime_bins={n_pseudotime_bins}; a switch point needs at least 3 bins."
-        raise ValueError(msg)
 
+    gene_ad = gene_modality(ldata)
     tx_ad = ldata.require("transcript")
-    gene_obs = gene_modality(ldata).obs
-    pt_col = gene_obs[pseudotime_key]
-    if not pd.api.types.is_numeric_dtype(pt_col):
+    gene_obs = gene_ad.obs
+    if pseudotime_key not in gene_obs.columns:
+        raise KeyError(pseudotime_key)
+    if lineage_key is not None and lineage_key not in gene_obs.columns:
+        raise KeyError(lineage_key)
+
+    if not tx_ad.obs_names.equals(gene_obs.index):
+        missing = ~tx_ad.obs_names.isin(gene_obs.index)
+        if missing.any():
+            msg = (
+                f"{int(missing.sum())} cell(s) in mod['transcript'] are absent from "
+                "mod['gene'].obs."
+            )
+            raise ValueError(msg)
+        pt_col = gene_obs[pseudotime_key].reindex(tx_ad.obs_names)
+        lin_col = gene_obs[lineage_key].reindex(tx_ad.obs_names) if lineage_key is not None else None
+    else:
+        pt_col = gene_obs[pseudotime_key]
+        lin_col = gene_obs[lineage_key] if lineage_key is not None else None
+
+    if not pd.api.types.is_numeric_dtype(pt_col) or pd.api.types.is_bool_dtype(pt_col):
         msg = f"pseudotime_key={pseudotime_key!r} must be numeric"
         raise ValueError(msg)
+
     pt = pt_col.to_numpy(dtype=np.float64)
     pt_finite = np.isfinite(pt)
+    gene_to_idx = resolve_gene_groups(tx_ad)
 
-    X = require_layer(tx_ad, layer, modality="transcript")
-    counts_dense = dense_matrix(X)
-    tx_names = tx_ad.var_names.to_numpy().astype(str)
-    testable_genes = [
-        (gene_id, idx) for gene_id, idx in resolve_gene_groups(tx_ad).items()
-        if idx.size >= 2
-    ]
-
-    if lineage_key is None:
+    if lin_col is None:
         lineage_masks = {"all": pt_finite}
     else:
-        lin = gene_obs[lineage_key]
-        order = (
-            [str(c) for c in lin.dtype.categories]
-            if isinstance(lin.dtype, pd.CategoricalDtype)
-            else [str(v) for v in pd.unique(lin.dropna().astype(str))]
+        order_lin = (
+            [str(c) for c in lin_col.dtype.categories]
+            if isinstance(lin_col.dtype, pd.CategoricalDtype)
+            else [str(v) for v in pd.unique(lin_col.dropna().astype(str))]
         )
-        lin_str = lin.astype(str).to_numpy()
+        lin_valid = lin_col.notna().to_numpy()
+        lin_str = lin_col.astype(str).to_numpy()
         lineage_masks = {
-            L: pt_finite & lin.notna().to_numpy() & (lin_str == L) for L in order
+            L: pt_finite & lin_valid & (lin_str == L) for L in order_lin
         }
+
+    X = resolve_counts_matrix(
+        tx_ad, layer, require_nonnegative_int=True,
+        allow_fractional=allow_fractional_counts, sparse=True,
+    )
+    tx_names = tx_ad.var_names.to_numpy().astype(str)
+    testable_genes = [(g, idx) for g, idx in gene_to_idx.items() if idx.size >= 2]
+    testable_dict = dict(testable_genes)
+    _, inc = gene_incidence(testable_dict, X.shape[1]) if testable_genes else (None, None)
 
     rows: list[dict] = []
     for lineage, mask in lineage_masks.items():
@@ -166,30 +214,49 @@ def traj_switch(
                 stacklevel=2,
             )
             continue
-        cell_indices = np.flatnonzero(mask)
-        cell_indices = cell_indices[np.argsort(pt[cell_indices], kind="stable")]
-        pt_sorted = pt[cell_indices]
-        counts_sorted = counts_dense[cell_indices]
-        for gene_id, tx_idx in testable_genes:
+        if not testable_genes:
+            continue
+        raw_indices = np.flatnonzero(mask)
+        sorted_cells = raw_indices[np.argsort(pt[raw_indices], kind="stable")]
+        pt_sorted = pt[sorted_cells]
+        if pt_sorted[0] == pt_sorted[-1]:
+            continue
+        X_lin = X[sorted_cells]
+        gene_totals = (X_lin @ inc).tocsc()
+        pass_counts = np.asarray((gene_totals >= 1.0).sum(axis=0)).ravel()
+        eligible_pos = np.flatnonzero(pass_counts >= min_cells_per_gene_per_lineage)
+        if eligible_pos.size == 0:
+            continue
+        X_lin_csc = X_lin.tocsc()
+        for g_pos in eligible_pos:
+            gene_id, tx_idx = testable_genes[int(g_pos)]
+            sub = X_lin_csc[:, tx_idx]
+            row_tot = np.bincount(sub.indices, weights=sub.data, minlength=sorted_cells.size)
+            valid = np.flatnonzero(row_tot >= 1.0)
+            if valid.size < min_cells_per_gene_per_lineage:
+                continue
+            counts_v = sub[valid].toarray().astype(np.float64, copy=False)
+            pt_v = pt_sorted[valid]
             row = _test_one_gene(
-                gene_id=gene_id, lineage=lineage, tx_idx=tx_idx,
-                tx_names=tx_names, pt_sorted=pt_sorted,
-                counts_sorted=counts_sorted,
-                min_cells=min_cells_per_gene_per_lineage,
+                gene_id=gene_id, lineage=lineage,
+                tx_ids=tx_names[tx_idx], pt_v=pt_v, counts_v=counts_v,
                 n_bins=n_pseudotime_bins, smoothing=smoothing,
                 random_state=random_state,
             )
             if row is not None:
                 rows.append(row)
 
-    df = pd.DataFrame(rows, columns=_INDEX_COLS + _RESULT_COLS)
-    df["p_adj"] = np.nan
-    for _lineage, sub in df.groupby("lineage", sort=False):
-        idx = sub.index[sub["p_value"].notna().to_numpy()]
-        df.loc[idx, "p_adj"] = bh_fdr(df.loc[idx, "p_value"].to_numpy())
-    df["significant"] = df["p_adj"] < 0.05
-    df = df.set_index(_INDEX_COLS)[_RESULT_COLS]
+    if rows:
+        df = apply_bh_per_pair(
+            pd.DataFrame(rows), p_col="p_value", pair_cols=("lineage",),
+        )
+        df["significant"] = (df["p_adj"] < 0.05) & (df["delta_pi"] > 0.0)
+        df = df.set_index(_INDEX_COLS)[_RESULT_COLS]
+    else:
+        df = _empty_traj_frame()
 
+    if copy:
+        ldata = safe_copy(ldata)
     write_uns_payload(
         gene_modality(ldata),
         key_added,
@@ -197,6 +264,7 @@ def traj_switch(
             "pseudotime_key": pseudotime_key,
             "lineage_key": lineage_key,
             "layer": layer,
+            "allow_fractional_counts": allow_fractional_counts,
             "min_cells_per_gene_per_lineage": int(min_cells_per_gene_per_lineage),
             "n_pseudotime_bins": int(n_pseudotime_bins),
             "smoothing": smoothing,
@@ -210,11 +278,10 @@ def traj_switch(
     return ldata if copy else None
 
 
-
 def _split_half_rng(*, gene_id: str, lineage: str, random_state: int):
     """Per-(gene, lineage) generator: ``random_state`` XOR a BLAKE2b digest."""
     digest = hashlib.blake2b(
-        f"{gene_id}\x00{lineage}".encode(), digest_size=8
+        f"{gene_id}\x00{lineage}".encode(), digest_size=8,
     ).digest()
     seed = (int(random_state) ^ int.from_bytes(digest, "little")) & 0xFFFF_FFFF
     return np.random.default_rng(seed)
@@ -238,30 +305,23 @@ def _test_one_gene(
     *,
     gene_id: str,
     lineage: str,
-    tx_idx: np.ndarray,
-    tx_names: np.ndarray,
-    pt_sorted: np.ndarray,
-    counts_sorted: np.ndarray,
-    min_cells: int,
+    tx_ids: np.ndarray,
+    pt_v: np.ndarray,
+    counts_v: np.ndarray,
     n_bins: int,
     smoothing: str,
     random_state: int,
 ) -> dict | None:
-    """Split-half BB-LRT + switch-point localisation for one (gene, lineage).
-
-    ``None`` when fewer than ``min_cells`` cells carry a read at the gene.
-    """
-    counts_gene = counts_sorted[:, tx_idx]
-    valid = counts_gene.sum(axis=1) >= 1
-    n_valid = int(valid.sum())
-    if n_valid < min_cells:
+    """Split-half BB-LRT + switch-point localisation for one (gene, lineage)."""
+    n_valid = counts_v.shape[0]
+    if pt_v[0] == pt_v[-1]:
         return None
-    counts_v = counts_gene[valid]
-    pt_v = pt_sorted[valid]
 
     n_early = max(1, round(n_valid * _QUANTILE))
     n_late = max(1, round(n_valid * _QUANTILE))
     n_early = min(n_early, n_valid - n_late)
+    if pt_v[n_early - 1] >= pt_v[n_valid - n_late]:
+        return None
     early_counts = counts_v[:n_early]
     late_counts = counts_v[n_valid - n_late:]
 
@@ -278,8 +338,8 @@ def _test_one_gene(
     row = {
         "gene_id": gene_id,
         "lineage": lineage,
-        "incumbent_isoform_id": tx_names[tx_idx[incumbent]],
-        "challenger_isoform_id": tx_names[tx_idx[challenger]],
+        "incumbent_isoform_id": str(tx_ids[incumbent]),
+        "challenger_isoform_id": str(tx_ids[challenger]),
         "n_cells_early": int(n_early),
         "n_cells_late": int(n_late),
         "n_cells_lineage": int(n_valid),
@@ -337,7 +397,7 @@ def _locate_switch_point(
     if n_valid < 3 * n_bins:
         return float("nan")
     edges = np.unique(np.quantile(pt_sorted, np.linspace(0.0, 1.0, n_bins + 1)))
-    if len(edges) < 3:
+    if len(edges) < 4:
         return float("nan")
     bin_idx = np.searchsorted(edges[1:-1], pt_sorted, side="right")
     n_actual = len(edges) - 1

@@ -1,7 +1,15 @@
-"""Cross-classify DTU against DGE per (gene, group_a, group_b).
+"""Separate differential transcript usage from differential gene expression.
 
-``usage_only`` (DTU significant, DGE not), ``dge_only`` (the reverse) and
-``both``. Both effect sizes are oriented positive = up in ``group_b``.
+Joins a per-(gene, group pair) DTU table (from :func:`sclr.tl.dtu`,
+:func:`sclr.tl.die`, or :func:`sclr.tl.apa_test`) with a DGE table (either
+supplied explicitly as ``dge_df`` or extracted from a
+:func:`sclr.tl.markers` / ``scanpy.tl.rank_genes_groups`` block) and
+labels each tested (gene, pair) into:
+
+- ``"both"`` — significant in both DTU and DGE
+- ``"usage_only"`` — isoform-ratio shift without gene-level expression change
+- ``"dge_only"`` — gene-level expression change without isoform-ratio shift
+- ``""`` — significant in neither (kept when ``include_nonsignificant=True``)
 """
 
 from __future__ import annotations
@@ -13,10 +21,14 @@ import pandas as pd
 from lrdata import LongData
 
 from sclr._resolvers import read_uns_payload, write_uns_payload
+from sclr.pp._mudata_utils import safe_copy
 
-_LABELS = ("both", "usage_only", "dge_only")
-_OUT_COLS = ("label", "dtu_p_adj", "dtu_delta_pi", "dge_p_adj", "dge_logfc")
+__all__ = ["classify_dtu_vs_dge"]
+
 _INDEX_COLS = ["gene_id", "group_a", "group_b"]
+_OUT_COLS = ("dtu_delta_pi", "dtu_p_adj", "dge_logfc", "dge_p_adj", "label")
+_LABELS = ("both", "usage_only", "dge_only")
+_DGE_REQUIRED = frozenset({"gene_id", "group_a", "group_b", "logfc", "p_adj"})
 
 
 def classify_dtu_vs_dge(  # noqa: PLR0913
@@ -24,45 +36,41 @@ def classify_dtu_vs_dge(  # noqa: PLR0913
     *,
     dtu_key: str = "dtu",
     dge_key: str = "markers",
-    dge_modality: str = "gene",
-    dtu_modality: str = "gene",
     dge_df: pd.DataFrame | None = None,
+    dtu_modality: str = "gene",
+    dge_modality: str = "gene",
     alpha: float = 0.05,
-    min_abs_logfc: float = 0.0,
-    min_abs_delta_pi: float = 0.0,
+    min_abs_logfc: float = 0.5,
+    min_abs_delta_pi: float = 0.1,
     include_nonsignificant: bool = False,
     key_added: str = "dtu_vs_dge",
     copy: bool = False,
 ) -> LongData | None:
-    """Label each (gene, pair) tested for both usage and expression.
+    """Classify (gene, group pair) rows into ``both``, ``usage_only`` and ``dge_only``.
 
     Parameters
     ----------
     ldata
-        Container holding a :func:`sclr.tl.dtu` / :func:`sclr.tl.die`
-        result and a DGE result.
+        Container holding the DTU result (and the DGE block when
+        ``dge_df`` is omitted).
     dtu_key
         Result key under ``ldata.mod[dtu_modality].uns``; its table must
-        carry ``p_adj`` and ``effect_size`` (dtu) or ``delta_pi`` (die).
+        carry ``p_adj`` and either ``delta_pi`` or ``effect_size``.
     dge_key
         :func:`sclr.tl.markers` result under ``ldata.mod[dge_modality].uns``
-        (scanpy ``rank_genes_groups`` layout). With ``reference="rest"``
-        the pair-relative contrast is approximated as ``logfc_b − logfc_a``
-        and ``min(p_adj_a, p_adj_b)``, which calls a pair significant
-        whenever the gene marks either group; pass ``dge_df`` for an
-        exact pairwise run. Ignored when ``dge_df`` is given.
-    dge_modality, dtu_modality
-        Modalities holding the two results.
+        when ``dge_df`` is not given.
     dge_df
-        Long-form DGE table with columns ``gene_id``, ``group_a``,
-        ``group_b``, ``logfc`` (positive = up in ``group_b``) and
-        ``p_adj``; one row per gene and unordered pair.
+        Explicit pairwise DGE table with columns ``gene_id``, ``group_a``,
+        ``group_b``, ``logfc``, ``p_adj``. Pair order is matched in either
+        direction (``logfc`` is negated for the reverse pair).
+    dtu_modality, dge_modality
+        Modalities owning the DTU and DGE results.
     alpha
-        Adjusted-p threshold applied to both sides.
+        Adjusted p-value cutoff applied to both DTU and DGE.
     min_abs_logfc, min_abs_delta_pi
-        Effect-size floors a significant call must also clear.
+        Minimum effect sizes required alongside ``p_adj < alpha``.
     include_nonsignificant
-        Keep rows significant on neither side, labelled ``""``.
+        Keep rows that fail either test (labelled ``""``).
     key_added
         Key under ``ldata.mod[dtu_modality].uns``.
     copy
@@ -70,91 +78,145 @@ def classify_dtu_vs_dge(  # noqa: PLR0913
 
     Returns
     -------
-    ``None`` or the copy. ``ldata.mod[dtu_modality].uns[key_added]
-    ['tables']['classification']`` is indexed by ``(gene_id, group_a,
-    group_b)`` with ``label`` (``usage_only`` / ``dge_only`` / ``both``,
-    ``""`` for neither), ``dtu_p_adj``, ``dtu_delta_pi``, ``dge_p_adj`` and
-    ``dge_logfc``. Only (gene, pair)s with an adjusted p on
-    both sides are labelled: a DTU-tested row without a DGE p-value (a
-    gene missing from the DGE table, or outside the ``tl.markers`` top-N)
-    is left out and counted in a warning, never labelled as unchanged in
-    expression.
+    ``None`` or the copy. ``ldata.mod[dtu_modality].uns[key_added]``
+    stores table ``classification`` (indexed by ``(gene_id, group_a,
+    group_b)`` plus any extra DTU index levels) and ``summary`` counts per
+    label.
     """
-    if copy:
-        ldata = ldata.copy()
-    if not (0.0 < alpha < 1.0):
-        msg = f"alpha={alpha!r}; expected 0 < alpha < 1"
+    if not np.isfinite(alpha) or not (0.0 < alpha <= 1.0):
+        msg = f"alpha must be in (0, 1]; got {alpha!r}"
+        raise ValueError(msg)
+    if not np.isfinite(min_abs_logfc) or min_abs_logfc < 0.0:
+        msg = f"min_abs_logfc must be finite and >= 0; got {min_abs_logfc!r}"
+        raise ValueError(msg)
+    if not np.isfinite(min_abs_delta_pi) or min_abs_delta_pi < 0.0:
+        msg = f"min_abs_delta_pi must be finite and >= 0; got {min_abs_delta_pi!r}"
         raise ValueError(msg)
 
-    dtu_ad = ldata.require(dtu_modality)
-    _, dtu_df = read_uns_payload(ldata, dtu_key, modality=dtu_modality, producer="sclr.tl.dtu")
-    eff_col = "delta_pi" if "delta_pi" in dtu_df.columns else "effect_size"
-    dtu_df = dtu_df[["p_adj", eff_col]].rename(columns={eff_col: "delta_pi"})
+    _, dtu_df = read_uns_payload(
+        ldata, dtu_key, modality=dtu_modality, table="results", producer="sclr.tl.dtu",
+    )
+    dtu_df = dtu_df.copy()
+    missing_idx = [c for c in _INDEX_COLS if c not in dtu_df.index.names]
+    if missing_idx:
+        msg = (
+            f"DTU table uns[{dtu_key!r}] lacks index level(s) {missing_idx}; "
+            "expected a per-(gene_id, group_a, group_b) table from sclr.tl.dtu / die / apa_test."
+        )
+        raise ValueError(msg)
+    if "p_adj" not in dtu_df.columns:
+        msg = f"DTU table uns[{dtu_key!r}] lacks required column 'p_adj'."
+        raise ValueError(msg)
+    if "delta_pi" not in dtu_df.columns:
+        if "effect_size" not in dtu_df.columns:
+            msg = f"DTU table uns[{dtu_key!r}] lacks both 'delta_pi' and 'effect_size'."
+            raise ValueError(msg)
+        dtu_df["delta_pi"] = dtu_df["effect_size"]
 
     if dge_df is None:
-        dge_df = _scanpy_dge_to_pair_long(ldata.require(dge_modality), dge_key)
-    missing = [c for c in ("gene_id", "group_a", "group_b", "logfc", "p_adj")
-               if c not in dge_df.columns]
-    if missing:
-        msg = f"dge_df lacks columns {missing!r}"
-        raise ValueError(msg)
+        dge_ad = ldata.require(dge_modality)
+        dge_pair = _scanpy_dge_to_pair_long(dge_ad, dge_key)
+    else:
+        missing = _DGE_REQUIRED - set(dge_df.columns)
+        if missing:
+            msg = f"dge_df is missing required columns {sorted(missing)}"
+            raise ValueError(msg)
+        dge_pair = dge_df
 
     res = _classify_frame(
-        dtu_df, dge_df,
-        alpha=alpha,
-        min_abs_logfc=min_abs_logfc,
+        dtu_df, dge_pair,
+        alpha=alpha, min_abs_logfc=min_abs_logfc,
         min_abs_delta_pi=min_abs_delta_pi,
         include_nonsignificant=include_nonsignificant,
     )
+    counts = res["label"].value_counts()
+
+    if copy:
+        ldata = safe_copy(ldata)
     write_uns_payload(
-        dtu_ad,
+        ldata.require(dtu_modality),
         key_added,
         params={
             "dtu_key": dtu_key,
-            "dge_key": dge_key,
-            "dge_modality": dge_modality,
+            "dge_key": None if dge_df is not None else dge_key,
             "dtu_modality": dtu_modality,
+            "dge_modality": dge_modality,
             "alpha": alpha,
             "min_abs_logfc": min_abs_logfc,
             "min_abs_delta_pi": min_abs_delta_pi,
             "include_nonsignificant": include_nonsignificant,
         },
         tables={"classification": res},
+        summary={
+            "n_rows": len(res),
+            "n_both": int(counts.get("both", 0)),
+            "n_usage_only": int(counts.get("usage_only", 0)),
+            "n_dge_only": int(counts.get("dge_only", 0)),
+        },
     )
     return ldata if copy else None
 
 
 def _scanpy_dge_to_pair_long(adata, key: str) -> pd.DataFrame:
-    """Long pair-relative table from a ``rank_genes_groups`` block.
+    """Turn ``adata.uns[key]`` (scanpy ``rank_genes_groups``) into pairwise rows.
 
-    With ``reference=<group>`` every group column already is the
-    contrast against that reference. With ``reference="rest"`` each
-    unordered pair is approximated by ``logfc_b − logfc_a`` and
-    ``min(p_adj_a, p_adj_b)`` over the genes both groups report.
+    When scanpy was run against an explicit ``reference`` group, each group
+    already pairs directly with ``reference``. When ``reference="rest"`` on
+    a 2-group comparison, ``group_b vs rest`` is exact ``group_b vs group_a``
+    (using ``0.5 * (logfc_b - logfc_a)`` to symmetrise float noise); for
+    ``>= 3`` groups each unordered pair is approximated by
+    ``logfc_b - logfc_a`` and ``min(p_adj_a, p_adj_b)`` over shared genes.
     """
     import scanpy as sc
 
+    if key not in adata.uns or not isinstance(adata.uns[key], dict) or "names" not in adata.uns[key]:
+        msg = (
+            f"uns[{key!r}] not found or not a rank_genes_groups result; "
+            "run sclr.tl.markers first or pass dge_df=."
+        )
+        raise ValueError(msg)
+    block = adata.uns[key]
+    for req in ("logfoldchanges", "pvals_adj"):
+        if req not in block:
+            msg = (
+                f"uns[{key!r}] lacks {req!r} (e.g. method='logreg' omits p-values/logFC); "
+                "run sclr.tl.markers with method='wilcoxon' or 't-test', or pass dge_df=."
+            )
+            raise ValueError(msg)
+
     long = sc.get.rank_genes_groups_df(adata, group=None, key=key)
+    # scanpy drops the 'group' column when only a single group is present.
+    if "group" not in long.columns:
+        group_names = list(block["names"].dtype.names or ())
+        if len(group_names) != 1:
+            msg = f"uns[{key!r}] rank_genes_groups table has no 'group' column."
+            raise ValueError(msg)
+        long = long.assign(group=group_names[0])
+
+    # Drop filtered-out NaN gene entries (e.g. from sc.tl.filter_rank_genes_groups).
+    long = long.loc[long["names"].notna()].copy()
     long = pd.DataFrame({
         "gene_id": long["names"].astype(str),
         "group": long["group"].astype(str),
         "logfc": long["logfoldchanges"].astype(float),
         "p_adj": long["pvals_adj"].astype(float),
     })
-    reference = str(adata.uns[key]["params"]["reference"])
+    reference = str(block.get("params", {}).get("reference", "rest"))
     if reference != "rest":
         return long.rename(columns={"group": "group_b"}).assign(group_a=reference)
 
     groups = list(pd.unique(long["group"]))
+    by_group = {str(g): sub for g, sub in long.groupby("group", sort=False)}
+    two_group = len(groups) == 2
     frames = []
     for i, g_a in enumerate(groups):
+        df_a = by_group[g_a]
         for g_b in groups[i + 1:]:
-            m = long[long["group"] == g_a].merge(
-                long[long["group"] == g_b], on="gene_id", suffixes=("_a", "_b"),
-            )
+            m = df_a.merge(by_group[g_b], on="gene_id", suffixes=("_a", "_b"))
+            logfc = 0.5 * (m["logfc_b"] - m["logfc_a"]) if two_group else (m["logfc_b"] - m["logfc_a"])
             frames.append(pd.DataFrame({
                 "gene_id": m["gene_id"], "group_a": g_a, "group_b": g_b,
-                "logfc": m["logfc_b"] - m["logfc_a"],
+                "logfc": logfc,
                 "p_adj": np.minimum(m["p_adj_a"], m["p_adj_b"]),
             }))
     out = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
@@ -207,8 +269,12 @@ def _classify_frame(
         msg = ("no (gene, group pair) is tested in both the DTU and the DGE table; "
                "check groupby, the group labels and the gene ids")
         raise ValueError(msg)
-    dtu_sig = ((merged["dtu_p_adj"] < alpha)
-               & (merged["dtu_delta_pi"].abs() >= min_abs_delta_pi)).to_numpy()
+
+    dtu_eff_ok = (
+        (merged["dtu_delta_pi"].abs() >= min_abs_delta_pi).to_numpy()
+        if min_abs_delta_pi > 0.0 else np.ones(len(merged), dtype=bool)
+    )
+    dtu_sig = (merged["dtu_p_adj"] < alpha).to_numpy() & dtu_eff_ok
     no_dge = has_dtu & ~tested
     if no_dge.any():
         warnings.warn(
@@ -218,13 +284,18 @@ def _classify_frame(
             UserWarning,
             stacklevel=3,
         )
-    merged, dtu_sig = merged[tested], dtu_sig[tested]
+    merged = merged.loc[tested].copy()
+    dtu_sig = dtu_sig[tested]
 
-    dge_sig = ((merged["dge_p_adj"] < alpha) & (merged["dge_logfc"].abs() >= min_abs_logfc)).to_numpy()
+    dge_eff_ok = (
+        (merged["dge_logfc"].abs() >= min_abs_logfc).to_numpy()
+        if min_abs_logfc > 0.0 else np.ones(len(merged), dtype=bool)
+    )
+    dge_sig = (merged["dge_p_adj"] < alpha).to_numpy() & dge_eff_ok
     merged["label"] = np.select([dtu_sig & dge_sig, dtu_sig, dge_sig], list(_LABELS), default="")
 
     if not include_nonsignificant:
-        merged = merged[merged["label"] != ""]
+        merged = merged.loc[merged["label"] != ""]
     res = merged.set_index(_INDEX_COLS + extra_levels)[list(_OUT_COLS)]
     res["label"] = pd.Categorical(res["label"], categories=[*_LABELS, ""])
     return res

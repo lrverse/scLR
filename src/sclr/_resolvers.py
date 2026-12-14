@@ -178,7 +178,7 @@ def resolve_gene_groups(tx_ad: AnnData) -> dict[str, np.ndarray]:
     than grouped into a synthetic ``"nan"`` or ``""`` gene.
     """
     if "gene_id" not in tx_ad.var.columns:
-        msg = "transcript modality lacks var['gene_id']."
+        msg = "modality lacks var['gene_id']."
         raise ValueError(msg)
     if tx_ad.n_vars == 0:
         return {}

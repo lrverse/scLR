@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-from scipy.stats import false_discovery_control
+from scipy.stats import false_discovery_control, mannwhitneyu
 
 from sclr._stats._association import CORR_METHODS, FixedPatternCorr
 
@@ -16,8 +17,10 @@ __all__ = [
     "StratifiedDesign",
     "apply_bh_per_pair",
     "bh_fdr",
+    "cauchy_combine_p",
     "cell_shuffle_perm_null_cluster_aware",
     "label_permutation_delta",
+    "mannwhitneyu_two_sided",
     "multinomial_perm_null_cluster_aware",
     "perm_z_p",
     "run_chunks",
@@ -50,6 +53,9 @@ def _perm_chunk_tasks(
 
 def run_chunks(worker: Callable, tasks: Sequence[tuple], n_jobs: int, *args) -> list:
     """``[worker(*task, *args) for task in tasks]``, over joblib processes when ``n_jobs != 1``."""
+    if n_jobs == 0:
+        msg = "n_jobs must be non-zero."
+        raise ValueError(msg)
     if n_jobs is None or n_jobs == 1 or len(tasks) <= 1:
         return [worker(*task, *args) for task in tasks]
     from joblib import Parallel, delayed
@@ -158,6 +164,8 @@ def multinomial_perm_null_cluster_aware(  # noqa: PLR0913
         cl_codes, uniques = pd.factorize(cluster_labels, use_na_sentinel=True)
         n_cl = len(uniques)
 
+    if sp.issparse(X) and not sp.isspmatrix_csc(X):
+        X = X.tocsc()
     finite = np.zeros((n_cells, n_candidates), dtype=bool)
     rows_parts: list[np.ndarray] = []
     cols_parts: list[np.ndarray] = []
@@ -527,3 +535,70 @@ def apply_bh_per_pair(
         out[pos] = bh_fdr(p_all[pos])
     df[out_col] = out
     return df
+def cauchy_combine_p(p_values: Sequence[float] | np.ndarray) -> float:
+    """Combine dependent p-values via the Cauchy combination test (ACAT; Liu & Xie 2020).
+
+    Valid under arbitrary within-gene correlation structure (such as
+    compositional transcript tests). Uses the exact small-p tail
+    ``1 / (pi * p)`` below ``1e-15`` and returns ``p[0]`` for a single
+    p-value.
+    """
+    p = np.asarray(p_values, dtype=np.float64)
+    p = p[np.isfinite(p)]
+    if p.size == 0:
+        return float("nan")
+    if p.size == 1:
+        return float(np.clip(p[0], 0.0, 1.0))
+    if np.any(p <= 0.0):
+        return 0.0
+    p = np.minimum(p, 1.0 - 1e-15)
+    small = p < 1e-15
+    terms = np.empty_like(p)
+    terms[small] = 1.0 / (np.pi * p[small])
+    terms[~small] = np.tan((0.5 - p[~small]) * np.pi)
+    stat = float(terms.mean())
+    if stat > 1e15:
+        return float(1.0 / (np.pi * stat))
+    return float(np.clip(0.5 - np.arctan(stat) / np.pi, 0.0, 1.0))
+def mannwhitneyu_two_sided(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
+    """Two-sided Mann-Whitney U test matching ``scipy.stats.mannwhitneyu(..., method='auto')``.
+
+    Avoids per-call SciPy validation overhead on large gene × pair loops while
+    matching SciPy's exact/asymptotic decision (exact when ``min(n_a, n_b) <= 8``
+    and no ties, otherwise continuity- and tie-corrected normal approximation).
+    """
+    n1, n2 = a.size, b.size
+    n = n1 + n2
+    xy = np.concatenate((a, b))
+    order = np.argsort(xy, kind="quicksort")
+    s = xy[order]
+    diff = np.empty(n, dtype=bool)
+    diff[0] = True
+    diff[1:] = s[1:] != s[:-1]
+    starts = np.flatnonzero(diff)
+    if starts.size == 1:
+        return float(n1 * n2 / 2.0), 1.0
+    if starts.size == n:
+        if n1 <= 8 or n2 <= 8:
+            res = mannwhitneyu(a, b, alternative="two-sided")
+            return float(res.statistic), float(res.pvalue)
+        pos_a = np.flatnonzero(order < n1)
+        u1 = float(pos_a.sum() + n1) - n1 * (n1 + 1) / 2.0
+        tie_term = 0.0
+    else:
+        ends = np.empty_like(starts)
+        ends[:-1] = starts[1:]
+        ends[-1] = n
+        lens = ends - starts
+        run_ranks = 0.5 * (starts + ends + 1.0)
+        ranks = np.repeat(run_ranks, lens)
+        u1 = float(ranks[order < n1].sum()) - n1 * (n1 + 1) / 2.0
+        tie_term = float(np.sum(lens * (lens * lens - 1.0)))
+    mu = n1 * n2 / 2.0
+    var = (n1 * n2 / 12.0) * ((n + 1.0) - tie_term / (n * (n - 1.0)))
+    if var <= 0.0:
+        return u1, 1.0
+    u_max = max(u1, n1 * n2 - u1)
+    z = (u_max - mu - 0.5) / math.sqrt(var)
+    p = min(1.0, math.erfc(z / math.sqrt(2.0)))
+    return u1, p

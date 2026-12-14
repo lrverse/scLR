@@ -7,8 +7,12 @@ are then aggregated into one of four classes per gene.
 
 from __future__ import annotations
 
+import itertools
+import os
+
 import numpy as np
 import pandas as pd
+import scipy.sparse as sp
 from lrdata import LongData
 
 from sclr._resolvers import (
@@ -19,8 +23,9 @@ from sclr._resolvers import (
 )
 from sclr._stats._association import label_order
 from sclr._stats._models import dm_lrt_overdispersion
-from sclr._stats._testing import bh_fdr
+from sclr._stats._testing import bh_fdr, run_chunks
 from sclr._stats._usage import gene_passes_coordination_filter
+from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["splicing_variability"]
 
@@ -35,86 +40,163 @@ _PER_DTYPES = {
 }
 
 
-def splicing_variability(
+def _sv_chunk_worker(
+    items: list[tuple[str, np.ndarray]],
+    X_sub: sp.csc_matrix,
+    group_codes: np.ndarray,
+    group_names: list[str],
+    min_total_count: float,
+    min_cells_per_group: int,
+) -> list[tuple]:
+    """Fit per-(gene, group) DM overdispersion on a compact column-local CSC chunk."""
+    n_obs = X_sub.shape[0]
+    out: list[tuple] = []
+    for gene_id, local_idx in items:
+        sub = X_sub[:, local_idx]
+        if sub.nnz == 0:
+            continue
+        row_tot = np.bincount(sub.indices, weights=sub.data, minlength=n_obs)
+        cov = np.flatnonzero((row_tot >= min_total_count) & (row_tot > 0.0) & (group_codes >= 0))
+        if cov.size < min_cells_per_group:
+            continue
+        g_cov = group_codes[cov]
+        counts_cov = sub[cov].toarray().astype(np.float64, copy=False)
+        for g_code, g_name in enumerate(group_names):
+            in_g = g_cov == g_code
+            if int(in_g.sum()) < min_cells_per_group:
+                continue
+            res = dm_lrt_overdispersion(counts_cov[in_g], min_cells=min_cells_per_group)
+            if res is not None:
+                out.append((
+                    gene_id, g_name, res["rho"], res["statistic"], res["p_value"],
+                    res["n_cells"], res["n_active_transcripts"], res["converged"],
+                ))
+    return out
+
+
+def splicing_variability(  # noqa: PLR0913
     ldata: LongData,
     groupby: str,
     *,
     counts_layer: str | None = None,
     allow_fractional_counts: bool = False,
-    min_total_count: int = 3,
+    min_total_count: float = 3,
     min_cells_per_group: int = 10,
     fdr_threshold: float = 0.05,
     coordination_filter: bool = True,
+    n_jobs: int = 1,
     key_added: str = "splicing_variability",
     copy: bool = False,
 ) -> LongData | None:
-    """Dirichlet-Multinomial over-dispersion test of isoform composition per gene and group.
+    """Test each gene for within-cluster splicing overdispersion.
 
     Parameters
     ----------
     ldata
-        Container with a ``transcript`` modality carrying ``var['gene_id']``.
+        Container with ``mod['transcript']`` (bearing ``var['gene_id']``)
+        and ``mod['gene']``.
     groupby
-        Per-cell group column.
+        Per-cell cluster column; each group is fitted independently.
     counts_layer
-        Transcript count layer; ``None`` reads ``.X``.
+        Raw transcript count layer; ``None`` reads ``.X``.
     allow_fractional_counts
-        Accept fractional EM counts (oarfish / lr_kallisto); the DM
-        likelihood is defined on non-negative reals.
-    min_total_count, min_cells_per_group
-        Cells with a gene total below the first are left out; a group
-        needs the second many remaining cells to be tested.
+        Accept fractional EM counts (oarfish, lr_kallisto).
+    min_total_count
+        Minimum reads a cell needs in a gene to enter that gene's fit.
+    min_cells_per_group
+        Minimum covered cells in a group for the gene to be fitted (``>= 2``).
     fdr_threshold
-        BH threshold of ``significant``, with BH run over converged tests only.
+        BH-adjusted p-value cutoff marking significant overdispersion.
     coordination_filter
-        Test only genes passing the coverage gate of
-        :func:`sclr._stats._usage.gene_passes_coordination_filter`.
-    key_added, copy
-        ``uns`` key of the result; return a modified copy.
+        Restrict to genes passing :func:`gene_passes_coordination_filter`
+        (≥ 2 isoforms, expressed in ≥ 50 cells, multi-isoform in ≥ 20).
+    n_jobs
+        Parallel workers (joblib processes) across gene chunks.
+    key_added
+        Key under ``mod['gene'].uns``.
+    copy
+        Return a modified copy instead of writing in place.
 
     Returns
     -------
-    ``None``, or the modified copy when ``copy=True``. Writes
-    ``mod['gene'].uns[key_added]`` with ``per_feature_group``
-    (``feature_id``, ``group``, ``rho``, ``statistic``, ``p_value``,
-    ``p_adj``, ``n_cells``, ``n_active_transcripts``, ``converged``,
-    ``significant``) and ``feature_classification`` indexed by
-    ``feature_id`` with ``classification`` by the breadth of significant
-    over-dispersion across the converged groups (``overdispersed_global``:
-    two or more, and at least half of them; ``overdispersed_contextual``:
-    fewer; ``sampling_like``: none; ``untestable``: no converged group), ``rho_mean``, ``rho_max``, ``n_sig_groups``,
-    ``n_converged_groups`` and ``score`` (``rho_mean`` × the significant
-    fraction).
+    ``None`` or the modified copy. Writes ``mod['gene'].uns[key_added]``
+    with tables ``per_feature_group`` (one row per ``(feature_id, group)``)
+    and ``feature_classification`` (indexed by ``feature_id`` with
+    ``classification``, ``rho_mean``, ``rho_max``, ``n_sig_groups``,
+    ``n_converged_groups``, ``score``).
     """
-    if copy:
-        ldata = ldata.copy()
+    if not np.isfinite(min_total_count) or min_total_count < 0.0:
+        msg = f"min_total_count must be finite and >= 0; got {min_total_count!r}"
+        raise ValueError(msg)
+    if min_cells_per_group < 2:
+        msg = f"min_cells_per_group must be >= 2; got {min_cells_per_group!r}"
+        raise ValueError(msg)
+    if not np.isfinite(fdr_threshold) or not (0.0 < fdr_threshold <= 1.0):
+        msg = f"fdr_threshold must be in (0, 1]; got {fdr_threshold!r}"
+        raise ValueError(msg)
+    if n_jobs == 0:
+        msg = "n_jobs must be non-zero."
+        raise ValueError(msg)
+
     tx_ad, gene_ad = ldata.require("transcript"), ldata.require("gene")
-    counts = resolve_counts_matrix(tx_ad, counts_layer, allow_fractional=allow_fractional_counts)
     gene_groups = resolve_gene_groups(tx_ad)
     labels = resolve_obs_groups(ldata, groupby, modality="transcript")
     groups = label_order(labels)
     if not groups:
         msg = f"no non-NaN labels in column {groupby!r}."
         raise ValueError(msg)
-    label_str = labels.astype(str).to_numpy()
+
+    valid_lab = labels.notna().to_numpy()
+    group_codes = np.full(tx_ad.n_obs, -1, dtype=np.int64)
+    vpos = np.flatnonzero(valid_lab)
+    vals = labels.iloc[vpos].astype(str).to_numpy()
+    g_to_code = {g: i for i, g in enumerate(groups)}
+    group_codes[vpos] = np.fromiter(
+        (g_to_code[v] for v in vals), dtype=np.int64, count=vpos.size,
+    )
+
+    counts = resolve_counts_matrix(
+        tx_ad, counts_layer, allow_fractional=allow_fractional_counts, sparse=True,
+    )
+    counts_csc = counts.tocsc()
     tested = (
-        gene_passes_coordination_filter(tx_ad, counts_layer=counts_layer, gene_groups=gene_groups)[0]
+        gene_passes_coordination_filter(
+            tx_ad, counts_layer=counts_layer, gene_groups=gene_groups, X=counts_csc,
+        )[0]
         if coordination_filter else list(gene_groups)
     )
-    rows = []
-    for gene_id in tested:
-        gene_counts = counts[:, gene_groups[gene_id]]
-        covered = gene_counts.sum(axis=1) >= min_total_count
-        for g in groups:
-            mask = (label_str == g) & covered
-            if int(mask.sum()) < min_cells_per_group:
+    gene_items = [(g, gene_groups[g]) for g in tested]
+
+    if n_jobs != 1 and len(gene_items) > 1:
+        n_workers = n_jobs if n_jobs > 0 else max(1, (os.cpu_count() or 1) + 1 + n_jobs)
+        n_chunks = min(n_workers * 4, len(gene_items))
+        bounds = np.linspace(0, len(gene_items), n_chunks + 1).astype(int)
+        tasks = []
+        for a, b in itertools.pairwise(bounds):
+            if b <= a:
                 continue
-            res = dm_lrt_overdispersion(gene_counts[mask], min_cells=min_cells_per_group)
-            if res is not None:
-                rows.append((
-                    gene_id, g, res["rho"], res["statistic"], res["p_value"],
-                    res["n_cells"], res["n_active_transcripts"], res["converged"],
-                ))
+            chunk = gene_items[a:b]
+            chunk_cols = np.concatenate([idx for _, idx in chunk])
+            local_items: list[tuple[str, np.ndarray]] = []
+            off = 0
+            for g, idx in chunk:
+                k = len(idx)
+                local_items.append((g, np.arange(off, off + k, dtype=np.int64)))
+                off += k
+            tasks.append((local_items, counts_csc[:, chunk_cols]))
+        parts = run_chunks(
+            _sv_chunk_worker, tasks, n_jobs,
+            group_codes, groups, min_total_count, min_cells_per_group,
+        )
+        rows = [r for part in parts for r in part]
+    elif gene_items:
+        rows = _sv_chunk_worker(
+            gene_items, counts_csc, group_codes, groups,
+            min_total_count, min_cells_per_group,
+        )
+    else:
+        rows = []
+
     per = pd.DataFrame(
         rows, columns=[c for c in _PER_COLS if c not in ("p_adj", "significant")],
     ).astype(_PER_DTYPES)
@@ -122,6 +204,10 @@ def splicing_variability(
     per["significant"] = per["converged"] & (per["p_adj"] < fdr_threshold)
     per = per[_PER_COLS]
     classification = _classify(per, tested)
+
+    if copy:
+        ldata = safe_copy(ldata)
+        gene_ad = ldata.require("gene")
     write_uns_payload(
         gene_ad, key_added,
         params={
@@ -141,10 +227,17 @@ def splicing_variability(
 
 
 def _classify(per: pd.DataFrame, tested: list[str]) -> pd.DataFrame:
-    """One class per tested gene from its converged per-group rows."""
+    """Aggregate per-group fits to one row per tested gene."""
     idx = pd.Index(tested, name="feature_id")
-    conv = per[per["converged"]].groupby("feature_id", sort=False)
-    n_conv = conv.size().reindex(idx, fill_value=0).to_numpy()
+    if not tested:
+        return pd.DataFrame({
+            "classification": pd.Categorical([], categories=list(CLASSES)),
+            "rho_mean": pd.Series(dtype=float), "rho_max": pd.Series(dtype=float),
+            "n_sig_groups": pd.Series(dtype=int), "n_converged_groups": pd.Series(dtype=int),
+            "score": pd.Series(dtype=float),
+        }, index=idx)
+    conv = per[per["converged"].astype(bool)].groupby("feature_id", sort=False)
+    n_conv = conv.size().reindex(idx, fill_value=0).to_numpy(dtype=np.float64)
     n_sig = conv["significant"].sum().reindex(idx, fill_value=0).to_numpy(dtype=np.int64)
     rho_mean = conv["rho"].mean().reindex(idx).to_numpy(dtype=np.float64)
     rho_max = conv["rho"].max().reindex(idx).to_numpy(dtype=np.float64)
