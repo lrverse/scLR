@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import operator
+import sys
 
 import numpy as np
 import pandas as pd
@@ -172,16 +173,47 @@ class TestSpatialIsoformTest:
                 n_permutations=10,
             )
 
-    def test_hsic_path_requires_splisosm(self):
+    def test_hsic_path_requires_splisosm_and_validates_args(self, monkeypatch):
         ld = make_synthetic_longdata(
             n_cells=60, n_genes=8, seed=0, add_gene_sr=False,
         )
         ld.mod["gene"].obsm["spatial"] = np.random.RandomState(0).rand(ld.n_obs, 2)
+        ld.mod["gene"].obs["ct"] = ["A"] * 30 + ["B"] * 30
+        with pytest.raises(ValueError, match="modality='transcript'"):
+            sclr.tl.spatial_isoform_test(ld, modality="event", method="hsic-ir")
+        with pytest.raises(ValueError, match="cluster_constrain"):
+            sclr.tl.spatial_isoform_test(
+                ld, modality="transcript", method="hsic-ir", cluster_constrain="ct",
+            )
+        monkeypatch.setitem(sys.modules, "splisosm", None)
         with pytest.raises(ImportError, match="splisosm"):
             sclr.tl.spatial_isoform_test(
                 ld, modality="transcript", method="hsic-ir",
                 n_permutations=10, random_state=0,
             )
+
+    def test_hsic_end_to_end_real_splisosm(self):
+        pytest.importorskip("splisosm")
+        ld = self._grid_ld()
+        sclr.tl.spatial_isoform_test(
+            ld, modality="transcript", method="hsic-ir", n_neighbors=4, n_jobs=1, random_state=0,
+        )
+        res_ir = ld.mod["gene"].uns["spatial_isoform_test"]["tables"]["per_feature"]
+        assert res_ir.loc["ENSG00000000", "p_adj"] < 1e-10
+        assert bool(res_ir.loc["ENSG00000000", "significant"])
+
+        sclr.tl.spatial_isoform_test(
+            ld, modality="transcript", method="hsic-ic", n_neighbors=4, n_jobs=1, random_state=0,
+        )
+        res_ic = ld.mod["gene"].uns["spatial_isoform_test"]["tables"]["per_feature"]
+        assert res_ic.loc["ENSG00000000", "p_adj"] < 1e-10
+
+        sclr.tl.spatial_isoform_test(
+            ld, modality="transcript", method="hsic-gc", n_neighbors=4, n_jobs=1, random_state=0,
+        )
+        res_gc = ld.mod["gene"].uns["spatial_isoform_test"]["tables"]["per_feature"]
+        # ENSG00000000 has constant total count 14 across all spots -> not spatially variable in gene count.
+        assert res_gc.loc["ENSG00000000", "p_value"] == pytest.approx(1.0)
 
     def test_missing_spatial_coords_raises(self):
         ld = make_synthetic_longdata(n_cells=60, n_genes=8, seed=0)

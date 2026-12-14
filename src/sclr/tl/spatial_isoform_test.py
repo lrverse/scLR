@@ -14,6 +14,7 @@ from typing import Literal
 
 import numpy as np
 import pandas as pd
+from anndata import AnnData
 from lrdata import LongData
 
 from sclr._resolvers import (
@@ -22,6 +23,7 @@ from sclr._resolvers import (
     resolve_counts_matrix,
     resolve_gene_groups,
     resolve_obs_groups,
+    resolve_tx_gene_mapping,
     write_uns_payload,
 )
 from sclr._stats._spatial import knn_spatial_weights, morans_I_permutation_p
@@ -125,31 +127,53 @@ def spatial_isoform_test(  # noqa: PLR0913
     if alternative not in ("two-sided", "greater"):
         msg = f"alternative={alternative!r}; expected 'two-sided' or 'greater'."
         raise ValueError(msg)
-    feature_matrix = _feature_matrix(ldata, modality, layer, min_total_count)
-    coords = _spatial_coords(ldata, modality, spatial_key)
-    if coords.shape[0] != feature_matrix.shape[0]:
-        msg = f"coords shape {coords.shape} does not match {feature_matrix.shape[0]} cells."
-        raise ValueError(msg)
     rng = (
         random_state if isinstance(random_state, np.random.Generator)
         else np.random.default_rng(random_state)
     )
     seed = int(random_state) if isinstance(random_state, (int, np.integer)) else None
-    cluster_labels = None
-    if cluster_constrain is not None:
-        s = resolve_obs_groups(ldata, cluster_constrain, modality=modality)
-        cluster_labels = pd.Categorical(s.astype(str)).codes
 
     if method == "moran":
+        feature_matrix = _feature_matrix(ldata, modality, layer, min_total_count)
+        coords = _spatial_coords(ldata, modality, spatial_key)
+        if coords.shape[0] != feature_matrix.shape[0]:
+            msg = f"coords shape {coords.shape} does not match {feature_matrix.shape[0]} cells."
+            raise ValueError(msg)
+        cluster_labels = None
+        if cluster_constrain is not None:
+            s = resolve_obs_groups(ldata, cluster_constrain, modality=modality)
+            cluster_labels = pd.Categorical(s.astype(str)).codes
         result = _run_moran(
             feature_matrix, coords=coords, n_neighbors=n_neighbors, neighbors=neighbors,
             min_valid_cells=min_valid_cells, n_permutations=n_permutations,
             alternative=alternative, cluster_labels=cluster_labels, rng=rng, n_jobs=n_jobs,
         )
     else:
+        if modality != "transcript":
+            msg = (
+                f"method={method!r} requires modality='transcript' (raw isoform counts); "
+                "use method='moran' for event/junction modalities."
+            )
+            raise ValueError(msg)
+        if cluster_constrain is not None:
+            msg = "cluster_constrain is only supported for method='moran'."
+            raise ValueError(msg)
+        coords = _spatial_coords(ldata, modality, spatial_key)
+        tx_n_obs = ldata.require("transcript").n_obs
+        if coords.shape[0] != tx_n_obs:
+            msg = f"coords shape {coords.shape} does not match {tx_n_obs} cells."
+            raise ValueError(msg)
         if seed is None:
             seed = int(rng.integers(2**31 - 1))
-        result = _run_splisosm(ldata, coords=coords, method=method, layer=layer, random_state=seed)
+        result = _run_splisosm(
+            ldata,
+            coords=coords,
+            method=method,
+            layer=layer,
+            n_neighbors=n_neighbors,
+            n_jobs=n_jobs,
+            random_state=seed,
+        )
     result = result.set_index("feature_id")
     result["p_adj"] = bh_fdr(result["p_value"].to_numpy(dtype=np.float64))
     result["significant"] = result["p_adj"] < fdr_threshold
@@ -250,43 +274,31 @@ def _run_moran(
     return pd.DataFrame(rows, columns=_COLS)
 
 
-def _run_splisosm(ldata, *, coords, method, layer, random_state) -> pd.DataFrame:
+def _run_splisosm(
+    ldata, *, coords, method, layer, n_neighbors, n_jobs, random_state,
+) -> pd.DataFrame:
     """SPLISOSM HSIC test via :func:`sclr.ext.splisosm.hsic_test`, reshaped to ``feature_id`` / ``statistic`` / ``p_value``."""
     from sclr.ext.splisosm import hsic_test
 
     tx_ad = ldata.require("transcript")
-    arrays = {}
-    if method == "hsic-ic":
-        arrays["isoform_count"] = resolve_counts_matrix(tx_ad, layer)
-    elif method == "hsic-gc":
-        arrays["gene_count"] = resolve_counts_matrix(ldata.require("gene"), layer)
-    else:
-        arrays["isoform_ratio"] = _isoform_ratio_tensor(ldata, layer)
-    raw = hsic_test(coords, kernel=method, random_state=random_state, **arrays)
-    if "feature_id" not in raw.columns:
-        if raw.index.name not in ("feature_id", "gene_id", "event_id"):
-            msg = "splisosm output carries no feature id (column 'feature_id' or an index named feature_id / gene_id / event_id)."
-            raise ValueError(msg)
-        raw = raw.reset_index().rename(columns={raw.index.name: "feature_id"})
-    raw = raw.rename(columns={"pvalue": "p_value", "stat": "statistic"})
-    if "p_value" not in raw.columns:
-        msg = "splisosm output lacks a 'p_value' / 'pvalue' column."
-        raise ValueError(msg)
-    return raw.reindex(columns=["feature_id", "statistic", "p_value"])
-
-
-def _isoform_ratio_tensor(ldata, layer) -> np.ndarray:
-    """``(n_cells, n_genes, K_max)`` within-gene ratios for HSIC-IR; NaN-padded, NaN where the gene total is 0."""
-    tx_ad, gene_ad = ldata.require("transcript"), ldata.require("gene")
-    gene_groups = resolve_gene_groups(tx_ad)
-    X = resolve_counts_matrix(tx_ad, layer)
-    genes = list(gene_ad.var_names.astype(str))
-    K_max = max(int(idx.size) for idx in gene_groups.values())
-    tensor = np.full((X.shape[0], len(genes), K_max), np.nan, dtype=np.float64)
-    for j, gene_id in enumerate(genes):
-        if gene_id in gene_groups:
-            sub = X[:, gene_groups[gene_id]]
-            totals = sub.sum(axis=1)
-            mask = totals > 0
-            tensor[mask, j, : sub.shape[1]] = sub[mask] / totals[mask, None]
-    return tensor
+    X = resolve_counts_matrix(tx_ad, layer, sparse=True)
+    gene_ids = resolve_tx_gene_mapping(ldata).reindex(tx_ad.var_names)
+    work = AnnData(
+        X=X,
+        obs=pd.DataFrame(index=tx_ad.obs_names.copy()),
+        var=pd.DataFrame({"gene_id": gene_ids.to_numpy()}, index=tx_ad.var_names.copy()),
+    )
+    raw = hsic_test(
+        work,
+        method=method,
+        coords=coords,
+        layer=None,
+        group_iso_by="gene_id",
+        k_neighbors=n_neighbors,
+        null_configs={"rng_seed": random_state},
+        n_jobs=n_jobs,
+        print_progress=False,
+    )
+    return raw.rename(columns={"gene": "feature_id", "pvalue": "p_value"})[
+        ["feature_id", "statistic", "p_value"]
+    ]

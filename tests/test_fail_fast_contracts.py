@@ -191,8 +191,8 @@ class TestFailLateNoPartialMutation:
         )
         out_bed = tmp_path / "bed_only"
         written = ext.export_ucsc(ld_cat, out_bed, formats=("bed",))
-        assert "all" in written
-        assert written["all"][0].exists()
+        assert "transcripts" in written
+        assert written["transcripts"][0].exists()
 
     def test_scisox_bridge_fails_before_mkdir_or_writing_counts(self, tmp_path):
         ld = make_ldata(4, {"G1": 2}, seed=0)
