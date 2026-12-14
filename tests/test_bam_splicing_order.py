@@ -380,21 +380,54 @@ class TestMinorIsoformIntron:
         assert df["frac_spliced_i"].iloc[0] == pytest.approx(60 / 70)   # (s,s) + (s,r) of 70 spanning
         assert df["frac_spliced_j"].iloc[0] == pytest.approx(35 / 70)   # (s,s) + (r,s)
 
-    def test_molecules_that_chose_the_other_introns_are_not_observed_for_it(self, ld_minor_isoform):
-        # with the major-form filter off, the skipping intron still yields no
-        # pair: a molecule that excised intron 1 or 2 made an isoform choice
-        # there, so only the 5 fully retained (r, r) molecules observe it
+    def test_overlapping_mutually_exclusive_intron_pairs_are_excluded(self, ld_minor_isoform):
+        # Even with min_spliced_fraction=0.0, overlapping mutually exclusive intron pairs
+        # (201-499 vs 201-899 and 201-899 vs 601-899) are skipped rather than emitting dead rows.
         df = bam.splicing_order(ld_minor_isoform, min_reads_per_pair=5, min_informative_per_pair=1,
                                 min_spliced_fraction=0.0, write=False)
         is_i = df.index.get_level_values("intron_i") == "chr1:201-899:+"
         is_j = df.index.get_level_values("intron_j") == "chr1:201-899:+"
-        skip = df[is_i | is_j]
-        assert len(skip) == 2                              # it ranks between the two real introns
-        assert (skip["n_observed"] == 5).all()
-        assert (skip["n_informative"] == 0).all()          # never "retained while the other is spliced"
-        assert skip["order_asymmetry"].isna().all()
-        assert df.loc[is_j, "frac_spliced_j"].eq(0.0).all()
-        assert df.loc[is_i, "frac_spliced_i"].eq(0.0).all()
+        assert len(df[is_i | is_j]) == 0
+        assert len(df) == 1
+
+    def test_minor_isoform_usage_denominator_and_minus_strand_5p_sort(self):
+        from sclr.bam.splicing_order import _gene_intron_lists, _pair_rows
+
+        # 1% minor skipping intron (S=10, R=5, alt=950) must NOT leak past min_spliced_fraction=0.5.
+        info = {"chrom": "chr1", "strand": "+", "introns_5p_3p": [(201, 499), (201, 899), (601, 899), (1001, 1299)]}
+        isets = (
+            [{(201, 499), (601, 899), (1001, 1299)}] * 950
+            + [{(201, 899), (1001, 1299)}] * 10
+            + [set()] * 5
+        )
+        spans = [(100, 1400)] * len(isets)
+        rows = _pair_rows(
+            "G", info, isets, spans,
+            min_reads_per_pair=5, min_informative_per_pair=1, min_spliced_fraction=0.5, min_anchor=1,
+        )
+        introns_seen = {r["intron_i"] for r in rows} | {r["intron_j"] for r in rows}
+        assert "chr1:201-899:+" not in introns_seen
+        assert len(rows) == 3  # (I1,I2), (I1,I3), (I2,I3)
+
+        # 0-bp exon overhang read [200, 499) must NOT count as retaining intron [201, 499].
+        info2 = {"chrom": "chr1", "strand": "+", "introns_5p_3p": [(201, 499), (601, 899)]}
+        rows_ov = _pair_rows(
+            "G", info2, [set()] * 10, [(200, 899)] * 10,
+            min_reads_per_pair=1, min_informative_per_pair=1, min_spliced_fraction=0.0, min_anchor=1,
+        )
+        assert rows_ov == []
+
+        # Minus-strand introns sharing 3'SS (start=201) sort by descending 5'SS (end: 599 before 499).
+        cat_minus = type("Cat", (), {
+            "junctions": pd.DataFrame({
+                "gene_id": ["GM", "GM"],
+                "start": [201, 201],
+                "end": [499, 599],
+            }),
+            "genes": pd.DataFrame({"chrom": ["chr1"], "strand": ["-"]}, index=["GM"]),
+        })()
+        gi = _gene_intron_lists(cat_minus, genes=["GM"], min_intron_size=30)
+        assert gi["GM"]["introns_5p_3p"] == [(201, 599), (201, 499)]
 
     def test_bad_fraction_raises(self, ld_minor_isoform):
         with pytest.raises(ValueError, match="min_spliced_fraction"):

@@ -1,11 +1,11 @@
 """Within-molecule coupling of splicing events from a long-read BAM.
 
-For every pair of events of a gene, molecules observed on both sides fill a
-2x2 inclusion table (Fisher or chi-square, phi, odds ratio, mutual
-information; BH over pairs). ``null="within_cell"`` adds a permutation null
-that shuffles one event's states among the molecules of the same cell, so
-coupling that only reflects which cells make which isoform is not called.
-Results land on ``ldata.uns[key_added]``.
+For every non-overlapping pair of events of a gene, molecules observed on both
+sides fill a 2x2 inclusion table (Fisher or chi-square, phi, odds ratio, mutual
+information; BH over pairs). ``null="within_cell"`` adds a centered exact
+Hypergeometric permutation null within cells, so coupling driven purely by
+between-cell composition is not called while opposing within-cell coupling is
+still detected. Results land on ``ldata.uns[key_added]``.
 """
 
 from __future__ import annotations
@@ -29,9 +29,9 @@ from sclr.bam._blocks import _iter_introns, aligned_blocks
 from sclr.bam._io import check_read_strand, collapse_umis, iter_gene_reads
 from sclr.bam._payload import write_pair_payload
 from sclr.bam._pysam import require_pysam
-from sclr.bam._resolve import resolve_bam_context
+from sclr.bam._resolve import resolve_bam_context, resolve_gene_ids
 
-__all__ = ["intra_read_coupling"]
+__all__ = ["collect_read_event_matrix", "intra_read_coupling"]
 
 _STATUS_NA = np.int8(-1)
 _STATUS_CONFLICT = np.int8(-2)
@@ -64,10 +64,11 @@ def intra_read_coupling(  # noqa: PLR0913
     key_added: str = "intra_read_coupling",
     write: bool = True,
 ) -> pd.DataFrame:
-    """Test every event pair of every gene for co-splicing on the same molecule.
+    """Test every non-overlapping event pair of every gene for co-splicing on the same molecule.
 
     Events of a gene with the same inclusion and exclusion junctions are one
-    measurement and enter once, as the first in catalog order.
+    measurement and enter once, as the first in catalog order. Event pairs that
+    share a splice junction are skipped as mechanically tautological.
 
     Parameters
     ----------
@@ -77,8 +78,7 @@ def intra_read_coupling(  # noqa: PLR0913
     sample_col
         ``ldata.obs`` column naming the BAM each cell came from.
     genes
-        Gene ids to test (default: every gene); an id not in the catalog
-        raises.
+        Gene ids to test (default: every gene); an id not in the catalog raises.
     event_types
         Event types to keep (default: all).
     min_events_per_gene
@@ -90,24 +90,23 @@ def intra_read_coupling(  # noqa: PLR0913
         BAM tags and MAPQ floor. Reads without a UMI are dropped, and one
         read per molecule enters: the one with the longest reference span.
     min_intron_size
-        CIGAR-N skips shorter than this are not introns.
+        CIGAR-N skips shorter than this are not introns (and RI events shorter
+        than this are skipped).
     method
-        ``"fisher"`` (exact) or ``"chi2"`` on the 2x2 table.
+        ``"fisher"`` (exact) or ``"chi2"`` on the 2x2 table. Monomorphic
+        (zero-margin) tables yield NaN stats and are excluded from BH FDR.
     compute_mi
         Add the ``mutual_information`` column (bits).
     null
         ``"pooled"`` tests the pooled table only; ``"within_cell"`` adds
         ``phi_within_cell`` / ``p_value_within_cell`` / ``p_adj_within_cell``
-        over the molecules of cells holding at least two co-observable
-        molecules (``n_cells_multi``, ``n_molecules_multi``).
+        from an exact centered within-cell Hypergeometric null over cells
+        holding at least two co-observable molecules.
     n_permutations, random_state
         Draws and seed of the within-cell null.
     strand
-        Orientation of the reads relative to their transcript: ``"forward"``
-        keeps the reads aligned to the gene's strand (oriented long reads),
-        ``"reverse"`` those on the opposite strand, ``None`` both
-        (unoriented reads — an antisense gene's reads then read as
-        including every retained intron they cover).
+        Orientation of the reads relative to their transcript: ``"forward"``,
+        ``"reverse"``, or ``None``.
     key_added, write
         Write the payload to ``ldata.uns[key_added]``.
 
@@ -125,6 +124,12 @@ def intra_read_coupling(  # noqa: PLR0913
     if min_reads_per_pair < 1:
         msg = f"min_reads_per_pair={min_reads_per_pair}; must be >= 1"
         raise ValueError(msg)
+    if min_intron_size < 1:
+        msg = f"min_intron_size={min_intron_size}; must be >= 1"
+        raise ValueError(msg)
+    if min_mapq < 0:
+        msg = f"min_mapq={min_mapq}; must be >= 0"
+        raise ValueError(msg)
     if method not in ("fisher", "chi2"):
         msg = f"method={method!r}; expected 'fisher' or 'chi2'"
         raise ValueError(msg)
@@ -136,7 +141,7 @@ def intra_read_coupling(  # noqa: PLR0913
         raise ValueError(msg)
     check_read_strand(strand)
     require_pysam()
-    events_by_gene = _events_by_gene(ldata.catalog, genes, event_types, min_events_per_gene)
+    events_by_gene = _events_by_gene(ldata.catalog, genes, event_types, min_events_per_gene, min_intron_size)
     params = {
         "genes": genes, "event_types": event_types, "min_events_per_gene": min_events_per_gene,
         "min_reads_per_pair": min_reads_per_pair, "cb_tag": cb_tag, "ub_tag": ub_tag, "min_mapq": min_mapq,
@@ -149,7 +154,7 @@ def intra_read_coupling(  # noqa: PLR0913
     if events_by_gene:
         ctx = resolve_bam_context(ldata, sample_col=sample_col)
         rng = np.random.default_rng(random_state)
-        for gene_id, M, cells in _molecule_status(
+        for gene_id, M, cells, event_juncs in _molecule_status(
             ctx, ldata.catalog, events_by_gene, strand=strand, cb_tag=cb_tag, ub_tag=ub_tag,
             min_mapq=min_mapq, min_intron_size=min_intron_size, metrics=metrics,
         ):
@@ -157,25 +162,44 @@ def intra_read_coupling(  # noqa: PLR0913
             event_ids = list(events_sub.index.astype(str))
             types = list(events_sub["event_type"].astype(str))
             cell_codes = pd.factorize(np.asarray(cells, dtype=object))[0] if null == "within_cell" else None
-            observable = (M == _STATUS_INCL) | (M == _STATUS_EXCL)
-            for i in range(M.shape[1] - 1):
-                for j in range(i + 1, M.shape[1]):
-                    mask = observable[:, i] & observable[:, j]
-                    if mask.sum() < min_reads_per_pair:
+
+            # Vectorized BLAS 2x2 counts across all event pairs of the gene.
+            I_mat = (M == _STATUS_INCL).astype(np.float64)
+            E_mat = (M == _STATUS_EXCL).astype(np.float64)
+            N11 = np.rint(I_mat.T @ I_mat).astype(np.int64)
+            N10 = np.rint(I_mat.T @ E_mat).astype(np.int64)
+            N01 = np.rint(E_mat.T @ I_mat).astype(np.int64)
+            N00 = np.rint(E_mat.T @ E_mat).astype(np.int64)
+            n_ev = M.shape[1]
+            observable = (M == _STATUS_INCL) | (M == _STATUS_EXCL) if null == "within_cell" else None
+
+            for i in range(n_ev - 1):
+                ji = event_juncs[i]
+                for j in range(i + 1, n_ev):
+                    if ji and event_juncs[j] and (ji & event_juncs[j]):
                         continue
-                    a, b = M[mask, i] == _STATUS_INCL, M[mask, j] == _STATUS_INCL
-                    n_11, n_10 = int(np.sum(a & b)), int(np.sum(a & ~b))
-                    n_01, n_00 = int(np.sum(~a & b)), int(np.sum(~a & ~b))
+                    n_11, n_10 = int(N11[i, j]), int(N10[i, j])
+                    n_01, n_00 = int(N01[i, j]), int(N00[i, j])
+                    n_obs = n_11 + n_10 + n_01 + n_00
+                    if n_obs < min_reads_per_pair:
+                        continue
                     stats = _pair_stats(n_11=n_11, n_10=n_10, n_01=n_01, n_00=n_00, method=method, compute_mi=compute_mi)
                     if null == "within_cell":
+                        assert observable is not None
+                        assert cell_codes is not None
+                        mask = observable[:, i] & observable[:, j]
                         stats.update(_within_cell_null(
-                            a=a, b=b, cells=cell_codes[mask], min_molecules=min_reads_per_pair,
-                            n_permutations=n_permutations, rng=rng,
+                            a=M[mask, i] == _STATUS_INCL,
+                            b=M[mask, j] == _STATUS_INCL,
+                            cells=cell_codes[mask],
+                            min_molecules=min_reads_per_pair,
+                            n_permutations=n_permutations,
+                            rng=rng,
                         ))
                     rows.append({
                         "gene_id": gene_id, "event_i": event_ids[i], "event_j": event_ids[j],
                         "event_i_type": types[i], "event_j_type": types[j],
-                        "n_observed": n_11 + n_10 + n_01 + n_00,
+                        "n_observed": n_obs,
                         "n_11": n_11, "n_10": n_10, "n_01": n_01, "n_00": n_00, **stats,
                     })
 
@@ -184,14 +208,9 @@ def intra_read_coupling(  # noqa: PLR0913
                  "p_value", "p_adj", *(_WITHIN_COLS if null == "within_cell" else [])]
     df = pd.DataFrame(rows)
     if rows:
-        df["p_adj"] = bh_fdr(df["p_value"].to_numpy())
+        df["p_adj"] = bh_fdr(df["p_value"].to_numpy(dtype=float))
         if null == "within_cell":
-            pw = df["p_value_within_cell"].to_numpy(dtype=float)
-            adj = np.full(len(df), np.nan)
-            ok = ~np.isnan(pw)
-            if ok.any():
-                adj[ok] = bh_fdr(pw[ok])
-            df["p_adj_within_cell"] = adj
+            df["p_adj_within_cell"] = bh_fdr(df["p_value_within_cell"].to_numpy(dtype=float))
         df = df.set_index(_INDEX)
     else:
         df.index = pd.MultiIndex.from_tuples([], names=_INDEX)
@@ -211,49 +230,29 @@ def collect_read_event_matrix(
     gene_id: str,
     events: Sequence[str],
     *,
-    sample_col: str = "sample_name",
     payload_params: dict,
+    sample_col: str = "sample_name",
     return_cells: bool = False,
-) -> tuple:
-    """Per-molecule inclusion (1.0) / exclusion (0.0) / NaN matrix for one gene's events.
+) -> tuple[np.ndarray, list[str]] | tuple[np.ndarray, list[str], list[str]]:
+    """Per-molecule inclusion matrix for ``event_ids`` of ``gene_id`` (molecules x events: 1 / 0 / NaN).
 
-    The same measurement as :func:`intra_read_coupling`; molecules observable
-    on no event are dropped.
-
-    Parameters
-    ----------
-    ldata
-        Container with BAM provenance and a catalog whose ``events`` table is built.
-    gene_id
-        The gene whose locus is walked.
-    events
-        Event ids forming the columns, in this order; an id absent from
-        ``catalog.events`` raises.
-    sample_col
-        ``ldata.obs`` column naming the BAM each cell came from.
-    payload_params
-        ``params`` of an :func:`intra_read_coupling` payload; supplies the
-        BAM tags, MAPQ floor, intron size floor and read strand, so the
-        matrix is the measurement the test used. A missing key raises.
-    return_cells
-        Also return each row's cell.
-
-    Returns
-    -------
-    (matrix, event_ids) or (matrix, event_ids, cells)
-        ``cells`` (with ``return_cells``) gives each row's cell.
+    Reads are walked under the measurement parameters of ``payload_params``
+    (``strand``, ``cb_tag``, ``ub_tag``, ``min_mapq``, ``min_intron_size``)
+    so the molecules match the :func:`intra_read_coupling` run they came
+    from; rows with no informative event are dropped.
     """
+    require_pysam()
     cat = ldata.catalog
-    if cat is None:
-        msg = "ldata has no catalog; assign TranscriptCatalog.from_gtf(...) to ldata.catalog"
+    if cat is None or cat.events is None:
+        msg = "ldata.catalog.events is required; call ldata.catalog.detect_events() first"
         raise ValueError(msg)
-    if cat.events is None:
-        msg = "catalog has no events table; call ldata.catalog.detect_events() first"
+    if str(gene_id) not in cat.genes.index:
+        msg = f"gene_id={gene_id!r} not in catalog.genes"
         raise ValueError(msg)
     ids = [str(e) for e in events]
     unknown = [e for e in ids if e not in cat.events.index]
     if unknown:
-        msg = f"{len(unknown)} event id(s) are not in catalog.events (e.g. {unknown[:3]!r})"
+        msg = f"{len(unknown)} event_id(s) not in catalog.events (e.g. {unknown[:3]!r})"
         raise ValueError(msg)
     p = payload_params
     missing = [k for k in _MEASUREMENT_PARAMS if k not in p]
@@ -268,12 +267,12 @@ def collect_read_event_matrix(
     M, cells = (found[0][1], found[0][2]) if found else (np.zeros((0, len(ids)), dtype=np.int8), [])
     matrix = np.where(M == _STATUS_INCL, 1.0, np.where(M == _STATUS_EXCL, 0.0, np.nan))
     keep = ~np.all(np.isnan(matrix), axis=1)
-    cells = [c for c, k in zip(cells, keep, strict=False) if k]
+    cells = [c for c, k in zip(cells, keep, strict=True) if k]
     return (matrix[keep], ids, cells) if return_cells else (matrix[keep], ids)
 
 
-def _events_by_gene(catalog, genes, event_types, min_events_per_gene) -> dict[str, pd.DataFrame]:
-    """``{gene_id: events}`` for the genes with enough events of the kept types."""
+def _events_by_gene(catalog, genes, event_types, min_events_per_gene, min_intron_size: int) -> dict[str, pd.DataFrame]:
+    """``{gene_id: events}`` for the genes with enough valid events of the kept types."""
     if catalog is None:
         msg = "ldata has no catalog; assign TranscriptCatalog.from_gtf(...) to ldata.catalog"
         raise ValueError(msg)
@@ -281,43 +280,64 @@ def _events_by_gene(catalog, genes, event_types, min_events_per_gene) -> dict[st
         msg = "catalog has no events; call ldata.catalog.detect_events() first"
         raise ValueError(msg)
     events = catalog.events
+    if genes is not None:
+        wanted = set(resolve_gene_ids(catalog, genes))
+        events = events[events["gene_id"].astype(str).isin(wanted)]
     if event_types is not None:
         events = events[events["event_type"].isin(set(event_types))]
+    # Drop RI events whose intron is shorter than min_intron_size (aligner never opens such N skips).
+    is_ri = events["event_type"].astype(str) == "RI"
+    if is_ri.any():
+        ri_sub = events.loc[is_ri]
+        if "alt_start" in ri_sub.columns and "alt_end" in ri_sub.columns:
+            ri_len = ri_sub["alt_end"].astype(int) - ri_sub["alt_start"].astype(int) + 1
+            short_ri = ri_len.index[ri_len < min_intron_size]
+        else:
+            junc = catalog.junctions
+            j_len = (junc["end"].astype(int) - junc["start"].astype(int) + 1).to_dict()
+            short_ri = pd.Index([
+                eid
+                for eid, ex_js in zip(ri_sub.index, ri_sub["exclusion_junctions"], strict=True)
+                if ex_js and min(j_len.get(str(j), min_intron_size) for j in ex_js) < min_intron_size
+            ])
+        if len(short_ri):
+            events = events.drop(index=short_ri)
+    if events.empty:
+        return {}
     events = distinct_events(events)
-    out = {str(g): sub for g, sub in events.groupby("gene_id") if len(sub) >= min_events_per_gene}
-    if genes is not None:
-        wanted = {str(g) for g in genes}
-        unknown = wanted - set(catalog.genes.index.astype(str))
-        if unknown:
-            msg = f"{len(unknown)} requested gene(s) are not in the catalog (e.g. {sorted(unknown)[:3]!r})"
-            raise ValueError(msg)
-        out = {g: sub for g, sub in out.items() if g in wanted}
-    return out
+    return {str(g): sub for g, sub in events.groupby("gene_id") if len(sub) >= min_events_per_gene}
 
 
 def _molecule_status(
     ctx, catalog, events_by_gene: dict[str, pd.DataFrame], *, strand,
     cb_tag: str, ub_tag: str, min_mapq: int, min_intron_size: int, metrics: dict[str, int],
-) -> Iterator[tuple[str, np.ndarray, list[str]]]:
-    """Yield, per gene with molecules, its ``(n_molecules, n_events)`` int8 status matrix and each molecule's cell."""
+) -> Iterator[tuple[str, np.ndarray, list[str], list[set[tuple[int, int]]]]]:
+    """Yield, per gene with molecules, its ``(n_molecules, n_events)`` int8 status matrix, cells, and event junction sets."""
     junc = catalog.junctions
     jid_to_coord = dict(zip(junc.index.astype(str),
                             zip(junc["start"].astype(int).tolist(), junc["end"].astype(int).tolist(), strict=True),
                             strict=True))
     specs = {g: _build_event_specs(sub, jid_to_coord) for g, sub in events_by_gene.items()}
-    reads = iter_gene_reads(ctx, catalog.genes.loc[list(events_by_gene)], strand=strand, cb_tag=cb_tag,
+    has_ri = {g: any(sp[0] == "RI" for sp in sp_list) for g, sp_list in specs.items()}
+    event_juncs = {g: [sp[1] | sp[2] for sp in sp_list] for g, sp_list in specs.items()}
+    walk_genes = catalog.genes.loc[list(events_by_gene)].sort_values(["chrom", "start"], kind="mergesort")
+    reads = iter_gene_reads(ctx, walk_genes, strand=strand, cb_tag=cb_tag,
                             ub_tag=ub_tag, min_mapq=min_mapq, drop_no_umi=True, metrics=metrics)
     for gene_id, gene_reads in groupby(reads, key=itemgetter(0)):
-        mols = collapse_umis(gene_reads, partial(_status_row, specs=specs[gene_id], min_intron_size=min_intron_size),
-                             metrics=metrics)
+        mols = collapse_umis(
+            gene_reads,
+            partial(_status_row, specs=specs[gene_id], min_intron_size=min_intron_size, need_blocks=has_ri[gene_id]),
+            metrics=metrics,
+        )
         metrics["reads_kept"] = metrics.get("reads_kept", 0) + len(mols)
-        yield gene_id, np.vstack([row for _c, _u, row in mols]), [cell for cell, _u, _row in mols]
+        yield gene_id, np.vstack([row for _c, _u, row in mols]), [cell for cell, _u, _row in mols], event_juncs[gene_id]
 
 
-def _status_row(read, *, specs: list[tuple], min_intron_size: int) -> np.ndarray:
+def _status_row(read, *, specs: list[tuple], min_intron_size: int, need_blocks: bool) -> np.ndarray:
     """One molecule's int8 status on each event of its gene."""
     introns = set(_iter_introns(read, min_intron_size))
-    blocks = aligned_blocks(read, min_intron_size=min_intron_size)
+    # Use min_intron_size=1 for RI blocks so short spliced N ops are never absorbed as retained introns.
+    blocks = aligned_blocks(read, min_intron_size=1) if need_blocks else ()
     return np.array([_score_event(spec, introns, blocks) for spec in specs], dtype=np.int8)
 
 
@@ -330,14 +350,14 @@ def _within_cell_null(
     n_permutations: int,
     rng: np.random.Generator,
 ) -> dict:
-    """Permutation null for one pair that shuffles ``b`` within cells.
+    """Exact centered within-cell Hypergeometric null for one pair.
 
-    ``a`` / ``b`` are boolean inclusion states of the co-observable
-    molecules and ``cells`` their integer cell codes. Molecules in cells
-    holding a single co-observable molecule cannot move under the null
-    and are dropped; phi is computed on the remainder, observed and under
-    ``n_permutations`` within-cell shuffles of ``b``. The p-value is
-    ``(1 + #{|phi_perm| >= |phi_obs|}) / (n_permutations + 1)``.
+    Under within-cell shuffling of ``b`` holding each cell's margins
+    ``(m_c, k_{a,c}, k_{b,c})`` fixed, ``N_{11,c} ~ Hypergeometric(k_{b,c}, m_c - k_{b,c}, k_{a,c})``
+    independently per doubly-polymorphic cell, with exact null mean
+    ``mu_0 = sum_c k_{a,c} * k_{b,c} / m_c``.
+    The two-sided test compares ``|N11_perm - mu_0| >= |N11_obs - mu_0|`` and
+    reports the centered within-cell excess ``phi_within_cell = (N11_obs - mu_0) / (sqrt(denom) / n)``.
     """
     counts = np.bincount(cells)
     keep = counts[cells] >= 2
@@ -350,36 +370,50 @@ def _within_cell_null(
     }
     if n < min_molecules:
         return out
-    order = np.argsort(cells[keep], kind="stable")
-    a_s = a[keep][order]
-    b_s = b[keep][order]
-    c_s = cells[keep][order].astype(np.float64)
 
-    def _phi(bb: np.ndarray) -> np.ndarray:
-        # bb: (k, n) boolean; returns phi per row (NaN when a margin is 0)
-        n11 = (a_s & bb).sum(axis=1)
-        n10 = (a_s & ~bb).sum(axis=1)
-        n01 = (~a_s & bb).sum(axis=1)
-        n00 = (~a_s & ~bb).sum(axis=1)
-        denom = (n11 + n10) * (n01 + n00) * (n11 + n01) * (n10 + n00)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            return np.where(denom > 0, (n11 * n00 - n10 * n01) / np.sqrt(denom.astype(float)), np.nan)
+    a_m = a[keep]
+    b_m = b[keep]
+    c_m = cells[keep]
 
-    phi_obs = float(_phi(b_s[None, :])[0])
-    out["phi_within_cell"] = phi_obs
-    if not np.isfinite(phi_obs):
+    na = int(a_m.sum())
+    nb = int(b_m.sum())
+    denom_sq = na * (n - na) * nb * (n - nb)
+    if denom_sq <= 0:
         return out
+
+    n_codes = int(c_m.max()) + 1
+    m_c = np.bincount(c_m, minlength=n_codes)
+    ka_c = np.bincount(c_m, weights=a_m, minlength=n_codes).astype(np.int64)
+    kb_c = np.bincount(c_m, weights=b_m, minlength=n_codes).astype(np.int64)
+
+    multi = m_c >= 2
+    mu_0 = float(np.sum((ka_c[multi] * kb_c[multi]) / m_c[multi]))
+    n11_obs = float(np.sum(a_m & b_m))
+    diff_obs = n11_obs - mu_0
+    out["phi_within_cell"] = float(n * diff_obs / math.sqrt(denom_sq))
+
+    poly = multi & (ka_c > 0) & (ka_c < m_c) & (kb_c > 0) & (kb_c < m_c)
+    if not poly.any():
+        # Every cell is monomorphic in A or B: N11_perm == mu_0 == N11_obs identically.
+        out["p_value_within_cell"] = 1.0
+        return out
+
+    p_ngood = kb_c[poly]
+    p_nbad = m_c[poly] - p_ngood
+    p_nsamp = ka_c[poly]
+    mu_poly = float(np.sum((p_nsamp * p_ngood) / m_c[poly]))
+    n11_poly_obs = diff_obs + mu_poly
+    abs_obs = abs(n11_poly_obs - mu_poly)
+
+    n_poly = len(p_ngood)
     n_ge = 0
-    chunk = max(1, min(n_permutations, 200_000 // max(n, 1)))
+    chunk = max(1, min(n_permutations, 200_000 // max(n_poly, 1)))
     done = 0
     while done < n_permutations:
         k = min(chunk, n_permutations - done)
-        # a random key inside each cell's integer code keeps cells
-        # contiguous under the sort and shuffles molecules within them
-        keys = c_s[None, :] + rng.random((k, n))
-        perm = np.argsort(keys, axis=1)
-        phi_perm = _phi(b_s[perm])
-        n_ge += int(np.sum(np.abs(phi_perm) >= abs(phi_obs) - 1e-12))
+        draws = rng.hypergeometric(p_ngood, p_nbad, p_nsamp, size=(k, n_poly))
+        n11_perm = draws.sum(axis=1)
+        n_ge += int(np.sum(np.abs(n11_perm - mu_poly) >= abs_obs - 1e-12))
         done += k
     out["p_value_within_cell"] = (1 + n_ge) / (n_permutations + 1)
     return out
@@ -406,21 +440,28 @@ def _build_event_specs(events_sub: pd.DataFrame, jid_to_coord: dict[str, tuple[i
         excl_coords = {jid_to_coord[str(j)] for j in (excl or [])}
         ri_range = None
         if event_type == "RI":
-            ri_range = (int(events_sub.at[event_id, "alt_start"]), int(events_sub.at[event_id, "alt_end"]))
+            if "alt_start" in events_sub.columns and "alt_end" in events_sub.columns:
+                ri_range = (int(events_sub.at[event_id, "alt_start"]), int(events_sub.at[event_id, "alt_end"]))
+            elif excl_coords:
+                ri_range = next(iter(excl_coords))
+            else:
+                msg = f"RI event {event_id!r} lacks both alt_start/alt_end and exclusion_junctions"
+                raise ValueError(msg)
         specs.append((event_type, incl_coords, excl_coords, ri_range))
     return specs
 
 
-def _score_event(spec: tuple, read_introns_1b: set[tuple[int, int]], blocks: list[tuple[int, int]]) -> np.int8:
+def _score_event(spec: tuple, read_introns_1b: set[tuple[int, int]], blocks: Sequence[tuple[int, int]]) -> np.int8:
     """Inclusion / exclusion / NA / conflict status of one molecule for one event."""
     event_type, incl_coords, excl_coords, ri_range = spec
     if event_type == "RI":
-        # retention: one aligned block covers the whole intron (blocks are 0-based half-open)
+        # retention: one aligned block strictly spans the intron with flanking exon bases
         a_0b, b_0b = ri_range[0] - 1, ri_range[1]
-        has_incl = any(bs <= a_0b and be >= b_0b for bs, be in blocks)
+        has_incl = any(bs < a_0b and be > b_0b for bs, be in blocks)
     else:
-        has_incl = bool(incl_coords & read_introns_1b)
-    has_excl = bool(excl_coords & read_introns_1b)
+        # Require all junctions of an arm (prevents asymmetric 5'-truncation bias on SE/MX)
+        has_incl = bool(incl_coords) and incl_coords <= read_introns_1b
+    has_excl = bool(excl_coords) and excl_coords <= read_introns_1b
     if has_incl and has_excl:
         return _STATUS_CONFLICT
     if has_incl:
@@ -431,37 +472,43 @@ def _score_event(spec: tuple, read_introns_1b: set[tuple[int, int]], blocks: lis
 
 
 def _pair_stats(*, n_11: int, n_10: int, n_01: int, n_00: int, method: str, compute_mi: bool) -> dict:
-    """Odds ratio (Haldane-Anscombe corrected when a cell is 0), phi, p-value and optional MI of a 2x2 table."""
-    if min(n_11, n_10, n_01, n_00) == 0:
-        a, b, c, d = n_11 + 0.5, n_10 + 0.5, n_01 + 0.5, n_00 + 0.5
-    else:
-        a, b, c, d = n_11, n_10, n_01, n_00
-    odds_ratio = (a * d) / (b * c) if (b * c) > 0 else float("inf")
-    log_or = math.log(odds_ratio) if odds_ratio > 0 and math.isfinite(odds_ratio) else float("nan")
+    """Odds ratio (Haldane-Anscombe when a cell is 0 on non-degenerate tables), phi, p-value and optional MI."""
     denom_sq = (n_11 + n_10) * (n_01 + n_00) * (n_11 + n_01) * (n_10 + n_00)
-    phi = float("nan") if denom_sq <= 0 else (n_11 * n_00 - n_10 * n_01) / math.sqrt(denom_sq)
-    table = [[n_11, n_10], [n_01, n_00]]
-    if method == "fisher":
-        _, p = fisher_exact(table, alternative="two-sided")
-    elif min(n_11 + n_10, n_01 + n_00, n_11 + n_01, n_10 + n_00) == 0:
-        p = float("nan")
+    if denom_sq <= 0:
+        out = {
+            "odds_ratio": float("nan"),
+            "log_odds_ratio": float("nan"),
+            "phi": float("nan"),
+            "p_value": float("nan"),
+        }
     else:
-        _, p, _, _ = chi2_contingency(table, correction=False)
-    out = {"odds_ratio": float(odds_ratio), "log_odds_ratio": float(log_or), "phi": float(phi), "p_value": float(p)}
+        if min(n_11, n_10, n_01, n_00) == 0:
+            a, b, c, d = n_11 + 0.5, n_10 + 0.5, n_01 + 0.5, n_00 + 0.5
+        else:
+            a, b, c, d = n_11, n_10, n_01, n_00
+        odds_ratio = (a * d) / (b * c)
+        log_or = math.log(odds_ratio)
+        phi = (n_11 * n_00 - n_10 * n_01) / math.sqrt(denom_sq)
+        table = [[n_11, n_10], [n_01, n_00]]
+        if method == "fisher":
+            _, p = fisher_exact(table, alternative="two-sided")
+        else:
+            _, p, _, _ = chi2_contingency(table, correction=False)
+        out = {"odds_ratio": float(odds_ratio), "log_odds_ratio": float(log_or), "phi": float(phi), "p_value": float(p)}
     if compute_mi:
         out["mutual_information"] = _mutual_information_bits(n_11=n_11, n_10=n_10, n_01=n_01, n_00=n_00)
     return out
 
 
 def _mutual_information_bits(*, n_11: int, n_10: int, n_01: int, n_00: int) -> float:
-    """Mutual information of the 2x2 table in bits; a 0 cell contributes 0."""
+    """Mutual information I(A; B) in bits of a 2x2 table."""
     n = n_11 + n_10 + n_01 + n_00
     if n == 0:
         return float("nan")
-    p11, p10, p01, p00 = n_11 / n, n_10 / n, n_01 / n, n_00 / n
-    px1, px0, py1, py0 = (n_11 + n_10) / n, (n_01 + n_00) / n, (n_11 + n_01) / n, (n_10 + n_00) / n
+    r1, r0 = n_11 + n_10, n_01 + n_00
+    c1, c0 = n_11 + n_01, n_10 + n_00
     mi = 0.0
-    for p_joint, p_x, p_y in ((p11, px1, py1), (p10, px1, py0), (p01, px0, py1), (p00, px0, py0)):
-        if p_joint > 0 and p_x > 0 and p_y > 0:
-            mi += p_joint * math.log2(p_joint / (p_x * p_y))
-    return float(mi)
+    for nij, ri, cj in ((n_11, r1, c1), (n_10, r1, c0), (n_01, r0, c1), (n_00, r0, c0)):
+        if nij > 0:
+            mi += (nij / n) * math.log2((nij * n) / (ri * cj))
+    return max(0.0, mi)

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import heapq
-import multiprocessing as mp
-import os
 import re
 import zlib
 from collections import Counter, defaultdict
@@ -18,42 +16,39 @@ from lrdata import LongData
 
 from sclr._resolvers import write_uns_payload
 from sclr.bam._blocks import aligned_blocks
-from sclr.bam._io import open_bam
+from sclr.bam._io import (
+    ReadStrand,
+    check_read_strand,
+    iter_reads,
+    merge_intervals,
+    open_bam,
+    resolve_n_jobs,
+    run_bam_pool,
+)
 from sclr.bam._pysam import require_pysam
 from sclr.bam._resolve import resolve_bam_context
 
 __all__ = ["profile_igh_from_bam"]
 
 _IGH_CONST_RE = re.compile(r"^IGH(M|D|E|A[12]?|G[1-4][A-C]?)$", re.IGNORECASE)
+_ALT_CONTIG_RE = re.compile(r"(_alt|_random|_fix|^chrUn|^GL|^KI)", re.IGNORECASE)
 _COMP = str.maketrans("ACGTNacgtn", "TGCANtgcan")
-_KMER_K = 12
+_ACGT = frozenset("ACGT")
+_KMER_K = 9
+_MIN_NEEDLE_LEN = 12
 _END_TOL = 30
 _MIN_DONOR_SHIFT = 50
 
 
 def _ig_class(name: str) -> str:
     u = name.upper()
-    if u.startswith("IGHM"):
-        return "IgM"
-    if u.startswith("IGHD"):
-        return "IgD"
-    if u.startswith("IGHE"):
-        return "IgE"
-    if u.startswith("IGHA"):
-        return "IgA"
-    if u.startswith("IGHG"):
-        return "IgG"
+    for prefix, cls in (("IGHM", "IgM"), ("IGHD", "IgD"), ("IGHE", "IgE"), ("IGHA", "IgA"), ("IGHG", "IgG")):
+        if u.startswith(prefix):
+            return cls
     return "Other"
 
 
-def _merge_intervals(ivs: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
-    out: list[list[int]] = []
-    for s, e in sorted((int(a), int(b)) for a, b in ivs):
-        if out and s <= out[-1][1] + 1:
-            out[-1][1] = max(out[-1][1], e)
-        else:
-            out.append([s, e])
-    return [(a, b) for a, b in out]
+
 
 
 def _overlap_bases(b0_0b: int, b1_0b: int, ivs_1b: tuple[tuple[int, int], ...]) -> int:
@@ -68,6 +63,10 @@ def _overlap_bases(b0_0b: int, b1_0b: int, ivs_1b: tuple[tuple[int, int], ...]) 
     return tot
 
 
+def _overlaps_any_0b(b0: int, b1: int, ivs_0b: tuple[tuple[int, int], ...]) -> bool:
+    return any(b0 < e and b1 > s for s, e in ivs_0b)
+
+
 def _require_rapidfuzz():
     try:
         from rapidfuzz import fuzz
@@ -75,6 +74,18 @@ def _require_rapidfuzz():
         msg = "profile_igh_from_bam(..., vdj_clones=...) requires rapidfuzz; install with `pip install sclr[immune]`"
         raise ImportError(msg) from err
     return fuzz
+
+
+def _cast_str_cols(df: pd.DataFrame, cols: Sequence[str]) -> pd.DataFrame:
+    for col in cols:
+        df[col] = df[col].astype(pd.StringDtype())
+    return df
+
+
+def _dominant_key(cnt: Counter[str]) -> object:
+    if not cnt:
+        return pd.NA
+    return min(cnt, key=lambda k: (-cnt[k], k))
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +105,96 @@ class _IghModel:
     donor_pos: int | None
 
 
+def _derive_isotype_architecture(
+    tx_exons: dict[str, list[tuple[int, int]]],
+    ref_tids: list[str],
+    all_tids: list[str],
+    *,
+    is_minus: bool,
+) -> tuple[str, tuple[tuple[int, int], ...], tuple[tuple[int, int], ...], int, int | None]:
+    """Infer secreted vs membrane architecture for one IGH constant gene (strand-agnostic)."""
+    # Terminal (3'-most) exon per reference transcript.
+    last_exons: dict[str, tuple[int, int]] = {}
+    for tid in ref_tids:
+        ex = tx_exons.get(tid)
+        if not ex:
+            continue
+        term = min(ex, key=lambda iv: iv[0]) if is_minus else max(ex, key=lambda iv: iv[1])
+        last_exons[tid] = term
+    if not last_exons:
+        return "single", (), (), 0, None
+
+    # Order reference candidates from 5'-most to 3'-most terminal exon so a 3'-truncated
+    # reference transcript cannot collapse an entire isotype to "single".
+    cand_tids = sorted(
+        last_exons,
+        key=lambda t: (-last_exons[t][0], -last_exons[t][1]) if is_minus else (last_exons[t][1], last_exons[t][0]),
+    )
+    fallback_s, fallback_e = last_exons[cand_tids[0]]
+    fallback_3p = fallback_s if is_minus else fallback_e
+
+    for sec_tid in cand_tids:
+        sec_start, sec_end = last_exons[sec_tid]
+        sec_3p = sec_start if is_minus else sec_end
+        mem_tids: list[str] = []
+        donors: list[int] = []
+        for tid in all_tids:
+            et = tx_exons.get(tid)
+            if not et:
+                continue
+            if is_minus:
+                hits = [s for s, e in et if abs(e - sec_end) <= 5]
+                if len(hits) == 1 and hits[0] >= sec_start + _MIN_DONOR_SHIFT and any(e < hits[0] for _s, e in et):
+                    mem_tids.append(tid)
+                    donors.append(hits[0])
+            else:
+                hits = [e for s, e in et if abs(s - sec_start) <= 5]
+                if len(hits) == 1 and hits[0] <= sec_end - _MIN_DONOR_SHIFT and any(s > hits[0] for s, _e in et):
+                    mem_tids.append(tid)
+                    donors.append(hits[0])
+        if mem_tids:
+            donor = int(pd.Series(donors).mode().iloc[0])
+            m_ivs = [
+                (s, e)
+                for tid in mem_tids
+                for s, e in tx_exons[tid]
+                if (e < donor if is_minus else s > donor)
+            ]
+            m_exons = tuple(merge_intervals(gap=1, intervals=m_ivs))
+            if is_minus:
+                sec_tail = ((sec_start, donor - 1),) if donor > sec_start else ()
+            else:
+                sec_tail = ((donor + 1, sec_end),) if sec_end > donor else ()
+            return "internal_donor", m_exons, sec_tail, sec_3p, donor
+
+        # Separate secretory exon (e.g., mouse Ighd): another isoform skips sec_exon entirely into downstream M exons.
+        downstream_tids: list[str] = []
+        for tid in all_tids:
+            et = tx_exons.get(tid)
+            if not et:
+                continue
+            overlaps_sec = any(s <= sec_end and e >= sec_start for s, e in et)
+            if overlaps_sec:
+                continue
+            has_down = (
+                min(s for s, _ in et) < sec_start - _MIN_DONOR_SHIFT
+                if is_minus
+                else max(e for _, e in et) > sec_end + _MIN_DONOR_SHIFT
+            )
+            if has_down:
+                downstream_tids.append(tid)
+        if downstream_tids:
+            m_ivs = [
+                (s, e)
+                for tid in downstream_tids
+                for s, e in tx_exons[tid]
+                if (e < sec_start if is_minus else s > sec_end)
+            ]
+            return "separate_exon", tuple(merge_intervals(gap=1, intervals=m_ivs)), ((sec_start, sec_end),), sec_3p, None
+
+    return "single", (), (), fallback_3p, None
+
+
 def _build_igh_models(
     catalog, isotypes: Sequence[str] | None = None,
 ) -> tuple[dict[str, _IghModel], tuple[str, int, int, str]]:
@@ -103,10 +204,17 @@ def _build_igh_models(
     exons = catalog.exons
     names = genes["name"].astype(str) if "name" in genes.columns else genes.index.astype(str)
 
-    matched_gids: dict[str, tuple[str, str]] = {}
-    for gid, nm in zip(genes.index, names, strict=False):
+    # Prefer primary contigs over alt haplotypes when selecting canonical IGH genes.
+    candidates: list[tuple[int, str, str]] = []
+    for gid, nm, ch in zip(genes.index, names, genes["chrom"].astype(str), strict=True):
         if _IGH_CONST_RE.match(nm):
-            matched_gids.setdefault(nm.upper(), (nm, str(gid)))
+            is_alt = 1 if _ALT_CONTIG_RE.search(ch) else 0
+            candidates.append((is_alt, nm, str(gid)))
+    candidates.sort(key=lambda t: t[0])
+
+    matched_gids: dict[str, tuple[str, str]] = {}
+    for _is_alt, nm, gid in candidates:
+        matched_gids.setdefault(nm.upper(), (nm, gid))
 
     if isotypes is not None:
         wanted = [str(x) for x in isotypes]
@@ -122,6 +230,15 @@ def _build_igh_models(
         msg = "no IGH constant-region genes (IGHM/IGHD/IGHG*/IGHA*/IGHE) found in ldata.catalog.genes"
         raise ValueError(msg)
 
+    selected_gids = {gid for _, gid in selected}
+    tx_sub_all = tx[tx["gene_id"].astype(str).isin(selected_gids)]
+    ex_sub_all = exons[exons["tx_id"].isin(tx_sub_all.index)]
+    exons_by_tx: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    for tid, s, e in zip(ex_sub_all["tx_id"].astype(str), ex_sub_all["start"], ex_sub_all["end"], strict=True):
+        exons_by_tx[tid].append((int(s), int(e)))
+
+    tx_by_gene = {str(g): grp for g, grp in tx_sub_all.groupby(tx_sub_all["gene_id"].astype(str), sort=False)}
+
     models: dict[str, _IghModel] = {}
     chroms: set[str] = set()
     strands: set[str] = set()
@@ -130,105 +247,25 @@ def _build_igh_models(
         grow = genes.loc[gid]
         chrom = str(grow["chrom"])
         strand = str(grow["strand"])
-        chroms.add(chrom)
-        strands.add(strand)
-
-        t_sub = tx[tx["gene_id"].astype(str) == gid]
-        if t_sub.empty:
+        t_sub = tx_by_gene.get(gid)
+        if t_sub is None or t_sub.empty:
             continue
         if "novel" in t_sub.columns:
             ref_mask = ~t_sub["novel"].astype(bool)
-            ref_tids = list(t_sub.index[ref_mask]) if ref_mask.any() else list(t_sub.index)
+            ref_tids = [str(t) for t in (t_sub.index[ref_mask] if ref_mask.any() else t_sub.index)]
         else:
-            ref_tids = list(t_sub.index)
-        all_tids = list(t_sub.index)
-
-        e_all = exons[exons["tx_id"].isin(all_tids)]
-        if e_all.empty:
+            ref_tids = [str(t) for t in t_sub.index]
+        all_tids = [str(t) for t in t_sub.index]
+        all_ex = [iv for tid in all_tids for iv in exons_by_tx.get(tid, ())]
+        if not all_ex:
             continue
 
-        all_merged = tuple(_merge_intervals(e_all[["start", "end"]].itertuples(index=False, name=None)))
-
-        last_exons: dict[str, tuple[int, int]] = {}
-        for tid in ref_tids:
-            et = e_all[e_all["tx_id"] == tid]
-            if et.empty:
-                continue
-            row = et.sort_values("start", ascending=True).iloc[0] if strand == "-" else et.sort_values("end", ascending=False).iloc[0]
-            last_exons[str(tid)] = (int(row["start"]), int(row["end"]))
-
-        if not last_exons:
-            continue
-
-        if strand == "-":
-            sec_tid = max(last_exons, key=lambda t: last_exons[t][0])
-            sec_start, sec_end = last_exons[sec_tid]
-            sec_3p = sec_start
-            mem_tids: list[str] = []
-            donors: list[int] = []
-            for tid in all_tids:
-                et = e_all[e_all["tx_id"] == tid]
-                hit = et[(et["end"] - sec_end).abs() <= 5]
-                if len(hit) == 1:
-                    h_start = int(hit["start"].iloc[0])
-                    if h_start >= sec_start + _MIN_DONOR_SHIFT and (et["end"] < h_start).any():
-                        mem_tids.append(str(tid))
-                        donors.append(h_start)
-            if mem_tids:
-                donor = int(pd.Series(donors).mode().iloc[0])
-                mem_ex = e_all[e_all["tx_id"].isin(mem_tids)]
-                m_exons = tuple(_merge_intervals(mem_ex.loc[mem_ex["end"] < donor, ["start", "end"]].itertuples(index=False, name=None)))
-                sec_tail = ((sec_start, donor - 1),) if donor > sec_start else ()
-                arch = "internal_donor"
-            else:
-                downstream_tids = [
-                    str(tid) for tid in all_tids
-                    if (e_all.loc[e_all["tx_id"] == tid, "start"].min() < sec_start - _MIN_DONOR_SHIFT)
-                    and not ((e_all.loc[e_all["tx_id"] == tid, "start"] <= sec_end) & (e_all.loc[e_all["tx_id"] == tid, "end"] >= sec_start)).any()
-                ]
-                if downstream_tids:
-                    mem_ex = e_all[e_all["tx_id"].isin(downstream_tids)]
-                    m_exons = tuple(_merge_intervals(mem_ex.loc[mem_ex["end"] < sec_start, ["start", "end"]].itertuples(index=False, name=None)))
-                    sec_tail = ((sec_start, sec_end),)
-                    donor = None
-                    arch = "separate_exon"
-                else:
-                    m_exons, sec_tail, donor, arch = (), (), None, "single"
-        else:
-            sec_tid = min(last_exons, key=lambda t: last_exons[t][1])
-            sec_start, sec_end = last_exons[sec_tid]
-            sec_3p = sec_end
-            mem_tids = []
-            donors = []
-            for tid in all_tids:
-                et = e_all[e_all["tx_id"] == tid]
-                hit = et[(et["start"] - sec_start).abs() <= 5]
-                if len(hit) == 1:
-                    h_end = int(hit["end"].iloc[0])
-                    if h_end <= sec_end - _MIN_DONOR_SHIFT and (et["start"] > h_end).any():
-                        mem_tids.append(str(tid))
-                        donors.append(h_end)
-            if mem_tids:
-                donor = int(pd.Series(donors).mode().iloc[0])
-                mem_ex = e_all[e_all["tx_id"].isin(mem_tids)]
-                m_exons = tuple(_merge_intervals(mem_ex.loc[mem_ex["start"] > donor, ["start", "end"]].itertuples(index=False, name=None)))
-                sec_tail = ((donor + 1, sec_end),) if sec_end > donor else ()
-                arch = "internal_donor"
-            else:
-                downstream_tids = [
-                    str(tid) for tid in all_tids
-                    if (e_all.loc[e_all["tx_id"] == tid, "end"].max() > sec_end + _MIN_DONOR_SHIFT)
-                    and not ((e_all.loc[e_all["tx_id"] == tid, "start"] <= sec_end) & (e_all.loc[e_all["tx_id"] == tid, "end"] >= sec_start)).any()
-                ]
-                if downstream_tids:
-                    mem_ex = e_all[e_all["tx_id"].isin(downstream_tids)]
-                    m_exons = tuple(_merge_intervals(mem_ex.loc[mem_ex["start"] > sec_end, ["start", "end"]].itertuples(index=False, name=None)))
-                    sec_tail = ((sec_start, sec_end),)
-                    donor = None
-                    arch = "separate_exon"
-                else:
-                    m_exons, sec_tail, donor, arch = (), (), None, "single"
-
+        chroms.add(chrom)
+        strands.add(strand)
+        all_merged = tuple(merge_intervals(gap=1, intervals=all_ex))
+        arch, m_exons, sec_tail, sec_3p, donor = _derive_isotype_architecture(
+            exons_by_tx, ref_tids, all_tids, is_minus=(strand == "-"),
+        )
         models[orig_name] = _IghModel(
             isotype=orig_name,
             gene_id=gid,
@@ -292,11 +329,9 @@ def _classify_blocks(
 
     is_mem = m_ov >= min_overlap
     if m.architecture == "internal_donor":
-        if m.strand == "-":
-            end_near = any(abs((b0 + 1) - m.sec_3p_end) <= _END_TOL for b0, _b1 in blocks_0b)
-        else:
-            end_near = any(abs(b1 - m.sec_3p_end) <= _END_TOL for _b0, b1 in blocks_0b)
-        is_sec = (s_ov >= min_overlap) and end_near
+        # Check the 3'-most aligned block against the annotated secreted 3' end.
+        three_p = (blocks_0b[0][0] + 1) if m.strand == "-" else blocks_0b[-1][1]
+        is_sec = (s_ov >= min_overlap) and (abs(three_p - m.sec_3p_end) <= _END_TOL)
     else:
         is_sec = s_ov >= min_overlap
 
@@ -307,14 +342,21 @@ def _classify_blocks(
     return best_iso, "undetermined"
 
 
+def _const_rank(iso: str | None, form: str, alen: int) -> tuple[int, int, int]:
+    """Prioritize constant-classified reads (and resolved S/M forms) over V-only/undetermined reads."""
+    return (1 if iso is not None else 0, 1 if form != "undetermined" else 0, alen)
+
+
 @dataclass(slots=True)
 class _IghScanState:
     bc_by_path: dict[str, dict[str, str]]
     cell_to_donor: dict[str, str]
     models: dict[str, _IghModel]
     class_m_exons: dict[str, tuple[tuple[int, int], ...]]
+    igh_gene_ivs0: tuple[tuple[int, int], ...]
     locus_chrom: str
     locus_strand: str
+    want_reverse: bool | None
     c_lo: int
     c_hi: int
     min_overlap: int
@@ -323,7 +365,6 @@ class _IghScanState:
     ub_tag: str
     cdr3_window: int
     max_cdr3_per_cell: int | None
-    min_match_score: float
     donor_needles: dict[str, dict[str, str]] | None
     donor_kidx: dict[str, tuple[int, dict[str, tuple[str, ...]]]] | None
 
@@ -336,6 +377,11 @@ def _init_igh_worker(state: _IghScanState) -> None:
     _IGH_WORKER = state
 
 
+def _cleanup_igh_worker() -> None:
+    global _IGH_WORKER  # noqa: PLW0603
+    _IGH_WORKER = None
+
+
 def _score_cdr3(
     win: str,
     needles: dict[str, str],
@@ -343,98 +389,119 @@ def _score_cdr3(
     kidx: dict[str, tuple[str, ...]],
     fuzz,
 ) -> tuple[str | None, float, float]:
-    if not needles or not win:
+    win_len = len(win)
+    if not needles or win_len == 0:
         return None, float("nan"), float("nan")
     if len(needles) <= 15 or kmer_k < 4:
         candidates = list(needles)
     else:
         hits: dict[str, int] = {}
         kget = kidx.get
-        n_end = len(win) - kmer_k + 1
+        n_end = win_len - kmer_k + 1
         for i in range(n_end):
-            cids = kget(win[i : i + kmer_k])
-            if cids is not None:
-                for cid in cids:
+            cs = kget(win[i : i + kmer_k])
+            if cs is not None:
+                for cid in cs:
                     hits[cid] = hits.get(cid, 0) + 1
-        candidates = sorted((c for c, h in hits.items() if h >= 2), key=hits.__getitem__, reverse=True)[:5]
+        if not hits:
+            return None, 0.0, float("nan")
+        # Require >= 2 k-mer hits for longer needles, >= 1 for shorter (< 30 bp) needles.
+        candidates = [cid for cid, h in hits.items() if h >= (1 if len(needles[cid]) < 30 else 2)]
         if not candidates:
-            return None, float("nan"), float("nan")
-    scored = sorted(((float(fuzz.partial_ratio(needles[c], win)), c) for c in candidates), reverse=True)
+            return None, 0.0, float("nan")
+
+    scored: list[tuple[float, str]] = []
+    for cid in candidates:
+        nd = needles[cid]
+        # Guard against rapidfuzz.partial_ratio symmetry when win is shorter than needle.
+        if win_len < len(nd):
+            continue
+        scored.append((float(fuzz.partial_ratio(nd, win)), cid))
+    if not scored:
+        return None, 0.0, float("nan")
+    scored.sort(key=lambda x: (-x[0], x[1]))
     best_sc, best_c = scored[0]
     second_sc = scored[1][0] if len(scored) > 1 else float("nan")
     return best_c, best_sc, second_sc
 
 
-def _scan_igh_chunk(task: tuple[str, int, int]) -> tuple[dict[tuple[str, str], tuple[int, str | None, str]], dict[tuple[str, str], tuple[int, str]]]:
-    """Scan reads starting inside ``[chunk_lo, chunk_hi)`` (0-based) for one BAM."""
+def _scan_igh_chunk(
+    task: tuple[str, int, int],
+) -> tuple[dict[tuple[str, str], tuple[int, str | None, str]], dict[tuple[str, str], tuple[int, str]], dict[str, int]]:
+    """Scan one genomic chunk of one BAM for constant-region calls and optional 5' CDR3 windows."""
     state = _IGH_WORKER
     assert state is not None
     bam_path, chunk_lo0, chunk_hi0 = task
     bc_map = state.bc_by_path[bam_path]
-    want_reverse = state.locus_strand == "-"
+    want_reverse = state.want_reverse
+    revcomp_5p = state.locus_strand == "-"
     has_vdj = state.donor_needles is not None
     k_cap = state.max_cdr3_per_cell
-    c_lo0 = state.c_lo - 1
-    c_hi1 = state.c_hi
-    cb_tag, ub_tag = state.cb_tag, state.ub_tag
-    min_mapq = state.min_mapq
-    min_ov = state.min_overlap
-    models = state.models
-    class_m = state.class_m_exons
     cdr3_win = state.cdr3_window
-
+    c_lo0, c_hi1 = state.c_lo - 1, state.c_hi
+    igh_ivs0 = state.igh_gene_ivs0
     best_const: dict[tuple[str, str], tuple[int, str | None, str]] = {}
+    cdr3_wins: dict[tuple[str, str], tuple[int, str]] = {}
     cell_heaps: dict[str, list[tuple[int, str]]] = defaultdict(list)
     cell_in_sketch: dict[str, set[str]] = defaultdict(set)
-    cdr3_wins: dict[tuple[str, str], tuple[int, str]] = {}
+    metrics: dict[str, int] = defaultdict(int)
 
-    with open_bam(bam_path, cb_tag=cb_tag, ub_tag=ub_tag) as bh:
-        bam_chrom = bh.chrom_map([state.locus_chrom])[state.locus_chrom]
-        if bam_chrom is None:
-            return best_const, cdr3_wins
-        for read in bh.af.fetch(bam_chrom, chunk_lo0, chunk_hi0):
+    with open_bam(bam_path, cb_tag=state.cb_tag, ub_tag=state.ub_tag) as bh:
+        bch = bh.chrom_map([state.locus_chrom])[state.locus_chrom]
+        if bch is None:
+            return best_const, cdr3_wins, dict(metrics)
+
+        for read, cell, umi in iter_reads(
+            bh,
+            bam_bc_to_cell=bc_map,
+            region=(bch, chunk_lo0, chunk_hi0),
+            min_mapq=state.min_mapq,
+            want_reverse=want_reverse,
+            drop_no_umi=True,
+            min_start=chunk_lo0,
+            metrics=metrics,
+        ):
             rstart = read.reference_start
-            if rstart < chunk_lo0 or rstart >= chunk_hi0:
-                continue
-            if read.flag & 0x904 or read.mapping_quality < min_mapq:
-                continue
-            if read.is_reverse != want_reverse:
-                continue
-            try:
-                cb = read.get_tag(cb_tag)
-                umi = read.get_tag(ub_tag)
-            except KeyError:
-                continue
-            if not umi:
-                continue
-            cell = bc_map.get(cb)
-            if cell is None:
-                continue
+            rend = read.reference_end
 
             alen = int(read.query_alignment_length)
             key = (cell, umi)
-            prev = best_const.get(key)
-            if prev is not None and prev[0] >= alen:
-                continue
 
-            rend = read.reference_end
-            if rstart < c_hi1 and rend > c_lo0:
-                blocks = aligned_blocks(read, min_intron_size=20)
-                c_blocks = [(b0, b1) for b0, b1 in blocks if b1 > c_lo0 and b0 < c_hi1]
-                if c_blocks:
+            iso: str | None = None
+            form = "undetermined"
+            blocks_0b: list[tuple[int, int]] | None = None
+            if rend > c_lo0 and rstart < c_hi1:
+                blocks_0b = aligned_blocks(read, min_intron_size=20)
+                if blocks_0b:
                     iso, form = _classify_blocks(
-                        c_blocks, c_blocks[0][0], c_blocks[-1][1], models, class_m, min_overlap=min_ov,
+                        blocks_0b,
+                        blocks_0b[0][0],
+                        blocks_0b[-1][1],
+                        state.models,
+                        state.class_m_exons,
+                        min_overlap=state.min_overlap,
                     )
-                else:
-                    iso, form = None, "undetermined"
-            else:
-                iso, form = None, "undetermined"
 
-            if iso is None and not has_vdj:
-                continue
-            best_const[key] = (alen, iso, form)
+            if iso is None:
+                if not has_vdj:
+                    continue
+                # Exclude non-IGH genes (e.g. FAM30A, ADAM6, Gm*) residing inside the 1-3 Mb IGH locus span.
+                if igh_ivs0:
+                    if blocks_0b is None:
+                        blocks_0b = aligned_blocks(read, min_intron_size=20)
+                    if not blocks_0b or not any(_overlaps_any_0b(b0, b1, igh_ivs0) for b0, b1 in blocks_0b):
+                        metrics["reads_non_igh"] += 1
+                        continue
+
+            metrics["reads_used"] += 1
+            prev_c = best_const.get(key)
+            if prev_c is None or _const_rank(iso, form, alen) > _const_rank(prev_c[1], prev_c[2], prev_c[0]):
+                best_const[key] = (alen, iso, form)
 
             if has_vdj:
+                prev_w = cdr3_wins.get(key)
+                if prev_w is not None and alen <= prev_w[0]:
+                    continue
                 keep_cdr3 = False
                 if k_cap is None:
                     keep_cdr3 = True
@@ -458,10 +525,11 @@ def _scan_igh_chunk(task: tuple[str, int, int]) -> tuple[dict[tuple[str, str], t
                 if keep_cdr3:
                     seq = read.query_sequence
                     if seq:
-                        win = seq[::-1].translate(_COMP)[:cdr3_win] if want_reverse else seq[:cdr3_win]
+                        # Slice before reverse-complementing (~3x less work on full-length reads).
+                        win = seq[-cdr3_win:][::-1].translate(_COMP) if revcomp_5p else seq[:cdr3_win]
                         cdr3_wins[key] = (alen, win)
 
-    return best_const, cdr3_wins
+    return best_const, cdr3_wins, dict(metrics)
 
 
 def _score_cdr3_batch(items: list[tuple[str, str, str]]) -> list[tuple[str, str, str | None, float, float]]:
@@ -505,6 +573,7 @@ def profile_igh_from_bam(  # noqa: PLR0913
     min_match_score: float = 90.0,
     max_cdr3_molecules_per_cell: int | None = 500,
     min_mapq: int = 20,
+    strand: ReadStrand = "forward",
     cb_tag: str = "CB",
     ub_tag: str = "UB",
     n_jobs: int | None = 1,
@@ -520,32 +589,88 @@ def profile_igh_from_bam(  # noqa: PLR0913
     needles via a deterministic CRC32 bottom-k sketch
     (``max_cdr3_molecules_per_cell``) using ``rapidfuzz`` (``sclr[immune]``).
 
-    Returns ``tables["cell_counts"]`` and persists ``{"cell_counts", "cells",
-    "models"}`` (plus ``"molecules"`` when ``store_molecules=True``) to
-    ``ldata.uns[key_added]``.
+    Parameters
+    ----------
+    ldata
+        Container with ``ldata.catalog`` and BAM provenance (``ldata.bams``).
+    vdj_clones
+        Optional DataFrame with ``clone_id`` and ``needle_nt`` (5'->3' sense
+        CDR3/VDJ nucleotide sequence, >= 12 bp ACGT; plus ``donor`` when
+        ``donor_col`` is set, and optional ``cells_10x``/``n_cells``/``clone_size``
+        to choose canonical alias representatives).
+    cells
+        Optional subset of ``obs_names`` to scan; ``None`` scans all cells.
+    sample_col
+        ``ldata.obs`` column naming each cell's sample (BAM).
+    donor_col
+        Optional ``ldata.obs`` column scoping VDJ clone matching and aliasing
+        per donor (prevents cross-donor collisions on 10x ``clonotype1`` IDs).
+    isotypes
+        Optional subset of IGH constant-region gene symbols to profile.
+    min_overlap
+        Minimum aligned exonic overlap (bp) for isotype and S/M assignment.
+    cdr3_window
+        Number of 5' transcript bases extracted for CDR3 fuzzy matching.
+    min_match_score
+        Minimum ``rapidfuzz.fuzz.partial_ratio`` score (0–100) required for a
+        clone match (exact ties between top two clones are left unmatched).
+    max_cdr3_molecules_per_cell
+        Per-cell deterministic CRC32 bottom-k cap on CDR3 scoring (``None``
+        scores every molecule); constant-region counts are never subsampled.
+    min_mapq
+        Minimum mapping quality floor.
+    strand
+        Read orientation relative to the IGH locus strand: ``"forward"``,
+        ``"reverse"``, or ``None``.
+    cb_tag, ub_tag
+        SAM tags carrying the cell barcode and UMI.
+    n_jobs
+        Worker processes (``1`` runs in-process; ``None`` uses available CPUs).
+    store_molecules
+        When ``True``, persist the per-molecule table under
+        ``uns[key_added]["tables"]["molecules"]`` (needed to re-threshold
+        ``min_match_score`` in :func:`sclr.tl.call_igh_clones`).
+    key_added, write
+        Persist payload to ``ldata.uns[key_added]``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Aggregated ``cell_counts`` table with columns ``cell``, ``isotype``,
+        ``ig_class``, ``form``, ``matched_clone``, ``n_molecules``,
+        ``n_cdr3_scored``, and ``mean_match_score``.
     """
     require_pysam()
+    check_read_strand(strand)
     if ldata.catalog is None:
         msg = "ldata.catalog is required for sclr.bam.profile_igh_from_bam"
+        raise ValueError(msg)
+    if min_overlap < 1 or cdr3_window < 1 or min_mapq < 0:
+        msg = f"invalid thresholds: min_overlap={min_overlap}, cdr3_window={cdr3_window}, min_mapq={min_mapq}"
         raise ValueError(msg)
     if max_cdr3_molecules_per_cell is not None and max_cdr3_molecules_per_cell < 1:
         msg = f"max_cdr3_molecules_per_cell must be >= 1 or None, got {max_cdr3_molecules_per_cell}"
         raise ValueError(msg)
 
     ctx = resolve_bam_context(ldata, sample_col=sample_col, cells=cells)
+    for path in ctx.paths:
+        with open_bam(path, cb_tag=cb_tag, ub_tag=ub_tag, require_index=True):
+            pass
+
     models, (locus_chrom, c_lo, c_hi, locus_strand) = _build_igh_models(ldata.catalog, isotypes=isotypes)
 
     class_m_raw: dict[str, list[tuple[int, int]]] = defaultdict(list)
     for m in models.values():
         class_m_raw[m.ig_class].extend(m.m_exons)
-    class_m_exons = {cls: tuple(_merge_intervals(ivs)) for cls, ivs in class_m_raw.items() if ivs}
+    class_m_exons = {cls: tuple(merge_intervals(gap=1, intervals=ivs)) for cls, ivs in class_m_raw.items() if ivs}
 
     donor_needles: dict[str, dict[str, str]] | None = None
     donor_kidx: dict[str, tuple[int, dict[str, tuple[str, ...]]]] | None = None
     cell_to_donor: dict[str, str] = {}
-    clone_alias_map: dict[str, str] = {}
+    clone_alias_map: dict[tuple[str, str], str] = {}
     alias_rows: list[tuple[str, str, str]] = []
     fetch_lo, fetch_hi = max(1, c_lo - 2000), c_hi + 2000
+    igh_gene_ivs0: tuple[tuple[int, int], ...] = ()
 
     if vdj_clones is not None:
         _require_rapidfuzz()
@@ -569,8 +694,19 @@ def profile_igh_from_bam(  # noqa: PLR0913
             cell_to_donor = dict.fromkeys(ctx.cells, "__all__")
 
         vdf = vdj_clones.copy()
+        valid_nd = (
+            vdf["needle_nt"].notna()
+            & vdf["clone_id"].notna()
+        )
+        vdf = vdf.loc[valid_nd].copy()
         vdf["clone_id"] = vdf["clone_id"].astype(str)
-        vdf["needle_nt"] = vdf["needle_nt"].astype(str).str.upper()
+        vdf["needle_nt"] = vdf["needle_nt"].astype(str).str.strip().str.upper()
+        good_seq = vdf["needle_nt"].map(lambda s: len(s) >= _MIN_NEEDLE_LEN and all(ch in _ACGT for ch in s))
+        vdf = vdf.loc[good_seq].copy()
+        if vdf.empty:
+            msg = f"`vdj_clones` has no valid ACGT needles of length >= {_MIN_NEEDLE_LEN}"
+            raise ValueError(msg)
+
         vdf["_donor"] = vdf["donor"].astype(str) if donor_col is not None else "__all__"
         vdf["_cid_len"] = vdf["clone_id"].str.len()
         size_col = next((c for c in ("cells_10x", "n_cells", "clone_size") if c in vdf.columns), None)
@@ -582,27 +718,28 @@ def profile_igh_from_bam(  # noqa: PLR0913
 
         donor_needles = defaultdict(dict)
         donor_kidx = {}
-        alias_rows: list[tuple[str, str, str]] = []
         for donor, grp in vdf.groupby("_donor", sort=False):
+            donor_s = str(donor)
             needle_to_rep: dict[str, str] = {}
-            for cid, nd in zip(grp["clone_id"], grp["needle_nt"], strict=False):
-                if not nd:
+            seen_cids: set[str] = set()
+            for cid, nd in zip(grp["clone_id"], grp["needle_nt"], strict=True):
+                if cid in seen_cids:
                     continue
+                seen_cids.add(cid)
                 rep = needle_to_rep.setdefault(nd, cid)
-                clone_alias_map[cid] = rep
-                alias_rows.append((cid, rep, str(donor)))
-                donor_needles[donor][rep] = nd
-            needles = donor_needles[donor]
+                clone_alias_map[(donor_s, cid)] = rep
+                alias_rows.append((cid, rep, donor_s))
+                donor_needles[donor_s].setdefault(rep, nd)
+            needles = donor_needles[donor_s]
             if needles:
-                min_len = min(len(nd) for nd in needles.values())
-                k = min(_KMER_K, min_len)
+                k = _KMER_K
                 raw_idx: dict[str, set[str]] = defaultdict(set)
                 for cid, nd in needles.items():
                     for i in range(len(nd) - k + 1):
                         raw_idx[nd[i : i + k]].add(cid)
-                donor_kidx[donor] = (k, {km: tuple(sorted(cs)) for km, cs in raw_idx.items() if len(cs) <= 20})
+                donor_kidx[donor_s] = (k, {km: tuple(sorted(cs)) for km, cs in raw_idx.items() if len(cs) <= 20})
             else:
-                donor_kidx[donor] = (_KMER_K, {})
+                donor_kidx[donor_s] = (_KMER_K, {})
 
         genes = ldata.catalog.genes
         gnames = genes["name"].astype(str) if "name" in genes.columns else genes.index.astype(str)
@@ -610,20 +747,29 @@ def profile_igh_from_bam(  # noqa: PLR0913
         if not igh_genes.empty:
             fetch_lo = min(fetch_lo, max(1, int(igh_genes["start"].min()) - 2000))
             fetch_hi = max(fetch_hi, int(igh_genes["end"].max()) + 2000)
+            merged_igh = merge_intervals(gap=1, intervals=
+                zip(igh_genes["start"].astype(int), igh_genes["end"].astype(int), strict=True)
+            )
+            igh_gene_ivs0 = tuple((s - 1, e) for s, e in merged_igh)
 
-    if n_jobs is None:
-        n_jobs = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-    if n_jobs < 1:
-        msg = f"n_jobs must be >= 1, got {n_jobs}"
-        raise ValueError(msg)
+    want_reverse: bool | None
+    if strand is None:
+        want_reverse = None
+    elif strand == "forward":
+        want_reverse = locus_strand == "-"
+    else:
+        want_reverse = locus_strand == "+"
 
+    n_workers = resolve_n_jobs(n_jobs)
     state = _IghScanState(
         bc_by_path=ctx.bc_by_path,
         cell_to_donor=cell_to_donor,
         models=models,
         class_m_exons=class_m_exons,
+        igh_gene_ivs0=igh_gene_ivs0,
         locus_chrom=locus_chrom,
         locus_strand=locus_strand,
+        want_reverse=want_reverse,
         c_lo=c_lo,
         c_hi=c_hi,
         min_overlap=min_overlap,
@@ -632,32 +778,34 @@ def profile_igh_from_bam(  # noqa: PLR0913
         ub_tag=ub_tag,
         cdr3_window=cdr3_window,
         max_cdr3_per_cell=max_cdr3_molecules_per_cell,
-        min_match_score=float(min_match_score),
         donor_needles=dict(donor_needles) if donor_needles is not None else None,
         donor_kidx=donor_kidx,
     )
 
-    n_const_chunks = max(1, (n_jobs * 2) // max(len(ctx.paths), 1)) if n_jobs > 1 else 1
+    n_const_chunks = max(1, (n_workers * 2) // max(len(ctx.paths), 1)) if n_workers > 1 else 1
     chunks = _build_locus_chunks(max(0, fetch_lo - 1), fetch_hi, max(0, c_lo - 1), c_hi, n_const_chunks)
     scan_tasks = [(path, lo, hi) for path in ctx.paths for lo, hi in chunks]
 
-    workers = min(n_jobs, max(len(scan_tasks), 1))
-    method = "fork" if "fork" in mp.get_all_start_methods() else "spawn"
+    chunk_outputs = run_bam_pool(
+        scan_tasks,
+        _scan_igh_chunk,
+        init_fn=_init_igh_worker,
+        init_args=(state,),
+        n_jobs=n_workers,
+        cleanup_fn=_cleanup_igh_worker,
+        ordered=True,
+    )
 
-    if workers <= 1:
-        _init_igh_worker(state)
-        chunk_outputs = [_scan_igh_chunk(t) for t in scan_tasks]
-    else:
-        with mp.get_context(method).Pool(workers, initializer=_init_igh_worker, initargs=(state,)) as pool:
-            chunk_outputs = list(pool.map(_scan_igh_chunk, scan_tasks))
-
-    # Merge chunk outputs by (cell, umi), keeping longest alignment across chunks.
+    # Merge chunk outputs by (cell, umi), prioritizing classified constant calls over V-only/undetermined reads.
     merged_const: dict[tuple[str, str], tuple[int, str | None, str]] = {}
     merged_wins: dict[tuple[str, str], tuple[int, str]] = {}
-    for ch_const, ch_wins in chunk_outputs:
+    scan_metrics: dict[str, int] = defaultdict(int)
+    for ch_const, ch_wins, ch_metrics in chunk_outputs:
+        for mk, mv in ch_metrics.items():
+            scan_metrics[mk] += mv
         for k, v in ch_const.items():
             prev = merged_const.get(k)
-            if prev is None or v[0] > prev[0]:
+            if prev is None or _const_rank(v[1], v[2], v[0]) > _const_rank(prev[1], prev[2], prev[0]):
                 merged_const[k] = v
         for k, v in ch_wins.items():
             prev = merged_wins.get(k)
@@ -680,20 +828,22 @@ def profile_igh_from_bam(  # noqa: PLR0913
             to_score = [(cell, umi, win) for (cell, umi), (_al, win) in merged_wins.items()]
 
         if to_score:
-            if workers <= 1:
-                _init_igh_worker(state)
-                scored_all = _score_cdr3_batch(to_score)
-            else:
-                batch_n = max(1, (len(to_score) + workers * 4 - 1) // (workers * 4))
-                batches = [to_score[i : i + batch_n] for i in range(0, len(to_score), batch_n)]
-                with mp.get_context(method).Pool(workers, initializer=_init_igh_worker, initargs=(state,)) as pool:
-                    scored_all = [row for part in pool.map(_score_cdr3_batch, batches) for row in part]
-            for cell, umi, bc, bs, s2 in scored_all:
-                cdr3_scores[(cell, umi)] = (bc, bs, s2)
+            batch_n = max(1, (len(to_score) + n_workers * 4 - 1) // (n_workers * 4))
+            batches = [to_score[i : i + batch_n] for i in range(0, len(to_score), batch_n)]
+            scored_parts = run_bam_pool(
+                batches,
+                _score_cdr3_batch,
+                init_fn=_init_igh_worker,
+                init_args=(state,),
+                n_jobs=n_workers,
+                cleanup_fn=_cleanup_igh_worker,
+            )
+            for part in scored_parts:
+                for cell, umi, bc, bs, s2 in part:
+                    cdr3_scores[(cell, umi)] = (bc, bs, s2)
 
-    # Aggregate directly into compact cell_counts & cells tables (zero multi-million-row DataFrame bloat).
+    # Aggregate directly into compact cell_counts & cells tables.
     cc_agg: dict[tuple[str, str | None, str | None, str, str | None], list] = {}
-    # cell -> [n_mol, n_sec, n_mem, n_und, Counter(iso), Counter(cls), n_scored, n_matched]
     cell_agg: dict[str, list] = {}
     mol_rows: list[tuple] | None = [] if store_molecules else None
     n_total_mols = 0
@@ -709,7 +859,9 @@ def profile_igh_from_bam(  # noqa: PLR0913
         else:
             scored_flag = False
             best_c, best_sc, second_sc = None, float("nan"), float("nan")
-        matched_c = best_c if (best_c is not None and best_sc >= min_sc) else None
+        # Require strict separation from runner-up on exact score ties.
+        is_unique_best = (not np.isfinite(second_sc)) or (best_sc > second_sc)
+        matched_c = best_c if (best_c is not None and best_sc >= min_sc and is_unique_best) else None
         if iso is None and matched_c is None:
             continue
 
@@ -750,71 +902,74 @@ def profile_igh_from_bam(  # noqa: PLR0913
         if mol_rows is not None:
             mol_rows.append((cell, umi, iso, ig_cls, form, alen, scored_flag, best_c, best_sc, second_sc, matched_c))
 
-    cell_counts = pd.DataFrame(
-        [
-            {
-                "cell": cell,
-                "isotype": iso if iso is not None else pd.NA,
-                "ig_class": ig_cls if ig_cls is not None else pd.NA,
-                "form": form,
-                "matched_clone": mc if mc is not None else pd.NA,
-                "n_molecules": s[0],
-                "n_cdr3_scored": s[1],
-                "mean_match_score": (s[2] / s[3]) if s[3] > 0 else float("nan"),
-            }
-            for (cell, iso, ig_cls, form, mc), s in cc_agg.items()
-        ],
-        columns=["cell", "isotype", "ig_class", "form", "matched_clone", "n_molecules", "n_cdr3_scored", "mean_match_score"],
+    cell_counts = _cast_str_cols(
+        pd.DataFrame(
+            [
+                {
+                    "cell": cell,
+                    "isotype": iso if iso is not None else pd.NA,
+                    "ig_class": ig_cls if ig_cls is not None else pd.NA,
+                    "form": form,
+                    "matched_clone": mc if mc is not None else pd.NA,
+                    "n_molecules": s[0],
+                    "n_cdr3_scored": s[1],
+                    "mean_match_score": (s[2] / s[3]) if s[3] > 0 else float("nan"),
+                }
+                for (cell, iso, ig_cls, form, mc), s in cc_agg.items()
+            ],
+            columns=["cell", "isotype", "ig_class", "form", "matched_clone", "n_molecules", "n_cdr3_scored", "mean_match_score"],
+        ),
+        ("cell", "isotype", "ig_class", "form", "matched_clone"),
     )
     cell_counts["n_molecules"] = cell_counts["n_molecules"].astype(np.int32)
     cell_counts["n_cdr3_scored"] = cell_counts["n_cdr3_scored"].astype(np.int32)
     cell_counts["mean_match_score"] = cell_counts["mean_match_score"].astype(np.float32)
-    for col in ("cell", "isotype", "ig_class", "form", "matched_clone"):
-        cell_counts[col] = cell_counts[col].astype(pd.StringDtype())
 
-    cells_df = pd.DataFrame(
-        [
-            {
-                "cell": cell,
-                "n_molecules": cs[0],
-                "n_secreted": cs[1],
-                "n_membrane": cs[2],
-                "n_undetermined": cs[3],
-                "dominant_isotype": cs[4].most_common(1)[0][0] if cs[4] else pd.NA,
-                "dominant_class": cs[5].most_common(1)[0][0] if cs[5] else pd.NA,
-                "n_cdr3_scored": cs[6],
-                "n_cdr3_matched": cs[7],
-            }
-            for cell, cs in cell_agg.items()
-        ],
-        columns=[
-            "cell", "n_molecules", "n_secreted", "n_membrane", "n_undetermined",
-            "dominant_isotype", "dominant_class", "n_cdr3_scored", "n_cdr3_matched",
-        ],
+    cells_df = _cast_str_cols(
+        pd.DataFrame(
+            [
+                {
+                    "cell": cell,
+                    "n_molecules": cs[0],
+                    "n_secreted": cs[1],
+                    "n_membrane": cs[2],
+                    "n_undetermined": cs[3],
+                    "dominant_isotype": _dominant_key(cs[4]),
+                    "dominant_class": _dominant_key(cs[5]),
+                    "n_cdr3_scored": cs[6],
+                    "n_cdr3_matched": cs[7],
+                }
+                for cell, cs in cell_agg.items()
+            ],
+            columns=[
+                "cell", "n_molecules", "n_secreted", "n_membrane", "n_undetermined",
+                "dominant_isotype", "dominant_class", "n_cdr3_scored", "n_cdr3_matched",
+            ],
+        ),
+        ("cell", "dominant_isotype", "dominant_class"),
     )
-    for col in ("cell", "dominant_isotype", "dominant_class"):
-        cells_df[col] = cells_df[col].astype(pd.StringDtype())
 
-    models_df = pd.DataFrame(
-        [
-            {
-                "isotype": m.isotype,
-                "gene_id": m.gene_id,
-                "ig_class": m.ig_class,
-                "chrom": m.chrom,
-                "strand": m.strand,
-                "architecture": m.architecture,
-                "sec_3p_end": int(m.sec_3p_end),
-                "donor_pos": -1 if m.donor_pos is None else int(m.donor_pos),
-                "n_m_exons": len(m.m_exons),
-                "exons": ";".join(f"{a}-{b}" for a, b in m.exons),
-                "m_exons": ";".join(f"{a}-{b}" for a, b in m.m_exons),
-            }
-            for m in models.values()
-        ]
+    models_df = _cast_str_cols(
+        pd.DataFrame(
+            [
+                {
+                    "isotype": m.isotype,
+                    "gene_id": m.gene_id,
+                    "ig_class": m.ig_class,
+                    "chrom": m.chrom,
+                    "strand": m.strand,
+                    "architecture": m.architecture,
+                    "sec_3p_end": int(m.sec_3p_end),
+                    "donor_pos": -1 if m.donor_pos is None else int(m.donor_pos),
+                    "n_m_exons": len(m.m_exons),
+                    "exons": ";".join(f"{a}-{b}" for a, b in m.exons),
+                    "m_exons": ";".join(f"{a}-{b}" for a, b in m.m_exons),
+                }
+                for m in models.values()
+            ]
+        ),
+        ("isotype", "gene_id", "ig_class", "chrom", "strand", "architecture", "exons", "m_exons"),
     )
-    for col in ("isotype", "gene_id", "ig_class", "chrom", "strand", "architecture", "exons", "m_exons"):
-        models_df[col] = models_df[col].astype(pd.StringDtype())
 
     tables: dict[str, pd.DataFrame] = {
         "cell_counts": cell_counts,
@@ -822,19 +977,19 @@ def profile_igh_from_bam(  # noqa: PLR0913
         "models": models_df,
     }
     if alias_rows:
-        alias_df = pd.DataFrame(alias_rows, columns=["clone_id", "canonical_clone", "donor"])
-        for col in ("clone_id", "canonical_clone", "donor"):
-            alias_df[col] = alias_df[col].astype(pd.StringDtype())
-        tables["clone_aliases"] = alias_df
+        tables["clone_aliases"] = _cast_str_cols(
+            pd.DataFrame(alias_rows, columns=["clone_id", "canonical_clone", "donor"]),
+            ("clone_id", "canonical_clone", "donor"),
+        )
     if mol_rows is not None:
         mol_cols = [
             "cell", "umi", "isotype", "ig_class", "form", "alen",
             "cdr3_scored", "best_clone", "best_score", "second_best_score", "matched_clone",
         ]
-        mol_df = pd.DataFrame(mol_rows, columns=mol_cols)
-        for col in ("cell", "umi", "isotype", "ig_class", "form", "best_clone", "matched_clone"):
-            mol_df[col] = mol_df[col].astype(pd.StringDtype())
-        tables["molecules"] = mol_df
+        tables["molecules"] = _cast_str_cols(
+            pd.DataFrame(mol_rows, columns=mol_cols),
+            ("cell", "umi", "isotype", "ig_class", "form", "best_clone", "matched_clone"),
+        )
 
     if write:
         write_uns_payload(
@@ -849,6 +1004,7 @@ def profile_igh_from_bam(  # noqa: PLR0913
                 "min_match_score": float(min_match_score),
                 "max_cdr3_molecules_per_cell": None if max_cdr3_molecules_per_cell is None else int(max_cdr3_molecules_per_cell),
                 "min_mapq": int(min_mapq),
+                "strand": strand,
                 "store_molecules": bool(store_molecules),
                 "has_vdj_clones": vdj_clones is not None,
             },
@@ -859,6 +1015,7 @@ def profile_igh_from_bam(  # noqa: PLR0913
                 "n_molecules": int(n_total_mols),
                 "n_cdr3_matched": int(n_total_matched),
                 "n_clone_aliases": len(clone_alias_map),
+                "metrics": dict(scan_metrics),
             },
         )
     return cell_counts

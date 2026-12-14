@@ -210,5 +210,5 @@ def _assign_verdict(
             if n_compatible == 1:
                 m = best[0].model
                 tx_id, n_catalog = m.tx_id, len(m.introns)
-                n_spanned = sum(1 for s, e in m.introns if rs <= s and e <= re)
+                n_spanned = sum(1 for s, e in m.introns if rs < s and e < re)
     return status, tx_id, n_compatible, len(r_set), n_catalog, n_spanned, n_retained

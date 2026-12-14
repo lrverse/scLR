@@ -105,7 +105,10 @@ def call_igh_clones(
             )
             raise ValueError(msg)
         mol_df = payload["tables"]["molecules"].copy()
-        mol_df["matched_clone"] = mol_df["best_clone"].where(mol_df["best_score"] >= float(min_match_score), pd.NA)
+        unique_best = mol_df["second_best_score"].isna() | (mol_df["best_score"] > mol_df["second_best_score"])
+        mol_df["matched_clone"] = mol_df["best_clone"].where(
+            (mol_df["best_score"] >= float(min_match_score)) & unique_best, pd.NA
+        )
         cc = (
             mol_df.groupby(["cell", "isotype", "ig_class", "form", "matched_clone"], dropna=False, sort=False)
             .agg(n_molecules=("umi", "size"))
@@ -138,21 +141,29 @@ def call_igh_clones(
             raise ValueError(msg)
         vdj_series = target_ld.obs[clone_col]
 
-    # Resolve heavy-chain needle alias equivalence classes if recorded by profile_igh_from_bam.
-    alias_to_canon: dict[str, str] = {}
-    canon_to_display: dict[str, str] = {}
+    donor_col = payload.get("params", {}).get("donor_col")
+    has_donor = bool(donor_col) and (str(donor_col) in target_ld.obs.columns)
+    cell_to_donor: dict[str, str] = (
+        target_ld.obs[str(donor_col)].astype(str).to_dict() if has_donor else {}
+    )
+
+    # Resolve heavy-chain needle alias equivalence classes scoped by donor when donor_col is active.
+    alias_to_canon: dict[tuple[str, str], str] = {}
+    canon_to_display: dict[tuple[str, str], str] = {}
     alias_df = payload.get("tables", {}).get("clone_aliases")
     if isinstance(alias_df, pd.DataFrame) and not alias_df.empty:
-        alias_to_canon = dict(
-            zip(alias_df["clone_id"].astype(str), alias_df["canonical_clone"].astype(str), strict=False)
-        )
-        obs_counts: dict[str, int] = (
-            vdj_series.dropna().astype(str).value_counts().to_dict() if vdj_series is not None else {}
-        )
-        for canon, grp in alias_df.groupby(alias_df["canonical_clone"].astype(str), sort=False):
+        donors_col = alias_df["donor"].astype(str) if ("donor" in alias_df.columns and has_donor) else pd.Series("__all__", index=alias_df.index)
+        for d_s, cid_s, can_s in zip(donors_col, alias_df["clone_id"].astype(str), alias_df["canonical_clone"].astype(str), strict=True):
+            alias_to_canon[(d_s, cid_s)] = can_s
+        obs_counts: dict[tuple[str, str], int] = {}
+        if vdj_series is not None:
+            for c_id, val in vdj_series.dropna().items():
+                dk = cell_to_donor.get(str(c_id), "__all__") if has_donor else "__all__"
+                obs_counts[(dk, str(val))] = obs_counts.get((dk, str(val)), 0) + 1
+        for (d_s, canon), grp in alias_df.groupby([donors_col, alias_df["canonical_clone"].astype(str)], sort=False):
             cids = grp["clone_id"].astype(str).tolist()
-            best_cid = max(cids, key=lambda c: (obs_counts.get(c, 0), c == str(canon), -len(c), c))
-            canon_to_display[str(canon)] = best_cid
+            best_cid = max(cids, key=lambda c: (obs_counts.get((str(d_s), c), 0), c == str(canon), -len(c), c))
+            canon_to_display[(str(d_s), str(canon))] = best_cid
 
     # Per-cell clone calls from matched molecules.
     matched = cc[cc["matched_clone"].notna()].copy()
@@ -160,9 +171,10 @@ def call_igh_clones(
 
     by_cell_all = {str(c): g for c, g in cc.groupby("cell", sort=False)}
     by_cell_mat = {str(c): g for c, g in matched.groupby("cell", sort=False)}
-    cell_to_canon_call: dict[str, str] = {}
+    cell_to_canon_call: dict[str, tuple[str, str]] = {}
 
     for cell in sorted(by_cell_all):
+        donor_k = cell_to_donor.get(cell, "__all__") if has_donor else "__all__"
         g_all = by_cell_all[cell]
         n_total = int(g_all["n_molecules"].sum())
         n_sec = int(g_all.loc[g_all["form"] == "secreted", "n_molecules"].sum())
@@ -177,7 +189,7 @@ def call_igh_clones(
             dom_n = int(per_c.iloc[0])
             dom_frac = dom_n / n_mat
             lr_called = (n_mat >= min_molecules) and (dom_frac >= min_dominant_frac)
-            lr_clone = canon_to_display.get(dom_canon, dom_canon) if lr_called else pd.NA
+            lr_clone = canon_to_display.get((donor_k, dom_canon), dom_canon) if lr_called else pd.NA
             cls_sub = g_mat.loc[g_mat["matched_clone"] == dom_canon].dropna(subset=["ig_class"]).groupby("ig_class")["n_molecules"].sum()
             dom_class = str(cls_sub.idxmax()) if len(cls_sub) else pd.NA
         else:
@@ -199,7 +211,7 @@ def call_igh_clones(
         rescued = bool(pd.isna(vdj_val) and lr_called and in_rescue_grp)
         if pd.notna(vdj_val) and lr_called and dom_canon is not None:
             if alias_to_canon:
-                vdj_canon = alias_to_canon.get(str(vdj_val))
+                vdj_canon = alias_to_canon.get((donor_k, str(vdj_val)))
                 concordant: bool | object = (dom_canon == vdj_canon) if vdj_canon is not None else pd.NA
             else:
                 concordant = str(lr_clone) == str(vdj_val)
@@ -214,7 +226,7 @@ def call_igh_clones(
             final_clone = pd.NA
 
         if lr_called and dom_canon is not None and (pd.notna(vdj_val) or rescued or rescue_set is None):
-            cell_to_canon_call[cell] = dom_canon
+            cell_to_canon_call[cell] = (donor_k, dom_canon)
 
         call_rows.append(
             {
@@ -249,16 +261,18 @@ def call_igh_clones(
 
     if cell_to_canon_call:
         accepted = cell_calls[cell_calls["cell"].astype(str).isin(cell_to_canon_call)].copy()
-        accepted["_canon"] = accepted["cell"].astype(str).map(cell_to_canon_call)
+        accepted["_donor_k"] = accepted["cell"].astype(str).map(lambda c: cell_to_canon_call[c][0])
+        accepted["_canon"] = accepted["cell"].astype(str).map(lambda c: cell_to_canon_call[c][1])
 
         cm = matched[matched["cell"].astype(str).isin(cell_to_canon_call)].copy()
-        cm = cm[cm["matched_clone"].astype(str) == cm["cell"].astype(str).map(cell_to_canon_call)]
-        cm_by_canon = {str(k): g for k, g in cm.groupby("matched_clone", sort=False)}
+        cm["_donor_k"] = cm["cell"].astype(str).map(lambda c: cell_to_canon_call[c][0])
+        cm = cm[cm["matched_clone"].astype(str) == cm["cell"].astype(str).map(lambda c: cell_to_canon_call[c][1])]
+        cm_by_key = {(str(dk), str(ck)): g for (dk, ck), g in cm.groupby(["_donor_k", "matched_clone"], sort=False)}
 
-        for canon, g_cells in accepted.groupby("_canon", sort=False):
-            canon_s = str(canon)
-            cid_s = canon_to_display.get(canon_s, canon_s)
-            g_mol = cm_by_canon.get(canon_s)
+        for (donor_k, canon), g_cells in accepted.groupby(["_donor_k", "_canon"], sort=False):
+            donor_s, canon_s = str(donor_k), str(canon)
+            cid_s = canon_to_display.get((donor_s, canon_s), canon_s)
+            g_mol = cm_by_key.get((donor_s, canon_s))
             if g_mol is None or g_mol.empty:
                 continue
 

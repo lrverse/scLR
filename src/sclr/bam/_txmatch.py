@@ -29,8 +29,9 @@ the read.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -53,6 +54,16 @@ class TxModel:
     start: int
     end: int
     order: int
+    introns_sorted: tuple[Intron, ...] = field(default=(), repr=False, compare=False)
+    i_starts: tuple[int, ...] = field(default=(), repr=False, compare=False)
+    i_ends: tuple[int, ...] = field(default=(), repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.introns and not self.introns_sorted:
+            ordered = tuple(sorted(self.introns))
+            object.__setattr__(self, "introns_sorted", ordered)
+            object.__setattr__(self, "i_starts", tuple(s for s, _ in ordered))
+            object.__setattr__(self, "i_ends", tuple(e for _, e in ordered))
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +107,9 @@ class TxModels:
         self._j_start = junc["start"].astype(int).to_numpy() if len(junc) else np.zeros(0, dtype=int)
         self._j_end = junc["end"].astype(int).to_numpy() if len(junc) else np.zeros(0, dtype=int)
         self._j_ok = (self._j_end - self._j_start + 1) >= min_intron_size
-        self._tx2j = catalog.tx2junctions.tocsr()
+        tx2j = catalog.tx2junctions.tocsr().copy()
+        tx2j.eliminate_zeros()
+        self._tx2j = tx2j
         tx = catalog.transcripts
         self._tx_id = tx.index.astype(str).to_numpy()
         self._start = tx["start"].astype(int).to_numpy()
@@ -129,9 +142,18 @@ class TxModels:
             for i in self._rows[gene_id]:
                 cols = self._tx2j.indices[self._tx2j.indptr[i]:self._tx2j.indptr[i + 1]]
                 cols = cols[self._j_ok[cols]]
-                introns = frozenset(zip(self._j_start[cols].tolist(), self._j_end[cols].tolist(), strict=True))
-                models.append(TxModel(str(self._tx_id[i]), gene_id, introns, int(self._start[i]), int(self._end[i]),
-                                      int(i)))
+                ordered = tuple(sorted(zip(self._j_start[cols].tolist(), self._j_end[cols].tolist(), strict=True)))
+                models.append(TxModel(
+                    str(self._tx_id[i]),
+                    gene_id,
+                    frozenset(ordered),
+                    int(self._start[i]),
+                    int(self._end[i]),
+                    int(i),
+                    introns_sorted=ordered,
+                    i_starts=tuple(s for s, _ in ordered),
+                    i_ends=tuple(e for _, e in ordered),
+                ))
             self._built[gene_id] = models
         return models
 
@@ -140,32 +162,51 @@ class LocusIndex:
     """Gene loci (1-based inclusive) by chromosome, to find the genes an interval overlaps.
 
     ``genes`` is indexed by gene id with ``chrom`` / ``start`` / ``end`` and
-    ``strand``.
+    optional ``strand``.
     """
 
     def __init__(self, genes) -> None:
         chrom = genes["chrom"].astype(str).to_numpy()
         start = genes["start"].astype(int).to_numpy()
         end = genes["end"].astype(int).to_numpy()
-        strand = genes["strand"].astype(str).to_numpy()
+        strand = genes["strand"].astype(str).to_numpy() if "strand" in genes.columns else None
         ids = genes.index.astype(str).to_numpy()
-        self._by_chrom: dict[str, tuple[np.ndarray, ...]] = {}
+        self._by_chrom: dict[str, tuple[list[str], list[int], list[int], list[int], list[str] | None]] = {}
         for c in np.unique(chrom):
             idx = np.flatnonzero(chrom == c)
             idx = idx[np.argsort(start[idx], kind="stable")]
-            self._by_chrom[c] = (ids[idx], start[idx], end[idx], strand[idx])
+            ends_c = end[idx].tolist()
+            pmax: list[int] = []
+            cur = -1
+            for e in ends_c:
+                cur = max(cur, e)
+                pmax.append(cur)
+            self._by_chrom[str(c)] = (
+                ids[idx].tolist(),
+                start[idx].tolist(),
+                ends_c,
+                pmax,
+                strand[idx].tolist() if strand is not None else None,
+            )
 
     def overlapping(self, chrom: str, lo: int, hi: int, *, strand: str | None = None) -> list[tuple[str, int, int]]:
         """``(gene_id, start, end)`` of the genes whose locus overlaps ``[lo, hi]``, on ``strand`` when given."""
         entry = self._by_chrom.get(chrom)
         if entry is None:
             return []
-        ids, start, end, strands = entry
-        k = int(np.searchsorted(start, hi, side="right"))       # loci starting after hi cannot overlap
-        hit = np.flatnonzero(end[:k] >= lo)
-        if strand is not None:
-            hit = hit[strands[hit] == strand]
-        return [(str(ids[i]), int(start[i]), int(end[i])) for i in hit]
+        ids, starts, ends, pmax, strands = entry
+        k = bisect_right(starts, hi)                # loci starting after hi cannot overlap
+        j = bisect_left(pmax, lo, 0, k)             # earlier loci have max(end) < lo
+        out: list[tuple[str, int, int]] = []
+        if strand is None or strands is None:
+            for i in range(j, k):
+                if ends[i] >= lo:
+                    out.append((ids[i], starts[i], ends[i]))
+        else:
+            for i in range(j, k):
+                if ends[i] >= lo and strands[i] == strand:
+                    out.append((ids[i], starts[i], ends[i]))
+        return out
 
 
 def candidate_pool(
@@ -178,7 +219,12 @@ def candidate_pool(
     walks the read.
     """
     own = models[gene_id]
-    rivals = [m for g, _s, _e in loci.overlapping(chrom, rs, re, strand=strand) if g != gene_id for m in models[g]]
+    rivals = [
+        m
+        for g, _s, _e in loci.overlapping(chrom, rs, re, strand=strand)
+        if g != gene_id and g in models
+        for m in models[g]
+    ]
     return own + rivals if rivals else own
 
 
@@ -214,23 +260,42 @@ def evaluate_read(
         contain the read's, and on no exon of any such model) or
         ``"outside"`` (such models exist, but none spans the read's bases).
     """
-    found: list[tuple[TxModel, frozenset[Intron], frozenset[Intron]]] = []
+    if not models:
+        return ("novel_junction" if r_set else "outside"), []
+    found: list[tuple[TxModel, frozenset[Intron]]] = []
     compatible = inside_intron = False
+    unspliced = not r_set
     for m in models:
-        if not r_set <= m.introns:
+        if not unspliced and not r_set <= m.introns:
             continue
         compatible = True
         if re < m.start or rs > m.end:
             continue
-        if any(s <= rs and re <= e for s, e in m.introns):
+        introns_s = m.introns_sorted
+        if not introns_s:
+            found.append((m, frozenset()))
+            continue
+        lo = bisect_left(m.i_ends, rs)
+        hi = bisect_right(m.i_starts, re)
+        if lo >= hi:
+            found.append((m, frozenset()))
+            continue
+        retained_list: list[Intron] = []
+        in_intron = False
+        for idx in range(lo, hi):
+            iv = introns_s[idx]
+            s, e = iv
+            if unspliced and s <= rs and re <= e:
+                in_intron = True
+                break
+            if iv in r_set:
+                continue
+            if (rs < s and e < re) or (s <= rs <= e and e - rs + 1 >= min_intron_entry) or (s <= re <= e and re - s + 1 >= min_intron_entry):
+                retained_list.append(iv)
+        if in_intron:
             inside_intron = True
             continue
-        spanned = frozenset(iv for iv in m.introns if rs <= iv[0] and iv[1] <= re)
-        entered = frozenset(
-            (s, e) for s, e in m.introns
-            if (s < rs <= e and e - rs + 1 >= min_intron_entry) or (s <= re < e and re - s + 1 >= min_intron_entry)
-        )
-        found.append((m, spanned - r_set, entered))
+        found.append((m, frozenset(retained_list)))
     if not found:
         if compatible:
             return ("intronic" if inside_intron else "outside"), []
@@ -238,26 +303,25 @@ def evaluate_read(
         return ("novel_combination" if r_set <= known else "novel_junction"), []
     # a transcript covering less than half as many of the read's bases as the
     # best-covering one is not its source (a small gene or a fragment under a long read)
-    blocks = _aligned_blocks(r_set, rs, re)
-    cover = [_bases_within(blocks, m.start - TX_END_TOLERANCE, m.end + TX_END_TOLERANCE) for m, _sp, _en in found]
+    blocks = _read_spans_1based(r_set, rs, re)
+    cover = [_bases_within(blocks, m.start - TX_END_TOLERANCE, m.end + TX_END_TOLERANCE) for m, _ret in found]
     floor = max(cover) / 2
     found = [f for f, c in zip(found, cover, strict=True) if c >= floor]
-    lo = min(m.start for m, _sp, _en in found)
-    hi = max(m.end for m, _sp, _en in found)
+    lo_m = min(m.start for m, _ret in found)
+    hi_m = max(m.end for m, _ret in found)
     out = []
-    for m, spanned_retained, entered in found:
+    for m, retained in found:
         reach_lo, reach_hi = m.start - TX_END_TOLERANCE, m.end + TX_END_TOLERANCE
-        retained = spanned_retained | entered
         out.append(Candidate(
             model=m, retained=retained,
             judged=bool(r_set or retained),
-            open_left=max(rs, lo) < reach_lo,
-            open_right=min(re, hi) > reach_hi,
+            open_left=max(rs, lo_m) < reach_lo,
+            open_right=min(re, hi_m) > reach_hi,
         ))
     return "ok", out
 
 
-def _aligned_blocks(r_set: frozenset[Intron], rs: int, re: int) -> list[Intron]:
+def _read_spans_1based(r_set: frozenset[Intron], rs: int, re: int) -> list[Intron]:
     """Return the read's aligned stretches between its spliced introns, 1-based inclusive."""
     blocks, left = [], rs
     for s, e in sorted(r_set):

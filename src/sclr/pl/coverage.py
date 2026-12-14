@@ -23,8 +23,7 @@ from ggtracks import (
 )
 from lrdata import LongData
 
-from sclr.bam import aligned_blocks, require_pysam, resolve_bam_context
-from sclr.bam._io import collapse_umis, iter_gene_reads
+from sclr.bam import aligned_blocks, collapse_umis, iter_gene_reads, require_pysam, resolve_bam_context
 from sclr.pl._coords import mapper_from_gene
 from sclr.pl._utils import get_obs_column, ordered_categories
 

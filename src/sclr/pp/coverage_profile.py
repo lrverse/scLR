@@ -17,8 +17,7 @@ import numpy as np
 import pandas as pd
 from lrdata import LongData
 
-from sclr.bam import aligned_blocks, require_pysam, resolve_bam_context
-from sclr.bam._io import iter_gene_reads
+from sclr.bam import aligned_blocks, iter_gene_reads, require_pysam, resolve_bam_context
 
 
 def coverage_profile(
@@ -214,8 +213,14 @@ def _accumulate_cluster(
     hits = [0] * n
     active: list[int] = []
     nxt = 0
+    prev_lo = -1
     for _, read, cell, umi in reads:
         r_lo, r_hi = read.reference_start, read.reference_end
+        if r_lo < prev_lo:
+            # iter_gene_reads concatenates BAMs per locus; coordinate order resets at each BAM boundary.
+            active = []
+            nxt = 0
+        prev_lo = r_lo
         while nxt < n and txs[nxt].lo < r_hi:
             active.append(nxt)
             nxt += 1

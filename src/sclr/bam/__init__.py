@@ -7,9 +7,9 @@ through ``ldata.obs["raw_barcode"]``, scoped per BAM.
 
 from __future__ import annotations
 
-from sclr.bam._bc import build_bam_bc_to_cell, build_bam_bc_to_cell_from_obs
+from sclr.bam._bc import build_bam_bc_to_cell
 from sclr.bam._blocks import aligned_blocks
-from sclr.bam._io import BamHandle, iter_reads, open_bam
+from sclr.bam._io import BamHandle, collapse_umis, iter_gene_reads, iter_reads, open_bam
 from sclr.bam._pysam import require_pysam
 from sclr.bam._resolve import BamContext, resolve_bam_context
 from sclr.bam.alleles import recover_alleles_from_bam
@@ -32,13 +32,14 @@ __all__ = [
     "allelic_splicing",
     "assign_reads_to_transcripts",
     "build_bam_bc_to_cell",
-    "build_bam_bc_to_cell_from_obs",
     "classify_nascent_mature",
+    "collapse_umis",
     "collect_read_event_matrix",
     "count_allelic_junctions",
     "derive_junction_matrix",
     "extract_molecules",
     "intra_read_coupling",
+    "iter_gene_reads",
     "iter_reads",
     "open_bam",
     "profile_igh_from_bam",

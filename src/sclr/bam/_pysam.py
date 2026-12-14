@@ -9,7 +9,9 @@ def require_pysam() -> ModuleType:
     """Return the ``pysam`` module, or raise an ImportError naming the ``sclr[bam]`` extra."""
     try:
         import pysam
-    except ImportError as e:
+    except ModuleNotFoundError as e:
+        if e.name != "pysam":
+            raise
         msg = "sclr.bam requires the optional `pysam` dependency: `pip install sclr[bam]` (or `pip install pysam`)"
         raise ImportError(msg) from e
     return pysam

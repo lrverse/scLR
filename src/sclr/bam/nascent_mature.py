@@ -187,8 +187,20 @@ def classify_nascent_mature(  # noqa: PLR0913
     tx_names = list(tx_ad.var_names.astype(str))
     tx_to_idx = {t: i for i, t in enumerate(tx_names)}
     walk_list = resolve_gene_ids(cat, genes)
-    models = TxModels(cat, min_intron_size=min_intron_size, tx_ids=tx_names)
-    walk = [g for g in walk_list if g in models]
+    # Full-catalog models keep filtered isoforms and overlapping nested genes in rival competition.
+    models = TxModels(cat, min_intron_size=min_intron_size)
+    cat_tx = cat.transcripts
+    cat_tx_ids = cat_tx.index.astype(str)
+    in_mod = cat_tx_ids.isin(tx_to_idx)
+    if tx_names and not in_mod.any():
+        msg = (
+            "none of ldata.mod['transcript'].var_names match ldata.catalog.transcripts.index "
+            f"(e.g. {tx_names[:3]!r} vs {cat_tx_ids[:3].tolist()!r})"
+        )
+        raise ValueError(msg)
+    mod_genes = set(cat_tx.loc[in_mod, "gene_id"].astype(str))
+    walk = [g for g in walk_list if g in mod_genes and g in models]
+    walk_genes = cat.genes.loc[walk].sort_values(["chrom", "start"], kind="mergesort")
     loci = LocusIndex(cat.genes.loc[list(models)])
     chrom_of = cat.genes["chrom"].astype(str)
     strand_of = cat.genes["strand"].astype(str)
@@ -197,7 +209,7 @@ def classify_nascent_mature(  # noqa: PLR0913
     counted = {k: (array("i"), array("i")) for k in _LAYERS}     # (rows, cols) of every counted molecule
     metrics: dict[str, int] = defaultdict(int)
     reads = iter_gene_reads(
-        ctx, cat.genes.loc[walk], strand=strand, cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq,
+        ctx, walk_genes, strand=strand, cb_tag=cb_tag, ub_tag=ub_tag, min_mapq=min_mapq,
         drop_no_umi=True, metrics=metrics,
     )
     for gene_id, gene_reads in groupby(reads, key=itemgetter(0)):
@@ -319,13 +331,16 @@ def _emit_molecule(
         metrics["molecules_conflicting"] += 1
         return
     model, retained, unique = call
+    col = tx_to_idx.get(model.tx_id)
+    if col is None:
+        metrics["molecules_tx_not_in_modality"] += 1
+        return
     kind = "unspliced" if retained else "spliced"
-    col = tx_to_idx[model.tx_id]
     _count(counted[kind], row, col)
     metrics[f"molecules_{kind}"] += 1
     metrics["molecules_emitted"] += 1
-    # a read spanning the intron and excising it is evidence against the retention, not for it
-    end_only = bool(retained) and not any(rs <= s and e <= re and (s, e) not in r_set
+    # a read strictly spanning the intron (with flanking exon bases) without excising it
+    end_only = bool(retained) and not any(rs < s and e < re and (s, e) not in r_set
                                           for s, e in retained for r_set, rs, re, _c in reads)
     if end_only:
         metrics["molecules_unspliced_end_only"] += 1
@@ -372,7 +387,7 @@ def _molecule_retained(reads: list[_Read], cands: list[Candidate]) -> frozenset:
     votes = Counter(iv for c in cands for iv in c.retained)
     return frozenset(
         iv for iv, n in votes.items()
-        if n > sum(1 for r_set, _rs, _re, _c in reads if any(s <= iv[1] and iv[0] <= e for s, e in r_set))
+        if n > sum(1 for r_set, _rs, _re, _c in reads if iv in r_set)
     )
 
 
@@ -386,6 +401,9 @@ def _aggregate_to_gene(
     gene_ad = gene_modality(ldata) if write else gene_modality(ldata).copy()
     pos = gene_ad.var_names.get_indexer(tx_ad.var["gene_id"].astype(str))
     ok = pos >= 0
+    if tx_ad.n_vars > 0 and not ok.any():
+        msg = "none of mod['transcript'].var['gene_id'] match mod['gene'].var_names"
+        raise ValueError(msg)
     tx_to_gene = sp.csr_matrix(
         (np.ones(int(ok.sum()), dtype=np.int32), (np.flatnonzero(ok), pos[ok])),
         shape=(tx_ad.n_vars, gene_ad.n_vars), dtype=np.int32,

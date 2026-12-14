@@ -29,6 +29,6 @@ def write_pair_payload(
         "n_pairs_tested": int(n_pairs_tested),
         "n_sig_at_fdr_0_05": n_sig,
     }
-    if metrics:
+    if metrics is not None:
         summary["metrics"] = dict(metrics)
     write_uns_payload(ldata, key_added, params=params, tables={"results": df}, summary=summary)

@@ -635,7 +635,8 @@ class TestReadStrand:
         assert len(df) == 1
         row = df.iloc[0]
         assert (row["n_11"], row["n_00"]) == (0, 25)
-        assert row["p_value"] == 1.0
+        assert np.isnan(row["p_value"])
+        assert np.isnan(row["odds_ratio"])
         # unoriented reads: the antisense reads join as including both introns
         df = bam.intra_read_coupling(ld, event_types=["RI"], min_reads_per_pair=10, strand=None, write=False)
         row = df.iloc[0]
@@ -723,3 +724,48 @@ def test_reads_without_umi_are_dropped(ldata_for_coupling, coupling_bam, no_umi_
     with_empty = bam.intra_read_coupling(ldata_for_coupling, min_reads_per_pair=10, write=True)
     assert (with_empty["n_observed"] == base["n_observed"]).all()
     assert ldata_for_coupling.uns["intra_read_coupling"]["summary"]["metrics"]["reads_no_umi"] == 30
+
+
+class TestAuditRegressions:
+    def test_se_requires_both_inclusion_junctions_and_ri_rejects_short_splice(self):
+        from sclr.bam.intra_read_coupling import _STATUS_EXCL, _STATUS_INCL, _STATUS_NA, _score_event
+
+        se_spec = ("SE", {(200, 299), (400, 499)}, {(200, 499)}, None)
+        # 5'-truncated read carrying only downstream junction (400, 499) must score NA, not INCL.
+        assert _score_event(se_spec, {(400, 499)}, [(300, 400), (500, 600)]) == _STATUS_NA
+        assert _score_event(se_spec, {(200, 299), (400, 499)}, [(100, 200), (300, 400), (500, 600)]) == _STATUS_INCL
+        assert _score_event(se_spec, {(200, 499)}, [(100, 200), (500, 600)]) == _STATUS_EXCL
+
+        # RI event with intron [201, 220]: a read spliced across [200, 220) (blocks (100,200),(220,320))
+        # must NOT score INCL even if min_intron_size > 20; retained block must strictly flank both sides.
+        ri_spec = ("RI", set(), {(201, 220)}, (201, 220))
+        assert _score_event(ri_spec, set(), [(100, 200), (220, 320)]) == _STATUS_NA
+        assert _score_event(ri_spec, set(), [(200, 220)]) == _STATUS_NA
+        assert _score_event(ri_spec, set(), [(199, 221)]) == _STATUS_INCL
+
+    def test_centered_within_cell_null_detects_opposing_coupling(self):
+        from sclr.bam.intra_read_coupling import _within_cell_null
+
+        # Between-cell composition gives positive E_0[N11], while within every cell
+        # A and B are anti-correlated so pooled phi_obs ~ 0. Centered null must detect p < 0.01.
+        a_list, b_list, c_list = [], [], []
+        for c in range(10):
+            # High-A, high-B cells with strict negative within-cell coupling: (1,1)=10, (1,0)=5, (0,1)=5, (0,0)=0
+            a_list += [1] * 15 + [0] * 5
+            b_list += [1] * 10 + [0] * 5 + [1] * 5
+            c_list += [c] * 20
+        for c in range(10, 20):
+            # Low-A, low-B cells with strict negative within-cell coupling: (1,1)=0, (1,0)=5, (0,1)=5, (0,0)=10
+            a_list += [1] * 5 + [0] * 15
+            b_list += [0] * 5 + [1] * 5 + [0] * 10
+            c_list += [c] * 20
+        res = _within_cell_null(
+            a=np.asarray(a_list, dtype=bool),
+            b=np.asarray(b_list, dtype=bool),
+            cells=np.asarray(c_list, dtype=np.int64),
+            min_molecules=20,
+            n_permutations=499,
+            rng=np.random.default_rng(0),
+        )
+        assert res["phi_within_cell"] < -0.15
+        assert res["p_value_within_cell"] < 0.01

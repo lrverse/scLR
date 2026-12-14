@@ -219,6 +219,7 @@ def qc_read_length(
         ``None`` when ``show=True``.
     """
     from sclr.bam import open_bam
+    from sclr.bam._io import _SKIP_FLAGS
 
     bams = ldata.bams
     if bams is None or len(bams) == 0:
@@ -231,7 +232,7 @@ def qc_read_length(
         lengths = []
         with open_bam(str(path), cb_tag=cb_tag, ub_tag=ub_tag) as bh:
             for read in bh.af:
-                if read.mapping_quality >= min_mapq:
+                if not (read.flag & _SKIP_FLAGS) and read.mapping_quality >= min_mapq:
                     lengths.append(read.query_length)
                 if len(lengths) >= n_reads > 0:
                     break
