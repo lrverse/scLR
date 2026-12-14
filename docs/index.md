@@ -45,6 +45,7 @@ keys and the tools that consume them.
 | `apa` | polyA-site counts | `read_scalpel`, `bam.recover_apa_from_bam` |
 | `tss` / `tes` | 5′ / 3′ end-site counts | `bam.recover_tss_tes_from_bam` |
 | `editing` | edited / unedited base counts | `bam.recover_editing_from_bam` |
+| `allele` | single-molecule ref / alt / other variant counts | `bam.recover_alleles_from_bam` |
 | `gene_sr` | short-read gene counts | `attach_gene_sr`, the spatial readers |
 
 ## Layout
@@ -85,6 +86,7 @@ Optional extras, from the `scLR/` directory:
 
 ```bash
 pip install -e ".[bam]"          # BAM-derived modalities (pysam)
+pip install -e ".[immune]"       # IgH CDR3 needle matching (rapidfuzz)
 pip install -e ".[coordination]" # Leiden module detection
 pip install -e ".[spatial]"      # HSIC spatial tests (splisosm)
 pip install -e ".[mofa]"         # joint_embedding(method="mofa")

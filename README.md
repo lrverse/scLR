@@ -34,7 +34,7 @@ pip install -e ggtracks-python/
 pip install -e "scLR/[bam]"
 ```
 
-The extras, defined in `pyproject.toml`, are `bam`, `coordination`,
+The extras, defined in `pyproject.toml`, are `bam`, `immune`, `coordination`,
 `spatial`, `mofa`, `velocity` and `spliceai`; a function that needs one
 raises an `ImportError` naming it.
 
@@ -97,6 +97,7 @@ cells in the same order. The keys scLR reads and writes:
 | `apa` | polyA-site counts | `read_scalpel`, `bam.recover_apa_from_bam` |
 | `tss` / `tes` | 5′ / 3′ end-site counts | `bam.recover_tss_tes_from_bam` |
 | `editing` | edited / unedited base counts | `bam.recover_editing_from_bam` |
+| `allele` | single-molecule ref / alt / other variant counts | `bam.recover_alleles_from_bam` |
 | `gene_sr` | short-read gene counts | `attach_gene_sr`, the spatial readers |
 
 Only `gene` is assumed to exist package-wide; each tool resolves what

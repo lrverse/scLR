@@ -2,13 +2,14 @@
 
 matplotlib exports take ``show=`` (``plt.show()`` and ``None`` by default;
 ``show=False`` returns the Axes / Figure) and ``save=``. The ggtracks exports
-(``browser``, ``tracks``, ``coverage``, ``sashimi``, ``junction_arc``,
+(``allelic_browser``, ``browser``, ``tracks``, ``coverage``, ``sashimi``, ``junction_arc``,
 ``read_stack``, ``editing_track``, ``tss_arch``, ``protein_domains``,
 ``gene_body_coverage``, ``splicing_order_arrows``) return a composable
 ``ggplot`` and take only ``save=``.
 """
 
 from sclr.pl._coords import mapper_from_gene
+from sclr.pl.allelic import allelic_browser, allelic_imbalance
 from sclr.pl.apa import apa_pie, apa_volcano
 from sclr.pl.browser import browser
 from sclr.pl.coordination import coordinated_splicing_network, module_activity
@@ -64,6 +65,8 @@ from sclr.pl.variability import splicing_variability_landscape, variability_heat
 from sclr.pl.velocity import velocity_phase, velocity_stream
 
 __all__ = [
+    "allelic_browser",
+    "allelic_imbalance",
     "apa_pie",
     "apa_volcano",
     "browser",

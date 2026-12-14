@@ -6,6 +6,12 @@ to ``ldata.mod[X].uns[key_added]`` as ``{"params", "tables", "summary"}``;
 the :class:`~lrdata.TranscriptCatalog` instead and annotate it.
 """
 
+from sclr.tl.allelic import (
+    assign_allelic_clones,
+    predict_cis_splicing,
+    score_allelic_regions,
+    segment_allelic_imbalance,
+)
 from sclr.tl.apa import alt_tes_test, alt_tss_test, apa_test
 from sclr.tl.cluster_by_splicing import cluster_by_splicing
 from sclr.tl.coordinated_splicing import coordinated_features, coordinated_splicing
@@ -16,6 +22,7 @@ from sclr.tl.dsplice import dsplice
 from sclr.tl.dtu import dtu
 from sclr.tl.dtu_vs_dge import classify_dtu_vs_dge
 from sclr.tl.embed import joint_embedding
+from sclr.tl.igh import call_igh_clones
 from sclr.tl.isoform_coexpression import isoform_coexpression
 from sclr.tl.isoform_diversity import isoform_diversity
 from sclr.tl.junction_motif import score_motifs
@@ -36,6 +43,8 @@ __all__ = [
     "alt_tes_test",
     "alt_tss_test",
     "apa_test",
+    "assign_allelic_clones",
+    "call_igh_clones",
     "celltype_isoform_matrix",
     "classify_dtu_vs_dge",
     "classify_sqanti",
@@ -54,9 +63,12 @@ __all__ = [
     "isoform_velocity",
     "joint_embedding",
     "markers",
+    "predict_cis_splicing",
     "predict_productivity",
     "rbp_association",
+    "score_allelic_regions",
     "score_motifs",
+    "segment_allelic_imbalance",
     "spatial_isoform_test",
     "splicing_variability",
     "switch",

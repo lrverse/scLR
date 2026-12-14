@@ -14,7 +14,7 @@ import pytest
 from sclr import pl
 
 GRAMMAR = {
-    "browser", "coverage", "editing_track", "gene_body_coverage", "sashimi",
+    "allelic_browser", "browser", "coverage", "editing_track", "gene_body_coverage", "sashimi",
     "junction_arc", "protein_domains", "read_stack", "splicing_order_arrows",
     "tracks", "tss_arch",
 }

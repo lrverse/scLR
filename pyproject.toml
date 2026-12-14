@@ -44,6 +44,7 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=7", "pytest-cov>=4", "pysam>=0.22", "zstandard>=0.20"]
 bam = ["pysam>=0.22"]
+immune = ["rapidfuzz>=3.0"]
 coordination = ["igraph>=0.10", "leidenalg>=0.9"]
 spatial = ["splisosm>=0.1"]
 mofa = ["mofapy2>=0.7"]
@@ -59,7 +60,7 @@ doc = [
     "mkdocs-jupyter>=0.24",
 ]
 dev = [
-    "sclr[test,bam,coordination,mofa,velocity,spliceai,doc]",
+    "sclr[test,bam,immune,coordination,mofa,velocity,spliceai,doc]",
     "ruff>=0.5",
 ]
 

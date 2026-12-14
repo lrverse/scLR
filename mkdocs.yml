@@ -46,10 +46,6 @@ plugins:
   - literate-nav:
       nav_file: SUMMARY.md
   - section-index
-  - mkdocs-jupyter:
-      execute: false
-      include_source: false
-      ignore_h1_titles: true
   - mkdocstrings:
       handlers:
         python:
@@ -86,10 +82,4 @@ markdown_extensions:
 
 nav:
   - Home: index.md
-  - Tutorials:
-      - Building an .h5lr from raw matrices: tutorials/build_h5lr_tutorial.ipynb
-      - Isoform analysis walkthrough: tutorials/CBS2_tutorial.ipynb
-      - BAM-derived modalities: tutorials/BAM_tutorial.ipynb
-      - Genome-browser tracks: tutorials/tracks_grammar_tutorial.ipynb
-      - Multi-sample concat (CBS1 + CBS2): tutorials/concat_tutorial.ipynb
   - API reference: reference/
