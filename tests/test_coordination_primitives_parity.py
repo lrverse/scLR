@@ -105,7 +105,8 @@ class TestPermP:
         rng = np.random.default_rng(0)
         null = rng.normal(size=1000)
         _z, p, k, n_valid = perm_z_p(2.0, null)
-        k_oracle = int(np.sum(np.abs(null) >= 2.0))
+        mu = float(null.mean())
+        k_oracle = int(np.sum(np.abs(null - mu) >= abs(2.0 - mu) - 1e-12 * max(abs(2.0 - mu), 1.0)))
         assert k[0] == k_oracle
         assert n_valid[0] == 1000
         assert abs(p[0] - (k_oracle + 1) / 1001) < 1e-12

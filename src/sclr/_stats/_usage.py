@@ -1,6 +1,6 @@
 """Per-cell and per-gene isoform-usage summaries.
 
-Dominant transcript and its per-cell fraction, isoform entropy, the
+Dominant transcript and its per-cell fraction, sparse isoform entropy, the
 undetected-block decoder for composition layers, and the coverage gate
 that decides which genes are testable.
 """
@@ -14,11 +14,12 @@ import pandas as pd
 import scipy.sparse as sp
 from anndata import AnnData
 
-from sclr._resolvers import require_layer
+from sclr._resolvers import dense_matrix, require_layer
 
 __all__ = [
     "dominant_fraction",
     "dominant_tx_per_gene",
+    "gene_incidence",
     "gene_passes_coordination_filter",
     "isoform_entropy_per_cell_gene",
     "nan_undetected_composition",
@@ -30,7 +31,7 @@ _DOMINANT_COLS = [
 ]
 
 
-def _incidence(gene_groups: Mapping[str, np.ndarray], n_cols: int):
+def gene_incidence(gene_groups: Mapping[str, np.ndarray], n_cols: int) -> tuple[np.ndarray, sp.csr_matrix]:
     """Return ``(gene_codes, incidence)`` for the columns of a transcript matrix.
 
     ``gene_codes`` gives each column's position in ``gene_groups`` (``-1``
@@ -42,28 +43,25 @@ def _incidence(gene_groups: Mapping[str, np.ndarray], n_cols: int):
         codes[idx] = code
     cols = np.flatnonzero(codes >= 0)
     inc = sp.csr_matrix(
-        (np.ones(cols.size), (cols, codes[cols])), shape=(n_cols, len(gene_groups)),
+        (np.ones(cols.size, dtype=np.float64), (cols, codes[cols])),
+        shape=(n_cols, len(gene_groups)),
     )
     return codes, inc
 
 
-def _dense(X) -> np.ndarray:
-    return np.asarray(X.toarray() if sp.issparse(X) else X, dtype=np.float64)
-
-
 def nan_undetected_composition(
-    proportions: np.ndarray, gene_groups: Mapping[str, np.ndarray],
+    proportions, gene_groups: Mapping[str, np.ndarray],
 ) -> np.ndarray:
-    """Copy of a composition matrix with every all-zero ``(cell, gene)`` block set to NaN.
+    """Dense copy of a composition matrix with every all-zero ``(cell, gene)`` block set to NaN.
 
-    :func:`sclr.pp.normalize_proportion` writes ``0.0`` where a cell never
-    detected a gene; a block summing to exactly 0 therefore means "not
-    measured", which NaN-aware statistics must not average in as zero.
-    Blocks that sum to anything positive — a partial composition after
-    filtering, or a pseudocount layer — are left as they are. Negative
-    values (a centred layer) raise.
+    Accepts either sparse or dense input. :func:`sclr.pp.normalize_proportion`
+    writes ``0.0`` where a cell never detected a gene; a block whose finite
+    entries sum to exactly 0 therefore means "not measured", which NaN-aware
+    statistics must not average in as zero. Partial NaNs inside a detected
+    block are preserved without wiping the remaining finite entries. Negative
+    values (a centred layer) raise :class:`ValueError`.
     """
-    arr = np.array(proportions, dtype=np.float64, copy=True)
+    arr = dense_matrix(proportions, copy=True)
     n_cols = arr.shape[1]
     if np.nanmin(arr, initial=0.0) < 0.0:
         msg = (
@@ -73,11 +71,18 @@ def nan_undetected_composition(
         raise ValueError(msg)
     if not gene_groups or n_cols == 0:
         return arr
-    codes, inc = _incidence(gene_groups, n_cols)
+    codes, inc = gene_incidence(gene_groups, n_cols)
     cols = np.flatnonzero(codes >= 0)
-    block = arr[:, cols]
-    block[~(arr @ inc > 0)[:, codes[cols]]] = np.nan
-    arr[:, cols] = block
+    if cols.size == 0:
+        return arr
+    finite_sum = np.nan_to_num(arr, nan=0.0) @ inc
+    detected = finite_sum > 0.0
+    if cols.size == n_cols:
+        arr[~detected[:, codes]] = np.nan
+    else:
+        block = arr[:, cols]
+        block[~detected[:, codes[cols]]] = np.nan
+        arr[:, cols] = block
     return arr
 
 
@@ -101,7 +106,10 @@ def dominant_tx_per_gene(
             continue
         top = np.sort(p)[::-1]
         total = float(p.sum())
-        margin = float((top[0] - top[1]) / max(total, 1.0)) if p.size > 1 else float(total > 0)
+        if p.size > 1:
+            margin = float((top[0] - top[1]) / total) if total > 0.0 else 0.0
+        else:
+            margin = float(total > 0.0)
         pos = int(np.argmax(p))
         rows[g] = (str(var_names[idx[pos]]), pos, float(p[pos]), total, margin, int(p.size))
     dom = pd.DataFrame.from_dict(rows, orient="index", columns=_DOMINANT_COLS)
@@ -111,20 +119,25 @@ def dominant_tx_per_gene(
 
 def _fractions(
     X, obs_names: pd.Index, gene_groups: Mapping[str, np.ndarray], dom: pd.DataFrame,
-    min_total_count: int, genes: Sequence[str],
+    min_total_count: float, genes: Sequence[str],
 ) -> pd.DataFrame:
-    _codes, inc = _incidence(gene_groups, X.shape[1])
-    totals = X @ inc
-    totals = _dense(totals)
-    gene_pos = {g: i for i, g in enumerate(gene_groups)}
-    gi = np.array([gene_pos[g] for g in genes], dtype=np.int64)
+    genes = list(genes)
+    if not genes:
+        return pd.DataFrame(np.empty((X.shape[0], 0), dtype=np.float64), index=obs_names, columns=[])
+    sub_groups = {g: gene_groups[g] for g in genes}
+    _codes, inc = gene_incidence(sub_groups, X.shape[1])
+    tot = dense_matrix(X @ inc, copy=False)
     dom_cols = np.array(
         [gene_groups[g][int(dom.at[g, "dominant_tx_pos"])] for g in genes], dtype=np.int64,
     )
-    tot = totals[:, gi]
-    num = _dense(X[:, dom_cols]) if len(dom_cols) else np.empty((X.shape[0], 0))
-    frac = np.where(tot >= min_total_count, num / np.maximum(tot, 1.0), np.nan)
-    return pd.DataFrame(frac, index=obs_names, columns=list(genes))
+    dom_inc = sp.csr_matrix(
+        (np.ones(len(genes), dtype=np.float64), (dom_cols, np.arange(len(genes)))),
+        shape=(X.shape[1], len(genes)),
+    )
+    num = dense_matrix(X @ dom_inc, copy=False)
+    valid = np.isfinite(tot) & np.isfinite(num) & (tot >= min_total_count) & (tot > 0.0)
+    frac = np.divide(num, tot, out=np.full(tot.shape, np.nan, dtype=np.float64), where=valid)
+    return pd.DataFrame(frac, index=obs_names, columns=genes)
 
 
 def dominant_fraction(
@@ -132,7 +145,7 @@ def dominant_fraction(
     *,
     counts_layer: str | None,
     gene_groups: dict[str, np.ndarray],
-    min_total_count: int = 3,
+    min_total_count: float = 3,
     genes: Sequence[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Compute the dominant transcript of every gene and each cell's fraction of it.
@@ -140,7 +153,7 @@ def dominant_fraction(
     Returns ``(dominant_tx, fractions)``: the :func:`dominant_tx_per_gene`
     table and a cells × ``genes`` frame (default: every gene; ids without
     transcripts are dropped), NaN where the cell's gene total is below
-    ``min_total_count``.
+    ``min_total_count`` or zero.
     """
     X = require_layer(tx_ad, counts_layer, modality="transcript")
     dom = dominant_tx_per_gene(tx_ad, counts_layer=counts_layer, gene_groups=gene_groups)
@@ -153,27 +166,75 @@ def isoform_entropy_per_cell_gene(
     *,
     counts_layer: str | None,
     gene_groups: dict[str, np.ndarray],
-    min_total_count: int = 3,
+    min_total_count: float = 3,
     genes: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """Shannon entropy (nats) of isoform usage per (cell, gene); NaN below ``min_total_count``.
+    """Shannon entropy (nats) of isoform usage per (cell, gene); NaN below ``min_total_count`` or zero.
 
-    Rounded to 12 decimals, so that cells holding the same counts in a
-    different isoform order tie exactly in a rank test instead of being
-    ordered by float64 summation noise.
+    Computed sparsely in O(nnz) without densifying ``(n_cells, n_tx)``.
+    Rounded to 12 decimals, so cells holding the same counts in a different
+    isoform order tie exactly in rank tests instead of being ordered by
+    float64 summation noise.
     """
     X = require_layer(tx_ad, counts_layer, modality="transcript")
-    codes, inc = _incidence(gene_groups, X.shape[1])
-    cols = np.flatnonzero(codes >= 0)
-    X, codes, inc = _dense(X[:, cols]), codes[cols], inc[cols]
-    totals = X @ inc
-    with np.errstate(divide="ignore", invalid="ignore"):
-        p = X / totals[:, codes]
-        plogp = np.where(p > 0, p * np.log(p), 0.0)
-    H = np.round(-(plogp @ inc), 12)
-    H[totals < min_total_count] = np.nan
-    all_genes = list(gene_groups)
-    out = pd.DataFrame(H, index=tx_ad.obs_names, columns=all_genes)
+    target_genes = list(gene_groups) if genes is None else [g for g in dict.fromkeys(genes) if g in gene_groups]
+    if not target_genes:
+        cols_out = [] if genes is None else list(genes)
+        return pd.DataFrame(
+            np.full((tx_ad.n_obs, len(cols_out)), np.nan, dtype=np.float64),
+            index=tx_ad.obs_names, columns=cols_out,
+        )
+
+    sub_groups = {g: gene_groups[g] for g in target_genes}
+    codes_full, _ = gene_incidence(sub_groups, X.shape[1])
+    cols = np.flatnonzero(codes_full >= 0)
+    sub_codes = codes_full[cols]
+    n_genes = len(target_genes)
+    sub_inc = sp.csr_matrix(
+        (np.ones(cols.size, dtype=np.float64), (np.arange(cols.size), sub_codes)),
+        shape=(cols.size, n_genes),
+    )
+
+    X_slice = X[:, cols]
+    if hasattr(X_slice, "to_memory"):
+        X_slice = X_slice.to_memory()
+    if sp.issparse(X_slice):
+        X_csr = X_slice.tocsr().astype(np.float64, copy=True)
+    else:
+        X_arr = np.asarray(X_slice, dtype=np.float64)
+        X_csr = sp.csr_matrix(X_arr)
+
+    bad_mask = ~np.isfinite(X_csr.data)
+    if np.any(X_csr.data[~bad_mask] < 0.0):
+        msg = "isoform_entropy_per_cell_gene requires non-negative counts."
+        raise ValueError(msg)
+
+    nan_gene = np.zeros((tx_ad.n_obs, n_genes), dtype=bool)
+    if bad_mask.any():
+        bad_csr = sp.csr_matrix(
+            (bad_mask.astype(np.float64), X_csr.indices, X_csr.indptr),
+            shape=X_csr.shape,
+        )
+        nan_gene = dense_matrix(bad_csr @ sub_inc, copy=False) > 0.0
+        X_csr.data[bad_mask] = 0.0
+
+    X_csr.eliminate_zeros()
+    totals = dense_matrix(X_csr @ sub_inc, copy=False)
+
+    if X_csr.nnz:
+        row_ids = np.repeat(np.arange(X_csr.shape[0]), np.diff(X_csr.indptr))
+        gene_ids = sub_codes[X_csr.indices]
+        denom = totals[row_ids, gene_ids]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            p = np.where(denom > 0.0, X_csr.data / denom, 0.0)
+            plogp_data = np.where(p > 0.0, p * np.log(p), 0.0)
+        plogp = sp.csr_matrix((plogp_data, X_csr.indices, X_csr.indptr), shape=X_csr.shape)
+        H = np.round(-(dense_matrix(plogp @ sub_inc, copy=False)), 12) + 0.0
+    else:
+        H = np.zeros((tx_ad.n_obs, n_genes), dtype=np.float64)
+
+    H[(~(totals >= min_total_count)) | (totals <= 0.0) | nan_gene] = np.nan
+    out = pd.DataFrame(H, index=tx_ad.obs_names, columns=target_genes)
     return out if genes is None else out.reindex(columns=list(genes))
 
 
@@ -191,30 +252,43 @@ def gene_passes_coordination_filter(
     """Genes with enough isoforms, cells and multi-isoform cells to test.
 
     A gene passes when it has ``min_isoforms`` isoforms, of which
-    ``min_isoforms_with_enough_cells`` are each detected in
-    ``min_cells_per_isoform`` cells, a total ≥ 1 in ``min_cells_expressed``
-    cells and ≥ 2 isoforms detected in ``min_cells_multi_isoform`` cells.
-    Returns ``(gene_ids, stats)`` with ``stats`` indexed by ``gene_id``
-    (``n_isoforms``, ``n_cells_expressed``, ``n_cells_multi_isoform``,
-    ``n_qualifying_isoforms``).
+    ``min_isoforms_with_enough_cells`` are each detected (> 0) in at least
+    ``min_cells_per_isoform`` cells, at least 1 isoform detected in
+    ``min_cells_expressed`` cells, and ≥ 2 isoforms detected in
+    ``min_cells_multi_isoform`` cells. Returns ``(gene_ids, stats)`` with
+    ``stats`` indexed by ``gene_id`` (``n_isoforms``, ``n_cells_expressed``,
+    ``n_cells_multi_isoform``, ``n_qualifying_isoforms``).
     """
     X = require_layer(tx_ad, counts_layer, modality="transcript")
-    X_bin = sp.csc_matrix(sp.csc_matrix(X) > 0, dtype=np.int32)
+    if hasattr(X, "to_memory"):
+        X = X.to_memory()
+    X_csc = X.tocsc() if sp.issparse(X) else sp.csc_matrix(X)
+    X_bin = (X_csc > 0).astype(np.int32)
     cells_per_isoform = np.asarray(X_bin.sum(axis=0)).ravel()
-    rows = {}
+
+    cand_groups: dict[str, np.ndarray] = {}
+    cand_meta: list[tuple[str, int, int]] = []
     for gene_id, idx in gene_groups.items():
         if len(idx) < min_isoforms:
             continue
         n_qual = int(np.sum(cells_per_isoform[idx] >= min_cells_per_isoform))
-        isoforms_per_cell = np.asarray(X_bin[:, idx].sum(axis=1)).ravel()
-        n_expr = int(np.sum(isoforms_per_cell >= 1))
-        n_multi = int(np.sum(isoforms_per_cell >= 2))
-        if (
-            n_qual >= min_isoforms_with_enough_cells
-            and n_expr >= min_cells_expressed
-            and n_multi >= min_cells_multi_isoform
-        ):
-            rows[gene_id] = (len(idx), n_expr, n_multi, n_qual)
+        if n_qual < min_isoforms_with_enough_cells:
+            continue
+        cand_groups[gene_id] = idx
+        cand_meta.append((gene_id, len(idx), n_qual))
+
+    rows = {}
+    if cand_groups:
+        _codes, inc = gene_incidence(cand_groups, X_bin.shape[1])
+        M = (X_bin @ inc).tocsc()
+        n_expr_all = np.diff(M.indptr)
+        n_multi_all = np.asarray((M >= 2).sum(axis=0)).ravel()
+        for pos, (gene_id, n_iso, n_qual) in enumerate(cand_meta):
+            n_expr = int(n_expr_all[pos])
+            n_multi = int(n_multi_all[pos])
+            if n_expr >= min_cells_expressed and n_multi >= min_cells_multi_isoform:
+                rows[gene_id] = (n_iso, n_expr, n_multi, n_qual)
+
     stats = pd.DataFrame.from_dict(
         rows, orient="index",
         columns=["n_isoforms", "n_cells_expressed", "n_cells_multi_isoform", "n_qualifying_isoforms"],

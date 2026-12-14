@@ -21,7 +21,7 @@ from sclr._resolvers import (
     write_uns_payload,
 )
 from sclr._stats._association import pairwise_spearman_nan_aware
-from sclr._stats._usage import _incidence
+from sclr._stats._usage import gene_incidence
 
 __all__ = ["isoform_coexpression"]
 
@@ -125,7 +125,7 @@ def _isoform_proportions(
     keep = np.flatnonzero(detected >= min_cells)
     if len(keep) > max_isoforms:
         keep = keep[np.argsort(-detected[keep], kind="stable")[:max_isoforms]]
-    codes, inc = _incidence(gene_groups, counts.shape[1])
+    codes, inc = gene_incidence(gene_groups, counts.shape[1])
     totals = np.asarray(counts @ inc)[:, codes[keep]]
     prop = np.where(totals >= min_total_count, counts[:, keep] / np.maximum(totals, 1.0), np.nan)
     return pd.DataFrame(prop, index=tx_ad.obs_names, columns=tx_ad.var_names[keep].astype(str))

@@ -92,17 +92,31 @@ def wnn(  # noqa: PLR0913
     """
     if copy:
         ldata = ldata.copy()
+    modalities = list(modalities)
     if len(modalities) < 2:
-        msg = f"need at least two modalities, got {list(modalities)!r}"
+        msg = f"need at least two modalities, got {modalities!r}"
         raise ValueError(msg)
-    reps = (
-        dict.fromkeys(modalities, rep_keys) if isinstance(rep_keys, str)
-        else {m: rep_keys[m] for m in modalities}
-    )
+    if len(set(modalities)) != len(modalities):
+        msg = f"modalities must be distinct, got {modalities!r}"
+        raise ValueError(msg)
+    if isinstance(rep_keys, str):
+        reps = dict.fromkeys(modalities, rep_keys)
+    else:
+        missing_reps = [m for m in modalities if m not in rep_keys]
+        if missing_reps:
+            msg = f"rep_keys is missing entries for modalities {missing_reps!r}."
+            raise ValueError(msg)
+        reps = {m: rep_keys[m] for m in modalities}
 
     embeddings = []
     for m in modalities:
         ad = ldata.require(m)
+        if not ad.obs_names.equals(ldata.obs_names):
+            msg = (
+                f"mod[{m!r}].obs_names does not match ldata.obs_names; "
+                "align modalities before running tl.wnn."
+            )
+            raise ValueError(msg)
         key = reps[m]
         if key not in ad.obsm:
             have = sorted(map(str, ad.obsm.keys()))

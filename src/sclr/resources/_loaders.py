@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from importlib.resources import files
 from typing import Final
 
 __all__ = ["BUILTIN_RBP_LISTS", "load_rbp_list"]
-
-_RBP_DIR = Path(__file__).parent / "rbp"
 
 BUILTIN_RBP_LISTS: Final[tuple[str, ...]] = (
     "curated_splicing_human",
@@ -25,5 +23,6 @@ def load_rbp_list(name: str) -> list[str]:
     if name not in BUILTIN_RBP_LISTS:
         msg = f"Unknown RBP list {name!r}. Available: {', '.join(BUILTIN_RBP_LISTS)}."
         raise ValueError(msg)
-    lines = (line.strip() for line in (_RBP_DIR / f"{name}.txt").read_text().splitlines())
+    text = files("sclr.resources").joinpath("rbp", f"{name}.txt").read_text(encoding="utf-8")
+    lines = (line.strip() for line in text.splitlines())
     return sorted({line for line in lines if line and not line.startswith("#")})

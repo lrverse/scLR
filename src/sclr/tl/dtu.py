@@ -463,13 +463,19 @@ def _dtu_dirichlet_multinomial(
     )
     if not keep.any():
         return None
-    counts_a = np.hstack([
-        counts_a_full[:, keep], counts_a_full[:, ~keep].sum(axis=1, keepdims=True),
-    ])
-    counts_b = np.hstack([
-        counts_b_full[:, keep], counts_b_full[:, ~keep].sum(axis=1, keepdims=True),
-    ])
+    has_other = bool((~keep).any())
+    if has_other:
+        counts_a = np.hstack([
+            counts_a_full[:, keep], counts_a_full[:, ~keep].sum(axis=1, keepdims=True),
+        ])
+        counts_b = np.hstack([
+            counts_b_full[:, keep], counts_b_full[:, ~keep].sum(axis=1, keepdims=True),
+        ])
+    else:
+        counts_a = counts_a_full[:, keep]
+        counts_b = counts_b_full[:, keep]
     K_post = counts_a.shape[1]
+    n_kept = int(keep.sum())
 
     counts_a = counts_a[counts_a.sum(axis=1) > 0]
     counts_b = counts_b[counts_b.sum(axis=1) > 0]
@@ -480,14 +486,14 @@ def _dtu_dirichlet_multinomial(
     if res is None:
         return None
     stat_gene = res["statistic"]
-    p_gene = float(chi2.sf(stat_gene, df=K_post))
+    p_gene = float(res["p_value"])
 
-    delta = (res["pi_b"] - res["pi_a"])[: K_post - 1]
+    delta = (res["pi_b"] - res["pi_a"])[:n_kept]
     effect = float(delta[_most_shifted(delta)]) if delta.size else 0.0
 
     p_transcript: list[float] = []
     if K_post > 2:
-        for k in range(K_post - 1):
+        for k in range(n_kept):
             others = np.ones(K_post, dtype=bool)
             others[k] = False
             res_k = dm_lrt_pooled_vs_split(
@@ -502,7 +508,7 @@ def _dtu_dirichlet_multinomial(
 
     finite_pt = [p for p in p_transcript if not np.isnan(p)]
     p_transcript_min = float(min(finite_pt)) if finite_pt else float("nan")
-    n_tests = K_post - 1
+    n_tests = n_kept
     if n_tests > 1 and not np.isnan(p_transcript_min):
         p_transcript_min = min(p_transcript_min * n_tests, 1.0)
 

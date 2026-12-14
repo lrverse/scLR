@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import scipy.sparse as sp
 from scipy.spatial import cKDTree
 
@@ -27,12 +28,11 @@ def knn_spatial_weights(
         raise ValueError(msg)
     _, nn_idx = cKDTree(coords).query(coords, k=k + 1)
     order = np.argsort(nn_idx == np.arange(n)[:, None], axis=1, kind="stable")
-    rows = np.repeat(np.arange(n), k)
-    cols = np.take_along_axis(nn_idx, order, axis=1)[:, :k].ravel()
-    W = sp.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
-    if row_normalize:
-        W = sp.diags(1.0 / np.asarray(W.sum(axis=1)).ravel()) @ W
-    return W.tocsr()
+    cols = np.take_along_axis(nn_idx, order, axis=1)[:, :k].ravel().astype(np.int64)
+    indptr = np.arange(0, (n + 1) * k, k, dtype=np.int64)
+    val = (1.0 / k) if row_normalize else 1.0
+    data = np.full(n * k, val, dtype=np.float64)
+    return sp.csr_matrix((data, cols, indptr), shape=(n, n))
 
 
 def morans_I_permutation_p(
@@ -45,59 +45,71 @@ def morans_I_permutation_p(
     batch_size: int = 256,
     alternative: str = "two-sided",
 ) -> tuple[float, float]:
-    """``(I_obs, p_value)`` for Moran's I by permuting the observed values.
+    """``(I_obs, p_value)`` for Moran's I by permuting the observed finite values.
 
-    NaN cells are dropped from the rows and columns of ``W`` (rows are not
-    re-standardised) and stay fixed; the observed values are shuffled
-    among the remaining cells — within cluster when ``cluster_labels`` is
-    given. ``alternative="greater"`` tests positive autocorrelation only
-    and reports ``p = 1`` for ``I ≤ 0``. Fewer than 3 cells, zero
-    variance or fewer than 10 finite null draws give NaN.
+    Non-finite cells are dropped from the rows and columns of ``W`` (rows are
+    not re-standardised) and stay fixed; the remaining values are shuffled —
+    within cluster when ``cluster_labels`` is given. ``alternative="two-sided"``
+    uses the equal-tailed permutation p-value ``min(2*(min(ge, le)+1)/(B+1), 1)``
+    (matching ``esda``); ``alternative="greater"`` tests positive
+    autocorrelation (and short-circuits to ``p = 1.0`` when ``I_obs <= 0``
+    without ``cluster_labels``). Fewer than 3 cells, constant values, zero
+    weights, no permutable cluster, or fewer than 10 finite null draws give NaN.
     """
     if alternative not in ("two-sided", "greater"):
         msg = f"alternative={alternative!r}; expected 'two-sided' or 'greater'."
         raise ValueError(msg)
     x = np.asarray(x, dtype=np.float64)
-    finite = ~np.isnan(x)
+    finite = np.isfinite(x)
     n = int(finite.sum())
     if n < 3:
         return float("nan"), float("nan")
+    xv = x[finite]
+    if xv.min() == xv.max():
+        return float("nan"), float("nan")
     W_sub = W if n == x.size else W[finite][:, finite]
-    xc = x[finite] - x[finite].mean()
+    W_sub = W_sub.tocsr()
+    xc = xv - xv.mean()
     denom = float(xc @ xc)
     S0 = float(W_sub.sum())
     if denom <= 0.0 or S0 <= 0.0:
         return float("nan"), float("nan")
     scale = (n / S0) / denom
     I_obs = scale * float(xc @ (W_sub @ xc))
-    if not np.isfinite(I_obs):
+    if not np.isfinite(I_obs) or n_permutations < 10:
         return I_obs, float("nan")
+    if alternative == "greater" and cluster_labels is None and I_obs <= 0.0:
+        return I_obs, 1.0
 
     groups = None
     if cluster_labels is not None:
-        labels = np.asarray(cluster_labels)[finite]
-        groups = [idx for g in np.unique(labels) if (idx := np.flatnonzero(labels == g)).size > 1]
-    W_csc = sp.csc_matrix(W_sub)
+        lbl = pd.Series(np.asarray(cluster_labels)[finite])
+        codes, uniques = pd.factorize(lbl, use_na_sentinel=True)
+        groups = [idx for c in range(len(uniques)) if (idx := np.flatnonzero(codes == c)).size > 1]
+        if not groups:
+            return I_obs, float("nan")
+
     null = np.empty(n_permutations, dtype=np.float64)
+    P_buf = np.empty((n, min(batch_size, n_permutations)), dtype=np.float64)
     done = 0
     while done < n_permutations:
         b = min(batch_size, n_permutations - done)
-        P = np.tile(xc, (b, 1))
+        P = P_buf[:, :b]
+        P[:] = xc[:, None]
         if groups is None:
-            P = rng.permuted(P, axis=1)
+            rng.permuted(P, axis=0, out=P)
         else:
             for idx in groups:
-                P[:, idx] = rng.permuted(P[:, idx], axis=1)
-        WP = np.asarray(W_csc @ P.T)
-        null[done:done + b] = scale * np.einsum("bn,nb->b", P, WP)
+                P[idx, :] = rng.permuted(P[idx, :], axis=0)
+        WP = W_sub @ P
+        null[done:done + b] = scale * np.einsum("nb,nb->b", P, WP)
         done += b
     null = null[np.isfinite(null)]
     if null.size < 10:
         return I_obs, float("nan")
     if alternative == "greater":
-        if I_obs <= 0.0:
-            return I_obs, 1.0
         k = int(np.sum(null >= I_obs))
-    else:
-        k = int(np.sum(np.abs(null) >= abs(I_obs)))
-    return I_obs, float((k + 1) / (null.size + 1))
+        return I_obs, float((k + 1) / (null.size + 1))
+    ge = int(np.sum(null >= I_obs))
+    le = int(np.sum(null <= I_obs))
+    return I_obs, float(min(2.0 * (min(ge, le) + 1) / (null.size + 1), 1.0))

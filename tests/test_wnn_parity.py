@@ -28,21 +28,12 @@ from sclr._stats._wnn import WeightedNearestNeighbors
 # ---------------------------------------------------------------------------
 
 
-def _oracle_get_nearestneighbor(knn, neighbor=1):
-    indices, indptr, data = knn.indices, knn.indptr, knn.data
-    nn_idx = []
-    for i in range(knn.shape[0]):
-        cols = indices[indptr[i]:indptr[i + 1]]
-        rowvals = data[indptr[i]:indptr[i + 1]]
-        idx = np.argsort(rowvals)
-        nn_idx.append(cols[idx[neighbor - 1]])
-    return np.array(nn_idx)
-
-
 def _oracle_compute_bw(knn_adj, embedding, n_neighbors):
-    intersect = knn_adj.dot(knn_adj.T)
+    intersect = knn_adj.dot(knn_adj.T).tocsr()
+    deg = np.asarray(knn_adj.sum(axis=1), dtype=float).ravel()
     indices, indptr, data = intersect.indices, intersect.indptr, intersect.data
-    data = data / ((n_neighbors * 2) - data)
+    rows = np.repeat(np.arange(intersect.shape[0]), np.diff(indptr))
+    data = data / (deg[rows] + deg[indices] - data)
     bandwidth = []
     for i in range(intersect.shape[0]):
         cols = indices[indptr[i]:indptr[i + 1]]
@@ -50,15 +41,15 @@ def _oracle_compute_bw(knn_adj, embedding, n_neighbors):
         idx = np.argsort(rowvals)
         valssort = rowvals[idx]
         numinset = len(cols)
-        assert numinset > n_neighbors
-        curval = valssort[n_neighbors]
-        num = n_neighbors
+        n_i = min(n_neighbors, numinset)
+        curval = valssort[n_i - 1]
+        num = n_i
         while num < numinset and valssort[num] == curval:
             num += 1
         minjacinset = cols[idx][:num]
         euc_dist = ((embedding[minjacinset, :] - embedding[i, :]) ** 2).sum(axis=1) ** 0.5
         euc_dist_sorted = np.sort(euc_dist)[::-1]
-        bandwidth.append(np.mean(euc_dist_sorted[:n_neighbors]))
+        bandwidth.append(np.mean(euc_dist_sorted[:n_i]))
     return np.array(bandwidth)
 
 
@@ -69,17 +60,6 @@ def _oracle_compute_affinity(dist_to_predict, dist_to_nn, bw):
     denom = bw - dist_to_nn
     denom_safe = np.where(denom > 1e-12, denom, 1e-12)
     return np.exp(affinity / denom_safe)
-
-
-def _oracle_dist_from_adj(adjacency, embeddings, dist_to_nn_per_modality):
-    coo = adjacency.tocoo()
-    rows, cols = coo.row, coo.col
-    out = []
-    for emb, dist_to_nn in zip(embeddings, dist_to_nn_per_modality, strict=False):
-        a = np.sqrt(((emb[rows] - emb[cols]) ** 2).sum(axis=1)) - dist_to_nn[rows]
-        a = np.where(a == 0.0, np.nan, a)
-        out.append(sp.csr_matrix((a, (rows, cols)), shape=adjacency.shape))
-    return out
 
 
 def _oracle_select_topK(dist, n_neighbors):
@@ -111,21 +91,18 @@ class _OraclePyWNN:
         self.n_neighbors_bw = int(n_neighbors_bw)
 
         def _knn(emb, k):
-            nn = NearestNeighbors(n_neighbors=k + 1, metric="euclidean")
-            nn.fit(emb)
-            knn = nn.kneighbors_graph(emb, mode="distance")
-            knn.setdiag(0)
-            knn.eliminate_zeros()
-            return knn.tocsr()
+            nn = NearestNeighbors(n_neighbors=k, metric="euclidean").fit(emb)
+            dists, idxs = nn.kneighbors()
+            n = emb.shape[0]
+            rows = np.repeat(np.arange(n), k)
+            adj = sp.csr_matrix((np.ones(n * k, dtype=int), (rows, idxs.ravel())), shape=(n, n))
+            return dists, adj
 
-        self._knn_K = [_knn(e, self.n_neighbors) for e in self.embeddings_norm]
-        self._knn_inner = [_knn(e, self.n_neighbors_inner) for e in self.embeddings_norm]
-        self.NN_first_idx = [_oracle_get_nearestneighbor(g) for g in self._knn_K]
-        self.dist_to_nn = [
-            np.sqrt(((e - e[nn, :]) ** 2).sum(axis=1))
-            for e, nn in zip(self.embeddings_norm, self.NN_first_idx, strict=False)
-        ]
-        self.NN_adj = [(g > 0).astype(int) for g in self._knn_K]
+        res_K = [_knn(e, self.n_neighbors) for e in self.embeddings_norm]
+        res_inner = [_knn(e, self.n_neighbors_inner) for e in self.embeddings_norm]
+        self.dist_to_nn = [d[:, 0] for d, _ in res_K]
+        self.NN_adj = [adj for _, adj in res_K]
+        self._adj_inner = [adj for _, adj in res_inner]
         self.BW = []
         for adj, emb in zip(self.NN_adj, self.embeddings_norm, strict=False):
             adj_wdiag = adj.copy()
@@ -136,8 +113,8 @@ class _OraclePyWNN:
         cmap = {0: 1, 1: 0}
         affinity_ratios = []
         for i, emb in enumerate(self.embeddings_norm):
-            within_predict = self.NN_adj[i].dot(emb) / (self.n_neighbors - 1)
-            cross_predict = self.NN_adj[cmap[i]].dot(emb) / (self.n_neighbors - 1)
+            within_predict = self.NN_adj[i].dot(emb) / self.n_neighbors
+            cross_predict = self.NN_adj[cmap[i]].dot(emb) / self.n_neighbors
             within_d = np.sqrt(((emb - within_predict) ** 2).sum(axis=1))
             cross_d = np.sqrt(((emb - cross_predict) ** 2).sum(axis=1))
             within_a = _oracle_compute_affinity(within_d, self.dist_to_nn[i], self.BW[i])
@@ -148,18 +125,13 @@ class _OraclePyWNN:
 
     def compute_wnn(self):
         weights = self.compute_weights()
-        adj0 = (self._knn_inner[0] > 0).astype(int)
-        adj1 = (self._knn_inner[1] > 0).astype(int)
-        union = ((adj0 + adj1) > 0).astype(int).tocsr()
-        edge_d = _oracle_dist_from_adj(union, self.embeddings_norm, self.dist_to_nn)
-        weighted = sp.csr_matrix(union.shape, dtype=np.float64)
-        for i, d in enumerate(edge_d):
-            denom = self.BW[i] - self.dist_to_nn[i]
-            denom_safe = np.where(denom > 1e-12, denom, 1e-12)
-            scaled = sp.diags(-1.0 / denom_safe, format="csr").dot(d)
-            scaled.data = np.exp(scaled.data)
-            scaled.data[np.isnan(scaled.data)] = 1.0
-            weighted += sp.diags(weights[i]).dot(scaled)
+        union = ((self._adj_inner[0] + self._adj_inner[1]) > 0).astype(int).tocoo()
+        rows, cols = union.row, union.col
+        vals = np.zeros(len(rows), dtype=np.float64)
+        for i, emb in enumerate(self.embeddings_norm):
+            d = np.sqrt(((emb[rows] - emb[cols]) ** 2).sum(axis=1))
+            vals += weights[i][rows] * _oracle_compute_affinity(d, self.dist_to_nn[i][rows], self.BW[i][rows])
+        weighted = sp.csr_matrix((vals, (rows, cols)), shape=union.shape)
         wnn = _oracle_select_topK(weighted, n_neighbors=self.n_neighbors)
         wnn_d = wnn.copy()
         wnn_d.data = np.sqrt(np.clip((1.0 - wnn_d.data) / 2.0, 0.0, 1.0))
@@ -201,10 +173,11 @@ class TestWNNTwoModalityOracleParity:
             prod.connectivities.toarray() != 0, oracle_wnn.toarray() != 0,
         )
         np.testing.assert_allclose(
-            prod.connectivities.toarray(), oracle_wnn.toarray(), rtol=1e-9, atol=1e-9,
+            prod.connectivities.toarray(), oracle_wnn.toarray(), rtol=1e-12, atol=1e-12,
         )
+        # sqrt((1 - aff)/2) amplifies a 1-ULP (2^-53) difference at aff == 1.0 to 2^-27 ≈ 7.45e-9.
         np.testing.assert_allclose(
-            prod.distances.toarray(), oracle_dist.toarray(), rtol=1e-9, atol=1e-9,
+            prod.distances.toarray(), oracle_dist.toarray(), rtol=1e-9, atol=1e-7,
         )
 
 

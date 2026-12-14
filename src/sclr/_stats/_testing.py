@@ -8,22 +8,19 @@ from typing import NamedTuple
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-from statsmodels.stats.multitest import multipletests
+from scipy.stats import false_discovery_control
 
-from sclr._stats._association import (
-    CORR_METHODS,
-    _FixedPatternCorr,
-    corr_matrix_nan_aware,
-    label_order,
-)
+from sclr._stats._association import CORR_METHODS, FixedPatternCorr
 
 __all__ = [
+    "StratifiedDesign",
     "apply_bh_per_pair",
     "bh_fdr",
     "cell_shuffle_perm_null_cluster_aware",
     "label_permutation_delta",
     "multinomial_perm_null_cluster_aware",
     "perm_z_p",
+    "run_chunks",
     "stratified_chi2",
     "stratified_delta",
     "stratified_design",
@@ -39,17 +36,21 @@ _PERM_CHUNK = 256
 _DRAW_BATCH = 64
 
 
-def _perm_chunk_tasks(rng: np.random.Generator, n_perms: int) -> list[tuple[int, int]]:
-    """``[(seed, size), ...]`` chunk schedule for ``n_perms`` permutations."""
+def _perm_chunk_tasks(
+    rng: np.random.Generator, n_perms: int,
+) -> list[tuple[np.random.SeedSequence, int]]:
+    """``[(seed_seq, size), ...]`` chunk schedule with independent spawned streams."""
+    if n_perms <= 0:
+        return []
     n_chunks = -(-n_perms // _PERM_CHUNK)
     sizes = [_PERM_CHUNK] * (n_chunks - 1) + [n_perms - _PERM_CHUNK * (n_chunks - 1)]
-    seeds = rng.integers(0, np.iinfo(np.int64).max, size=n_chunks)
-    return [(int(s), int(sz)) for s, sz in zip(seeds, sizes, strict=False)]
+    seed_seqs = np.random.SeedSequence(int(rng.integers(0, np.iinfo(np.int64).max))).spawn(n_chunks)
+    return [(ss, int(sz)) for ss, sz in zip(seed_seqs, sizes, strict=True)]
 
 
-def _run_chunks(worker: Callable, tasks: Sequence[tuple], n_jobs: int, *args) -> list:
+def run_chunks(worker: Callable, tasks: Sequence[tuple], n_jobs: int, *args) -> list:
     """``[worker(*task, *args) for task in tasks]``, over joblib processes when ``n_jobs != 1``."""
-    if n_jobs is None or n_jobs == 1:
+    if n_jobs is None or n_jobs == 1 or len(tasks) <= 1:
         return [worker(*task, *args) for task in tasks]
     from joblib import Parallel, delayed
 
@@ -57,43 +58,50 @@ def _run_chunks(worker: Callable, tasks: Sequence[tuple], n_jobs: int, *args) ->
 
 
 def _multinomial_null_chunk(
-    seed: int, size: int, plan: list, n_cells: int, n_candidates: int,
-    pair_rows: np.ndarray, pair_cols: np.ndarray, min_shared: int,
+    seed: np.random.SeedSequence,
+    size: int,
+    finite: np.ndarray,
+    rows_all: np.ndarray,
+    cols_all: np.ndarray,
+    vt_all: np.ndarray,
+    p_all: np.ndarray,
+    pair_rows: np.ndarray,
+    pair_cols: np.ndarray,
+    min_shared: int,
 ) -> np.ndarray:
     """``(n_pairs, size)`` draws of the Multinomial null for one chunk."""
     rng = np.random.default_rng(seed)
-    finite = np.zeros((n_cells, n_candidates), dtype=bool)
-    for gi, (valid_idx, _vt, _groups) in enumerate(plan):
-        finite[valid_idx, gi] = True
-    cache = _FixedPatternCorr(finite, min_shared=min_shared)
-    template = np.where(finite, 0.0, np.nan)
-    frac_mat = np.empty((n_cells, n_candidates), dtype=np.float64, order="F")
+    cache = FixedPatternCorr(finite, min_shared=min_shared)
+    frac_mat = np.full(finite.shape, np.nan, dtype=np.float64, order="F")
     null_block = np.full((len(pair_rows), size), np.nan, dtype=np.float64)
     for p in range(size):
-        frac_mat[:] = template
-        for gi, (valid_idx, vt, groups) in enumerate(plan):
-            vf = np.empty(len(vt), dtype=np.float64)
-            for rel, p_dom in groups:
-                vf[rel] = rng.binomial(vt[rel], p_dom) / vt[rel]
-            frac_mat[valid_idx, gi] = vf
+        if rows_all.size:
+            frac_mat[rows_all, cols_all] = rng.binomial(vt_all, p_all) / vt_all
         null_block[:, p] = cache.corr(frac_mat)[pair_rows, pair_cols]
     return null_block
 
 
 def _cell_shuffle_null_chunk(
-    seed: int, size: int, arr: np.ndarray, cluster_rows: list,
-    pair_rows: np.ndarray, pair_cols: np.ndarray, known: np.ndarray,
-    min_shared: int, corr_method: str,
+    seed: np.random.SeedSequence,
+    size: int,
+    arr: np.ndarray,
+    finite: np.ndarray,
+    buckets: list[tuple[int, np.ndarray]],
+    pair_rows: np.ndarray,
+    pair_cols: np.ndarray,
+    known: np.ndarray,
+    min_shared: int,
+    corr_method: str,
 ) -> np.ndarray:
-    """``(n_pairs, size)`` draws of the cell-shuffle null for one chunk."""
+    """``(n_pairs, size)`` draws of the finite-conditioned cell-shuffle null for one chunk."""
     rng = np.random.default_rng(seed)
+    cache = FixedPatternCorr(finite, min_shared=min_shared, method=corr_method)
     null_block = np.full((len(pair_rows), size), np.nan, dtype=np.float64)
     for p in range(size):
         shuf = arr.copy()
-        for rows in cluster_rows:
-            if rows.size > 1:
-                shuf[rows, :] = rng.permuted(arr[rows, :], axis=0)
-        r_mat, _ = corr_matrix_nan_aware(shuf, min_shared=min_shared, method=corr_method)
+        for col, fin_rows in buckets:
+            shuf[fin_rows, col] = rng.permuted(arr[fin_rows, col])
+        r_mat = cache.corr(shuf)
         vals = r_mat[pair_rows, pair_cols]
         vals[~known] = np.nan
         null_block[:, p] = vals
@@ -129,46 +137,74 @@ def multinomial_perm_null_cluster_aware(  # noqa: PLR0913
     valid cells and for unlabelled cells). Only the dominant component is
     needed, whose marginal is exactly ``Binomial(total, p[dom])``, so
     that is what is drawn. Cells with a gene total below ``min_count``
-    are NaN for that gene.
+    (or ``<= 0``) are NaN for that gene.
 
     Returns an ``(n_pairs, n_perms)`` array of null Spearman values, NaN
     where a pair fell below ``min_shared`` cells. The result depends on
     ``rng`` and ``n_perms`` only, never on ``n_jobs``.
     """
     n_cells = X.shape[0]
+    n_candidates = len(candidates)
+    if n_perms <= 0 or not pair_keys or n_candidates == 0:
+        return np.full((len(pair_keys), max(n_perms, 0)), np.nan, dtype=np.float64)
+
     if cluster_labels is None:
-        clusters, cell_cluster = [], None
+        cl_codes = None
+        n_cl = 0
     else:
-        clusters = label_order(cluster_labels)
-        cell_cluster = cluster_labels.astype(str).to_numpy(dtype=object)
-        cell_cluster[cluster_labels.isna().to_numpy()] = ""
-    plan = []
-    for g in candidates:
-        c = np.asarray(X[:, gene_groups[g]], dtype=np.float64)
-        totals = c.sum(axis=1).astype(np.int64)
-        valid_idx = np.flatnonzero(totals >= min_count)
+        if len(cluster_labels) != n_cells:
+            msg = f"cluster_labels length {len(cluster_labels)} != X rows {n_cells}."
+            raise ValueError(msg)
+        cl_codes, uniques = pd.factorize(cluster_labels, use_na_sentinel=True)
+        n_cl = len(uniques)
+
+    finite = np.zeros((n_cells, n_candidates), dtype=bool)
+    rows_parts: list[np.ndarray] = []
+    cols_parts: list[np.ndarray] = []
+    vt_parts: list[np.ndarray] = []
+    p_parts: list[np.ndarray] = []
+
+    for gi, g in enumerate(candidates):
+        sub = X[:, gene_groups[g]]
+        c = sub.toarray().astype(np.float64, copy=False) if sp.issparse(sub) else np.asarray(sub, dtype=np.float64)
+        totals = np.rint(c.sum(axis=1)).astype(np.int64)
+        valid_idx = np.flatnonzero((totals >= min_count) & (totals > 0))
+        if valid_idx.size == 0:
+            continue
+        finite[valid_idx, gi] = True
         dom = int(dominant_idx[g])
         p_global = _dominant_p(c, dom)
-        groups: list[tuple[np.ndarray, float]] = []
-        if cell_cluster is None:
-            groups.append((np.arange(len(valid_idx)), p_global))
-        else:
-            valid_cl = cell_cluster[valid_idx]
-            for cl in [*clusters, ""]:
+        p_vec = np.full(valid_idx.size, p_global, dtype=np.float64)
+        if cl_codes is not None:
+            valid_cl = cl_codes[valid_idx]
+            for cl in range(n_cl):
                 rel = np.flatnonzero(valid_cl == cl)
-                if rel.size:
-                    big = cl != "" and rel.size >= min_cells_per_cluster
-                    groups.append((rel, _dominant_p(c[valid_idx[rel]], dom) if big else p_global))
-        plan.append((valid_idx, totals[valid_idx], groups))
+                if rel.size >= min_cells_per_cluster:
+                    p_vec[rel] = _dominant_p(c[valid_idx[rel]], dom)
+        rows_parts.append(valid_idx.astype(np.int32))
+        cols_parts.append(np.full(valid_idx.size, gi, dtype=np.int32))
+        vt_parts.append(totals[valid_idx])
+        p_parts.append(p_vec)
+
+    if rows_parts:
+        rows_all = np.concatenate(rows_parts)
+        cols_all = np.concatenate(cols_parts)
+        vt_all = np.concatenate(vt_parts)
+        p_all = np.concatenate(p_parts)
+    else:
+        rows_all = np.empty(0, dtype=np.int32)
+        cols_all = np.empty(0, dtype=np.int32)
+        vt_all = np.empty(0, dtype=np.int64)
+        p_all = np.empty(0, dtype=np.float64)
 
     cand_pos = {g: i for i, g in enumerate(candidates)}
     pair_rows = np.array([cand_pos[a] for a, _ in pair_keys], dtype=np.int64)
     pair_cols = np.array([cand_pos[b] for _, b in pair_keys], dtype=np.int64)
-    if n_perms <= 0:
-        return np.full((len(pair_keys), 0), np.nan, dtype=np.float64)
-    blocks = _run_chunks(
-        _multinomial_null_chunk, _perm_chunk_tasks(rng, n_perms), n_jobs,
-        plan, n_cells, len(candidates), pair_rows, pair_cols, min_shared,
+    blocks = run_chunks(
+        _multinomial_null_chunk,
+        _perm_chunk_tasks(rng, n_perms),
+        n_jobs,
+        finite, rows_all, cols_all, vt_all, p_all, pair_rows, pair_cols, min_shared,
     )
     return np.concatenate(blocks, axis=1)
 
@@ -186,31 +222,53 @@ def cell_shuffle_perm_null_cluster_aware(
 ) -> np.ndarray:
     """Within-cluster cell-shuffle null for a bounded-ratio feature matrix.
 
-    Each feature's values are permuted independently among the cells of
-    each cluster, which breaks cross-feature association while keeping
-    every feature's per-cluster marginal. Returns an ``(n_pairs,
-    n_perms)`` array, NaN where a pair fell below ``min_shared`` cells or
-    names a feature outside the matrix; independent of ``n_jobs``.
+    Conditioned on each feature's observed finite support, finite values are
+    permuted independently among the detected cells of each cluster. This
+    breaks cross-feature association while preserving per-cluster marginals
+    and exact pairwise detection overlap (``n_shared``). Unlabelled (NaN)
+    cells are left fixed rather than pooled into a synthetic cluster.
+    Returns an ``(n_pairs, n_perms)`` array, NaN where a pair fell below
+    ``min_shared`` cells or names a feature outside the matrix; independent
+    of ``n_jobs``.
     """
     if corr_method not in CORR_METHODS:
         msg = f"corr_method={corr_method!r}; expected one of {list(CORR_METHODS)}."
         raise ValueError(msg)
+    if n_perms <= 0 or not pair_keys or feature_matrix.shape[1] == 0:
+        return np.full((len(pair_keys), max(n_perms, 0)), np.nan, dtype=np.float64)
+
     cells = feature_matrix.index
-    codes = (
-        np.zeros(len(cells), dtype=int) if cluster_labels is None
-        else pd.Categorical(cluster_labels.reindex(cells).astype(str)).codes
-    )
-    cluster_rows = [np.flatnonzero(codes == c) for c in np.unique(codes)]
+    if cluster_labels is None:
+        codes = np.zeros(len(cells), dtype=np.int64)
+        cluster_ids = [0]
+    else:
+        reindexed = cluster_labels.reindex(cells)
+        codes, uniques = pd.factorize(reindexed, use_na_sentinel=True)
+        cluster_ids = list(range(len(uniques)))
+
     arr = feature_matrix.to_numpy(dtype=np.float64)
+    finite = np.isfinite(arr)
+    buckets: list[tuple[int, np.ndarray]] = []
+    for cl in cluster_ids:
+        rows = np.flatnonzero(codes == cl)
+        if rows.size <= 1:
+            continue
+        for col in range(arr.shape[1]):
+            fin_rows = rows[finite[rows, col]]
+            if fin_rows.size > 1:
+                buckets.append((col, fin_rows))
+
     feat_index = {c: i for i, c in enumerate(feature_matrix.columns)}
     known = np.array([a in feat_index and b in feat_index for a, b in pair_keys], dtype=bool)
+    if not known.any():
+        return np.full((len(pair_keys), n_perms), np.nan, dtype=np.float64)
     pair_rows = np.array([feat_index.get(a, 0) for a, _ in pair_keys], dtype=np.int64)
     pair_cols = np.array([feat_index.get(b, 0) for _, b in pair_keys], dtype=np.int64)
-    if n_perms <= 0:
-        return np.full((len(pair_keys), 0), np.nan, dtype=np.float64)
-    blocks = _run_chunks(
-        _cell_shuffle_null_chunk, _perm_chunk_tasks(rng, n_perms), n_jobs,
-        arr, cluster_rows, pair_rows, pair_cols, known, min_shared, corr_method,
+    blocks = run_chunks(
+        _cell_shuffle_null_chunk,
+        _perm_chunk_tasks(rng, n_perms),
+        n_jobs,
+        arr, finite, buckets, pair_rows, pair_cols, known, min_shared, corr_method,
     )
     return np.concatenate(blocks, axis=1)
 
@@ -218,23 +276,27 @@ def cell_shuffle_perm_null_cluster_aware(
 def perm_z_p(
     r_obs: np.ndarray, null: np.ndarray, *, min_valid: int = 10,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Per-row z-score and two-sided permutation p from an ``(n, n_perms)`` null.
+    """Per-row z-score and centered two-sided permutation p from an ``(n, n_perms)`` null.
 
-    ``z = (r_obs − mean) / std`` over the finite draws and ``p = (k + 1) /
-    (n_valid + 1)`` with ``k`` the draws at least as extreme as
-    ``|r_obs|``. Returns ``(z, p, k, n_valid)``; rows with fewer than
-    ``min_valid`` finite draws are NaN with ``k = 0``.
+    ``z = (r_obs - mean) / std`` over the finite draws and ``p = (k + 1) /
+    (n_valid + 1)`` with ``k`` the finite draws satisfying
+    ``|null - mean| >= |r_obs - mean|`` (preserving two-sided power when a
+    cluster-aware null has nonzero mean). Rows with fewer than ``min_valid``
+    finite draws or a non-finite ``r_obs`` are NaN with ``k = 0``.
     """
     r_obs = np.atleast_1d(np.asarray(r_obs, dtype=np.float64))
     null = np.atleast_2d(np.asarray(null, dtype=np.float64))
     finite = np.isfinite(null)
     n_valid = finite.sum(axis=1)
-    ok = n_valid >= min_valid
+    ok = (n_valid >= min_valid) & np.isfinite(r_obs)
     filled = np.where(finite, null, 0.0)
     denom = np.maximum(n_valid, 1)
     mu = filled.sum(axis=1) / denom
     sigma = np.sqrt((np.where(finite, filled - mu[:, None], 0.0) ** 2).sum(axis=1) / denom)
-    k = np.where(ok, (np.abs(null) >= np.abs(r_obs)[:, None]).sum(axis=1), 0)
+    dev_obs = np.where(ok, np.abs(r_obs - mu), np.nan)
+    tol = 1e-12 * np.maximum(dev_obs, 1.0)
+    extreme = finite & (np.abs(filled - mu[:, None]) >= (dev_obs - tol)[:, None])
+    k = np.where(ok, extreme.sum(axis=1), 0)
     with np.errstate(invalid="ignore", divide="ignore"):
         z = np.where(ok & (sigma > 1e-10), (r_obs - mu) / sigma, np.nan)
     p = np.where(ok, (k + 1) / (n_valid + 1), np.nan)
@@ -249,15 +311,15 @@ def label_permutation_delta(
     n_perms: int,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """``fn(perm_b) − fn(perm_a)`` over ``n_perms`` label permutations; draws where ``fn`` returns ``None`` are dropped."""
+    """``fn(perm_b) − fn(perm_a)`` over ``n_perms`` label permutations; non-finite/None draws are dropped."""
     combined = np.vstack([counts_a, counts_b])
     n_a = counts_a.shape[0]
     out = []
     for _ in range(n_perms):
         idx = rng.permutation(len(combined))
         ra, rb = fn(combined[idx[:n_a]]), fn(combined[idx[n_a:]])
-        if ra is not None and rb is not None:
-            out.append(rb - ra)
+        if ra is not None and rb is not None and np.isfinite(ra) and np.isfinite(rb):
+            out.append(float(rb) - float(ra))
     return np.asarray(out, dtype=np.float64)
 
 
@@ -281,16 +343,25 @@ def stratified_design(counts: sp.csr_matrix, gene_of_tx: np.ndarray, codes: np.n
     """Build the :class:`StratifiedDesign` of non-negative ``counts`` (cells × transcripts).
 
     ``gene_of_tx`` numbers the genes 0, 1, … along the columns, which run
-    gene by gene, and every gene holds a molecule; ``codes`` are integer
-    stratum codes per cell.
+    gene by gene, and every gene holds at least one molecule; ``codes`` are
+    integer stratum codes per cell.
     """
     n_cells, n_tx = counts.shape
-    n_genes, n_strata = gene_of_tx[-1] + 1, codes.max() + 1
+    if n_cells == 0 or n_tx == 0:
+        msg = f"stratified_design requires non-empty counts; got shape {counts.shape}."
+        raise ValueError(msg)
+    gene_of_tx = np.asarray(gene_of_tx, dtype=np.int64)
+    codes = np.asarray(codes, dtype=np.int64)
+    n_genes = int(gene_of_tx[-1]) + 1
+    n_strata = int(codes.max()) + 1
     gene_columns = sp.csr_matrix((np.ones(n_tx), (np.arange(n_tx), gene_of_tx)), shape=(n_tx, n_genes))
     per_cell = counts @ gene_columns
     per_cell.eliminate_zeros()
     per_cell = per_cell.tocoo()
     keys, gene_stratum = np.unique(per_cell.col.astype(np.int64) * n_strata + codes[per_cell.row], return_inverse=True)
+    if np.unique(keys // n_strata).size != n_genes:
+        msg = "stratified_design requires every gene to have at least one non-zero molecule."
+        raise ValueError(msg)
     molecules = sp.csr_matrix((per_cell.data, (gene_stratum, per_cell.row)), shape=(len(keys), n_cells))
     n_stratum = np.asarray(molecules.sum(axis=1))
     stratum_rows = sp.csr_matrix((np.ones(n_cells), (codes, np.arange(n_cells))), shape=(n_strata, n_cells))
@@ -308,20 +379,22 @@ def stratified_design(counts: sp.csr_matrix, gene_of_tx: np.ndarray, codes: np.n
 
 
 def stratified_chi2(labels: np.ndarray, design: StratifiedDesign) -> np.ndarray:
-    """Stratified χ² per gene (rows) for each row of ``labels`` (draws × cells, True = group b).
+    """Pearson-style stratified score statistic per gene (rows) for each row of ``labels`` (draws × cells, True = group b).
 
-    Σ_k (Σ_s D_sk)² / Σ_s V_sk, with D_sk a stratum's group-b count of
+    Σ_k (Σ_s D_sk)² / Σ_s W_sk, with D_sk a stratum's group-b count of
     transcript ``k`` minus its expectation ``n_bs π_sk`` and
-    ``V_sk = π_sk n_as n_bs / n_s`` its variance: the Pearson χ², without
-    Yates' correction, when there is one stratum. Sparse products only, so
-    the cost does not depend on a BLAS thread pool.
+    ``W_sk = π_sk n_as n_bs / n_s``: equals Pearson's χ² (without Yates'
+    correction) when there is one stratum. Computes ``n_as`` directly from
+    ``1 − b`` so single-group strata stay bit-exact zero even on fractional
+    counts.
     """
     out = np.empty((len(design.tx_starts), len(labels)))
     for start in range(0, len(labels), _DRAW_BATCH):
         b = np.ascontiguousarray(labels[start:start + _DRAW_BATCH].T, dtype=np.float64)
         dev = design.residual @ b
         n_b = design.molecules @ b
-        var = design.weight @ (n_b * (design.n_stratum - n_b))
+        n_a = design.molecules @ (1.0 - b)
+        var = design.weight @ (n_b * n_a)
         terms = np.divide(dev * dev, var, out=np.zeros_like(dev), where=var > 0)
         out[:, start:start + _DRAW_BATCH] = np.add.reduceat(terms, design.tx_starts, axis=0)
     return out
@@ -332,14 +405,16 @@ def stratified_delta(labels: np.ndarray, design: StratifiedDesign) -> tuple[np.n
 
     Δπ is Σ_s D_sk / Σ_s w_s with the Mantel–Haenszel weights
     ``w_s = n_as n_bs / n_s``: the weighted mean over strata of group b's
-    share minus group a's. The support is the number of strata holding
-    molecules of both groups and of their cells with molecules; Δπ is NaN
-    for a gene with no such stratum.
+    share minus group a's. Computes ``n_as`` directly from ``1 − b`` so
+    single-group strata never leak floating-point rounding dust. The support
+    is the number of strata holding molecules of both groups and of their
+    cells with molecules; Δπ is NaN for a gene with no such stratum.
     """
     b = labels.astype(np.float64)
     n_b = design.molecules @ b
+    n_a = design.molecules @ (1.0 - b)
     n_stratum = design.n_stratum[:, 0]
-    weight = n_b * (n_stratum - n_b) / n_stratum
+    weight = (n_b * n_a) / n_stratum
     both = weight > 0
     n_tx = np.diff(np.r_[design.tx_starts, design.residual.shape[0]])
     gene_weight = np.repeat(np.add.reduceat(weight, design.stratum_starts), n_tx)
@@ -353,11 +428,23 @@ def stratified_delta(labels: np.ndarray, design: StratifiedDesign) -> tuple[np.n
 def _within_stratum_permutations(
     codes: np.ndarray, labels: np.ndarray, size: int, rng: np.random.Generator,
 ) -> np.ndarray:
-    """``(size, n)`` draws of ``labels``, each permuted among the cells sharing a stratum code (integers ≥ 0)."""
-    order = np.argsort(codes + rng.random((size, len(codes))), axis=1)
-    by_stratum = labels[np.argsort(codes, kind="stable")]
-    out = np.empty((size, len(codes)), dtype=labels.dtype)
-    np.put_along_axis(out, order, np.broadcast_to(by_stratum, out.shape), axis=1)
+    """``(size, n)`` draws of ``labels``, each permuted strictly within its integer stratum."""
+    codes = np.asarray(codes)
+    labels = np.asarray(labels)
+    n = len(codes)
+    if size == 0 or n == 0:
+        return np.empty((size, n), dtype=labels.dtype)
+    perm_order = np.argsort(codes, kind="stable")
+    sorted_codes = codes[perm_order]
+    splits = np.flatnonzero(np.diff(sorted_codes)) + 1
+    starts = np.r_[0, splits]
+    ends = np.r_[splits, n]
+    buf = np.broadcast_to(labels[perm_order], (size, n)).copy()
+    for a, b in zip(starts, ends, strict=True):
+        if b - a > 1:
+            buf[:, a:b] = rng.permuted(buf[:, a:b], axis=1)
+    out = np.empty_like(buf)
+    out[:, perm_order] = buf
     return out
 
 
@@ -381,28 +468,35 @@ def stratified_permutation_p(
 
     ``stat(draws, data)`` maps an ``(n_draws, n_cells)`` label matrix to an
     ``(n_items, n_draws)`` matrix of statistics, ``t_obs`` holds the
-    observed ones and ``P = (1 + #draws ≥ t_obs) / (1 + n_perms)``.
-    ``codes`` are integer stratum codes per cell. Independent of ``n_jobs``;
-    keep ``data`` to a few large arrays, which the worker processes map
-    instead of receiving a copy per chunk.
+    observed ones and ``P = (1 + #draws ≥ t_obs) / (1 + n_perms)`` (NaN where
+    ``t_obs`` is non-finite). ``codes`` are integer stratum codes per cell.
+    Independent of ``n_jobs``.
     """
+    if n_perms < 0:
+        msg = f"n_perms must be >= 0 (got {n_perms})."
+        raise ValueError(msg)
     t_obs = np.asarray(t_obs, dtype=np.float64)
-    floor = t_obs - 1e-9 * np.maximum(t_obs, 1.0)
+    finite_obs = np.isfinite(t_obs)
+    floor = t_obs - 1e-9 * np.maximum(np.abs(t_obs), 1.0)
     exceedances = sum(
-        _run_chunks(
-            _stratified_exceedance_chunk, _perm_chunk_tasks(rng, n_perms), n_jobs,
+        run_chunks(
+            _stratified_exceedance_chunk,
+            _perm_chunk_tasks(rng, n_perms),
+            n_jobs,
             stat, data, floor, codes, labels,
         ),
         np.zeros(len(t_obs), dtype=np.int64),
     )
-    return (1 + exceedances) / (1 + n_perms)
+    p = (1 + exceedances) / (1 + n_perms)
+    return np.where(finite_obs, p, np.nan)
 
 
 def bh_fdr(p_values: np.ndarray, *, mask: np.ndarray | None = None) -> np.ndarray:
     """Benjamini-Hochberg adjusted p-values.
 
     NaN entries, and positions where ``mask`` is False, are left out of
-    the correction and returned as NaN.
+    the correction and returned as NaN. Non-NaN p-values outside ``[0, 1]``
+    raise :class:`ValueError`.
     """
     p = np.asarray(p_values, dtype=np.float64)
     eligible = ~np.isnan(p)
@@ -414,7 +508,7 @@ def bh_fdr(p_values: np.ndarray, *, mask: np.ndarray | None = None) -> np.ndarra
         eligible &= mask
     out = np.full_like(p, np.nan)
     if eligible.any():
-        out[eligible] = multipletests(p[eligible], method="fdr_bh")[1]
+        out[eligible] = false_discovery_control(p[eligible], method="bh")
     return out
 
 
@@ -427,7 +521,9 @@ def apply_bh_per_pair(
 ) -> pd.DataFrame:
     """:func:`bh_fdr` within each ``pair_cols`` stratum; returns a copy with ``out_col``."""
     df = df.copy()
-    df[out_col] = np.nan
-    for _, sub in df.groupby(list(pair_cols), sort=False):
-        df.loc[sub.index, out_col] = bh_fdr(sub[p_col].to_numpy())
+    out = np.full(len(df), np.nan, dtype=np.float64)
+    p_all = df[p_col].to_numpy(dtype=np.float64, na_value=np.nan)
+    for pos in df.groupby(list(pair_cols), sort=False, observed=True).indices.values():
+        out[pos] = bh_fdr(p_all[pos])
+    df[out_col] = out
     return df

@@ -15,7 +15,7 @@ import pandas as pd
 import pytest
 
 from sclr._stats._association import (
-    _FixedPatternCorr,
+    FixedPatternCorr,
     corr_matrix_nan_aware,
 )
 from sclr._stats._testing import (
@@ -169,7 +169,7 @@ class TestFixedPatternCorr:
         for j in range(7):
             arr[rng.choice(200, size=20 + 10 * j, replace=False), j] = np.nan
         arr[:, 7] = np.nan
-        cache = _FixedPatternCorr(
+        cache = FixedPatternCorr(
             np.isfinite(arr), min_shared=30, method=method)
         r_ref, ns_ref = corr_matrix_nan_aware(
             arr, min_shared=30, method=method)

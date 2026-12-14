@@ -27,7 +27,7 @@ from sclr._resolvers import (
     write_uns_payload,
 )
 from sclr._stats._spatial import knn_spatial_weights, morans_I_permutation_p
-from sclr._stats._testing import _run_chunks, bh_fdr
+from sclr._stats._testing import bh_fdr, run_chunks
 from sclr._stats._usage import dominant_fraction
 
 __all__ = ["spatial_isoform_test"]
@@ -270,7 +270,7 @@ def _run_moran(
     n_chunks = 1 if n_workers == 1 else max(1, min(len(ids), n_workers * 4))
     bounds = np.linspace(0, len(ids), n_chunks + 1).astype(int)
     tasks = [(ids[a:b], X[:, a:b], seeds[a:b]) for a, b in itertools.pairwise(bounds) if b > a]
-    rows = [r for part in _run_chunks(_moran_chunk, tasks, n_workers, kw) for r in part]
+    rows = [r for part in run_chunks(_moran_chunk, tasks, n_workers, kw) for r in part]
     return pd.DataFrame(rows, columns=_COLS)
 
 

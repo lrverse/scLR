@@ -50,7 +50,7 @@ def isoform_state(
     gene = gene_modality(ldata)
     resolve_counts_matrix(
         tx, counts_layer, require_nonnegative_int=True,
-        allow_fractional=allow_fractional_counts,
+        allow_fractional=allow_fractional_counts, sparse=True,
     )
     gene_groups = resolve_gene_groups(tx)
     dominant_tx = dominant_tx_per_gene(tx, counts_layer=counts_layer, gene_groups=gene_groups)
