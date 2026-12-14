@@ -35,14 +35,29 @@ def _gene_transcripts(ldata: LongData, ad, gene: str, transcripts) -> list[str]:
     return tx_ids
 
 
+def _resolve_spatial_coords(ldata: LongData, src, spatial_key: str) -> np.ndarray:
+    for owner in (src, ldata, ldata.require("gene")):
+        if spatial_key in owner.obsm:
+            return np.asarray(owner.obsm[spatial_key], dtype=float)
+    msg = f"spatial_key={spatial_key!r} not found in mod['transcript'].obsm, ldata.obsm or mod['gene'].obsm."
+    raise KeyError(msg)
+
+
 def _overlay_image(ax: Axes, spatial_uns, *, alpha: float = 0.5) -> None:
-    """Draw the first ``hires`` / ``lowres`` tissue image of ``uns['spatial']`` under ``ax``."""
+    """Draw the first ``hires`` / ``lowres`` tissue image of ``uns['spatial']`` scaled to fullres coords."""
     for block in (spatial_uns or {}).values():
-        images = block.get("images", {}) if isinstance(block, dict) else {}
-        img = images.get("hires", images.get("lowres"))
-        if img is not None:
-            ax.imshow(img, alpha=alpha, zorder=0)
-            return
+        if not isinstance(block, dict):
+            continue
+        images = block.get("images", {})
+        scalefactors = block.get("scalefactors", {})
+        for res in ("hires", "lowres"):
+            img = images.get(res)
+            if img is not None:
+                arr = np.asarray(img)
+                scale = float(scalefactors.get(f"tissue_{res}_scalef", 1.0))
+                extent = (0.0, arr.shape[1] / scale, arr.shape[0] / scale, 0.0) if scale > 0 else None
+                ax.imshow(arr, alpha=alpha, extent=extent, zorder=0)
+                return
     msg = "overlay_image=True but ldata.uns['spatial'] holds no 'hires' or 'lowres' image."
     raise ValueError(msg)
 
@@ -99,7 +114,7 @@ def spatial_isoform(
     tx_ids = _gene_transcripts(ldata, src, gene, transcripts)
     ad = src[:, tx_ids].copy()
     if spatial_key not in ad.obsm:
-        ad.obsm[spatial_key] = ldata.require("gene").obsm[spatial_key]
+        ad.obsm[spatial_key] = _resolve_spatial_coords(ldata, src, spatial_key)
     if normalize == "psi":
         prop = require_layer(
             src, "proportion", modality="transcript", producer="sclr.pp.normalize_proportion",
@@ -173,8 +188,7 @@ def spatial_isoform_pie(  # noqa: PLR0913
     """
     src = ldata.require("transcript")
     tx_ids = _gene_transcripts(ldata, src, gene, transcripts)
-    owner = src if spatial_key in src.obsm else ldata.require("gene")
-    coords = np.asarray(owner.obsm[spatial_key], dtype=float)[:, :2]
+    coords = _resolve_spatial_coords(ldata, src, spatial_key)[:, :2]
 
     prop = require_layer(
         src, "proportion", modality="transcript", producer="sclr.pp.normalize_proportion",

@@ -20,6 +20,7 @@ from lrdata import (
 from sclr._version import __version__
 from sclr.core.readers import (
     attach_gene_sr,
+    read_10x_sr,
     read_flames,
     read_isoquant,
     read_oarfish,
@@ -27,13 +28,11 @@ from sclr.core.readers import (
     read_scywalker,
     read_sicelore,
     read_targeted_panel,
-    read_visium_sr,
     read_wf_single_cell,
 )
 from sclr.core.spatial_io import (
-    read_slide_seq_lr,
+    attach_spatial,
     read_slide_tags,
-    read_stereo_lr,
     read_visium_lr,
 )
 
@@ -56,16 +55,19 @@ def __getattr__(name: str):
 def __dir__() -> list[str]:
     return sorted(set(globals()) | set(_SUBPACKAGES))
 
+
 __all__ = [
     "LongData",
     "TranscriptCatalog",
     "__version__",
     "attach_gene_sr",
+    "attach_spatial",
     "bam",
     "concat",
     "ext",
     "pl",
     "pp",
+    "read_10x_sr",
     "read_flames",
     "read_h5lr",
     "read_isoquant",
@@ -73,12 +75,9 @@ __all__ = [
     "read_scalpel",
     "read_scywalker",
     "read_sicelore",
-    "read_slide_seq_lr",
     "read_slide_tags",
-    "read_stereo_lr",
     "read_targeted_panel",
     "read_visium_lr",
-    "read_visium_sr",
     "read_wf_single_cell",
     "read_zarr",
     "resources",

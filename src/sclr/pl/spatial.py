@@ -69,11 +69,14 @@ def spatial(  # noqa: PLR0913
 
     mod_name, source = dispatch_value_to_modality(ldata, value, modality_override=modality)
     gene = ldata.require("gene")
+    coords = gene.obsm[spatial_key] if spatial_key in gene.obsm else ldata.obsm[spatial_key]
     if source == "obs":
-        ad = gene
+        ad = gene if spatial_key in gene.obsm else gene.copy()
+        if spatial_key not in ad.obsm:
+            ad.obsm[spatial_key] = coords
     else:
         ad = ldata.mod[mod_name][:, [value]].copy()
-        ad.obsm[spatial_key] = gene.obsm[spatial_key]
+        ad.obsm[spatial_key] = coords
     if not legend:
         kwargs.setdefault("legend_loc", None)
     if ax is None:

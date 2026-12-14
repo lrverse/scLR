@@ -259,8 +259,8 @@ def harmonize_junction_ids(
     ldata
         Container with ``mod["junction"]`` and a catalog.
     start_offset, end_offset
-        The external convention's shift; the defaults are the sicelore /
-        SUPPA2 exon-boundary keys.
+        The external convention's shift; the defaults match SUPPA2-style
+        ``chrom:exon_end-exon_start:strand`` exon-boundary keys.
     copy
         Return a modified copy instead of mutating in place.
 

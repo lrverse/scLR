@@ -34,6 +34,12 @@ classifiers = [
 ]
 dependencies = [
     "lrdata",
+    "anndata>=0.10",
+    "h5py>=3.8",
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "pillow>=9.0",
+    "scipy>=1.11",
     "ggtracks-python",
     "scanpy>=1.10",
     "ggplot2-python",
@@ -44,6 +50,7 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=7", "pytest-cov>=4", "pysam>=0.22", "zstandard>=0.20"]
 bam = ["pysam>=0.22"]
+scywalker = ["zstandard>=0.20"]
 immune = ["rapidfuzz>=3.0"]
 coordination = ["igraph>=0.10", "leidenalg>=0.9"]
 spatial = ["splisosm>=0.1"]
@@ -60,7 +67,7 @@ doc = [
     "mkdocs-jupyter>=0.24",
 ]
 dev = [
-    "sclr[test,bam,immune,coordination,mofa,velocity,spliceai,doc]",
+    "sclr[test,bam,scywalker,immune,coordination,mofa,velocity,spliceai,doc]",
     "ruff>=0.5",
 ]
 

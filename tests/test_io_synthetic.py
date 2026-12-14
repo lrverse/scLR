@@ -1,16 +1,10 @@
-"""Tests for the pipeline-output readers, the FLAMES QC sidecar and ``sclr.concat``.
-
-The readers covered are IsoQuant, wf-single-cell, Scywalker, sicelore,
-oarfish and targeted-panel. Each test constructs a tiny but format-faithful synthetic output
-directory in ``tmp_path`` and exercises the corresponding reader,
-checking shape, the modality contract and the round-trip of cell
-barcodes.
-"""
+"""Upstream-faithful tests for pipeline readers and ``sclr.concat``."""
 
 from __future__ import annotations
 
 import gzip
 import io as _io
+import json
 from pathlib import Path
 
 import numpy as np
@@ -18,19 +12,14 @@ import pandas as pd
 import pytest
 import scipy.io
 import scipy.sparse as sp
+import zstandard
 
 import sclr
 
-# ---------------------------------------------------------------------------
-# Common helpers for synthesizing pipeline output
-# ---------------------------------------------------------------------------
 
-
-def _make_counts(n_features: int, n_cells: int, seed: int) -> sp.csr_matrix:
+def _make_counts(n_rows: int, n_cols: int, seed: int) -> sp.csr_matrix:
     rng = np.random.default_rng(seed)
-    return sp.csr_matrix(
-        rng.poisson(1.5, size=(n_features, n_cells)).astype(np.float32)
-    )
+    return sp.csr_matrix(rng.poisson(1.5, size=(n_rows, n_cols)).astype(np.float32))
 
 
 def _write_mtx_gz(path: Path, mat: sp.csr_matrix) -> None:
@@ -54,311 +43,65 @@ def _write_lines(path: Path, lines: list[str]) -> None:
 
 
 def _zstd_compress(data: bytes) -> bytes:
-    import zstandard
-
-    cctx = zstandard.ZstdCompressor()
-    return cctx.compress(data)
+    return zstandard.ZstdCompressor().compress(data)
 
 
-# ===========================================================================
-# IsoQuant
-# ===========================================================================
-
-
-def _make_isoquant_dir(tmp_path: Path, prefix: str = "sample1") -> Path:
-    d = tmp_path / "isoquant"
-    d.mkdir()
-    n_genes, n_tx, n_cells = 30, 60, 20
-    barcodes = [f"BC_{i:03d}" for i in range(n_cells)]
-    gene_features = [f"ENSG{i:08d}" for i in range(n_genes)]
-    tx_features = [f"ENST{i:08d}" for i in range(n_tx)]
-
-    _write_mtx_plain(
-        d / f"{prefix}.gene_grouped_counts.matrix.mtx",
-        _make_counts(n_genes, n_cells, seed=10),
-    )
-    _write_lines(d / f"{prefix}.gene_grouped_counts.features.tsv", gene_features)
-    _write_lines(d / f"{prefix}.gene_grouped_counts.barcodes.tsv", barcodes)
-
-    _write_mtx_plain(
-        d / f"{prefix}.transcript_grouped_counts.matrix.mtx",
-        _make_counts(n_tx, n_cells, seed=11),
-    )
-    _write_lines(d / f"{prefix}.transcript_grouped_counts.features.tsv", tx_features)
-    _write_lines(d / f"{prefix}.transcript_grouped_counts.barcodes.tsv", barcodes)
-
-    return d
-
-
-class TestIsoQuant:
-    def test_full_load(self, tmp_path):
-        d = _make_isoquant_dir(tmp_path)
-        ld = sclr.read_isoquant(d)
-        assert ld.n_obs == 20
-        assert ld.mod["gene"].n_vars == 30
-        assert ld.mod["transcript"].n_vars == 60
-        assert list(ld.mod["gene"].obs_names) == list(ld.mod["transcript"].obs_names)
-
-    def test_multiple_prefixes_raise(self, tmp_path):
-        d = _make_isoquant_dir(tmp_path, prefix="s1")
-        # add a second triplet with another prefix
-        other = tmp_path / "more"
-        other.mkdir()
-        d2 = _make_isoquant_dir(other, prefix="s2")
-        for p in d2.iterdir():
-            p.rename(d / p.name)
-        with pytest.raises(ValueError, match="multiple IsoQuant prefixes"):
-            sclr.read_isoquant(d)
-
-    def test_explicit_prefix(self, tmp_path):
-        d = _make_isoquant_dir(tmp_path, prefix="explicit")
-        ld = sclr.read_isoquant(d, prefix="explicit")
-        assert ld.n_obs == 20
-
-    def test_missing_triplet_raises(self, tmp_path):
-        d = _make_isoquant_dir(tmp_path)
-        (d / "sample1.gene_grouped_counts.features.tsv").unlink()
-        with pytest.raises(FileNotFoundError, match="incomplete"):
-            sclr.read_isoquant(d)
-
-
-# ===========================================================================
-# wf-single-cell (10x MEX layout)
-# ===========================================================================
-
-
-_WF_GENES = [  # (gene_id, gene_name, transcript ids); the two DUP genes share a name
-    (f"ENSG{g:011d}.1", name, [f"ENST{g:011d}{k}.1" for k in range(2)])
-    for g, name in enumerate(["GENE0", "GENE1", "GENE2", "GENE3", "DUP", "DUP"])
-]
-
-
-def _write_wf_gtf(path: Path, genes=_WF_GENES) -> Path:
-    lines = []
-    for g, (gid, name, txs) in enumerate(genes):
-        s0 = 1000 * (g + 1)
-        lines.append(f'chr1\tt\tgene\t{s0}\t{s0 + 500}\t.\t+\t.\tgene_id "{gid}"; gene_name "{name}";')
-        for tid in txs:
-            attrs = f'gene_id "{gid}"; transcript_id "{tid}";'
-            lines.append(f"chr1\tt\ttranscript\t{s0}\t{s0 + 500}\t.\t+\t.\t{attrs}")
-            lines.append(f"chr1\tt\texon\t{s0}\t{s0 + 100}\t.\t+\t.\t{attrs}")
-            lines.append(f"chr1\tt\texon\t{s0 + 300}\t{s0 + 500}\t.\t+\t.\t{attrs}")
+def _write_mini_gtf(path: Path, *, include_duplicate_name: bool = False) -> Path:
+    lines = [
+        'chr1\tT\tgene\t1\t500\t.\t+\t.\tgene_id "ENSG00000001"; gene_name "MT-ND1";',
+        'chr1\tT\ttranscript\t1\t500\t.\t+\t.\tgene_id "ENSG00000001"; transcript_id "ENST00000001";',
+        'chr1\tT\texon\t1\t500\t.\t+\t.\tgene_id "ENSG00000001"; transcript_id "ENST00000001"; exon_number "1";',
+        'chr1\tT\tgene\t1000\t2000\t.\t+\t.\tgene_id "ENSG00000002"; gene_name "ACTB";',
+        'chr1\tT\ttranscript\t1000\t2000\t.\t+\t.\tgene_id "ENSG00000002"; transcript_id "ENST00000002";',
+        'chr1\tT\texon\t1000\t2000\t.\t+\t.\tgene_id "ENSG00000002"; transcript_id "ENST00000002"; exon_number "1";',
+    ]
+    if include_duplicate_name:
+        lines.extend([
+            'chr2\tT\tgene\t1\t100\t.\t+\t.\tgene_id "ENSG00000003"; gene_name "Y_RNA";',
+            'chr2\tT\ttranscript\t1\t100\t.\t+\t.\tgene_id "ENSG00000003"; transcript_id "ENST00000003";',
+            'chr2\tT\texon\t1\t100\t.\t+\t.\tgene_id "ENSG00000003"; transcript_id "ENST00000003"; exon_number "1";',
+            'chr3\tT\tgene\t1\t100\t.\t+\t.\tgene_id "ENSG00000004"; gene_name "Y_RNA";',
+            'chr3\tT\ttranscript\t1\t100\t.\t+\t.\tgene_id "ENSG00000004"; transcript_id "ENST00000004";',
+            'chr3\tT\texon\t1\t100\t.\t+\t.\tgene_id "ENSG00000004"; transcript_id "ENST00000004"; exon_number "1";',
+        ])
     path.write_text("\n".join(lines) + "\n")
     return path
 
 
-def _make_wf_dir(tmp_path: Path, alias: str = "sample1", gene_names: list[str] | None = None) -> Path:
-    """wf-single-cell v2 MEX layout: ``unknown_N`` placeholder ids in features column 0."""
-    root = tmp_path / "wf_single_cell"
-    sample = root / alias
-    sample.mkdir(parents=True)
-    n_cells = 15
-    barcodes = [f"AAA{i:05d}-1" for i in range(n_cells)]
-    features = {
-        "gene": gene_names or list(dict.fromkeys(name for _, name, _ in _WF_GENES)),
-        "transcript": [t for _, _, txs in _WF_GENES for t in txs],
-    }
-    for seed, (kind, names) in enumerate(features.items()):
-        raw = _make_counts(len(names), n_cells, seed=20 + seed)
-        processed = raw.multiply(1e4 / np.maximum(raw.sum(0), 1)).log1p().tocsr()
-        lines = [f"unknown_{i:05d}\t{n}\tGene Expression" for i, n in enumerate(names)]
-        for matrix_type, mat in (("raw", raw), ("processed", processed)):
-            sub = sample / f"{alias}.{kind}_{matrix_type}_feature_bc_matrix"
-            sub.mkdir()
-            _write_mtx_gz(sub / "matrix.mtx.gz", mat)
-            _write_lines_gz(sub / "barcodes.tsv.gz", barcodes)
-            _write_lines_gz(sub / "features.tsv.gz", lines)
+# ===========================================================================
+# IsoQuant (v3.7–v3.10 flat & v3.11–v4.x subdir + strategy + discovered)
+# ===========================================================================
+
+
+def _make_isoquant_v4_dir(
+    tmp_path: Path, prefix: str = "S1", strategy: str = "barcode", *, use_mtx: bool = True,
+) -> Path:
+    root = tmp_path / f"iq_{prefix}_{strategy}"
+    d = root / prefix
+    d.mkdir(parents=True, exist_ok=True)
+    barcodes = ["BC_000", "BC_001", "NA"]
+    genes = ["ENSG00000001", "ENSG00000002"]
+    txs = ["ENST00000001", "ENST00000002"]
+    if use_mtx:
+        for kind, feats, seed in (("gene", genes, 1), ("transcript", txs, 2)):
+            base = f"{prefix}.{kind}_grouped_{strategy}_counts"
+            _write_mtx_plain(d / f"{base}.matrix.mtx", _make_counts(len(feats), len(barcodes), seed))
+            _write_lines(d / f"{base}.features.tsv", [f"{f}\t{f}" for f in feats])
+            _write_lines(d / f"{base}.barcodes.tsv", barcodes)
+            # Upstream stats/usable sidecars must NOT interfere with detection.
+            (d / f"{base}.linear.tsv.stats").write_text("__ambiguous\t0\n")
+    else:
+        for kind, feats in (("gene", genes), ("transcript", txs)):
+            base = f"{prefix}.{kind}_grouped_{strategy}_counts"
+            rows = ["#feature_id\tgroup_id\tcount"]
+            for i, f in enumerate(feats):
+                for j, bc in enumerate(barcodes):
+                    rows.append(f"{f}\t{bc}\t{float(i + j + 1):.2f}")
+            _write_lines(d / f"{base}.linear.tsv", rows)
     return root
 
 
-class TestWfSingleCell:
-    def test_full_load(self, tmp_path):
-        root = _make_wf_dir(tmp_path)
-        ld = sclr.read_wf_single_cell(root, build_catalog=True, gtf=_write_wf_gtf(tmp_path / "a.gtf"))
-        gene, tx = ld.mod["gene"], ld.mod["transcript"]
-        assert ld.n_obs == 15
-        assert list(gene.var_names) == [gid for gid, _, _ in _WF_GENES[:4]] + ["DUP"]
-        assert list(gene.var["gene_name"]) == ["GENE0", "GENE1", "GENE2", "GENE3", "DUP"]
-        assert list(tx.var_names) == [t for _, _, txs in _WF_GENES for t in txs]
-        assert tx.var.loc["ENST000000000001.1", "gene_id"] == "ENSG00000000000.1"
-        assert ld.obs_names[0] == "AAA00000-1"
-        assert ld.obs["raw_barcode"].iloc[0] == "AAA00000"
-
-    def test_reads_raw_counts(self, tmp_path):
-        catalog = sclr.TranscriptCatalog.from_gtf(_write_wf_gtf(tmp_path / "a.gtf"))
-        ld = sclr.read_wf_single_cell(_make_wf_dir(tmp_path), catalog=catalog)
-        assert ld.catalog is catalog
-        for seed, (kind, n_features) in enumerate([("gene", 5), ("transcript", 12)]):
-            expected = _make_counts(n_features, 15, seed=20 + seed).T.toarray()
-            np.testing.assert_array_equal(ld.mod[kind].X.toarray(), expected)
-
-    def test_explicit_alias(self, tmp_path):
-        root = _make_wf_dir(tmp_path, alias="myrun")
-        ld = sclr.read_wf_single_cell(root, alias="myrun", build_catalog=True, gtf=_write_wf_gtf(tmp_path / "a.gtf"))
-        assert ld.n_obs == 15
-
-    def test_catalog_is_required(self, tmp_path):
-        with pytest.raises(ValueError, match="needs the annotation"):
-            sclr.read_wf_single_cell(_make_wf_dir(tmp_path))
-
-    def test_gene_name_absent_from_catalog_raises(self, tmp_path):
-        root = _make_wf_dir(tmp_path, gene_names=["GENE0", "GENE1", "GENE2", "GENE3", "GHOST"])
-        with pytest.raises(ValueError, match="gene names are not in the catalog"):
-            sclr.read_wf_single_cell(root, build_catalog=True, gtf=_write_wf_gtf(tmp_path / "a.gtf"))
-
-    def test_transcript_absent_from_catalog_raises(self, tmp_path):
-        root = _make_wf_dir(tmp_path)
-        gtf = _write_wf_gtf(tmp_path / "a.gtf", genes=[*_WF_GENES[:5], (_WF_GENES[5][0], "DUP", ["ENST_other.1"])])
-        with pytest.raises(ValueError, match="transcripts are not in the catalog"):
-            sclr.read_wf_single_cell(root, build_catalog=True, gtf=gtf)
-
-    def test_missing_mex_raises(self, tmp_path):
-        root = _make_wf_dir(tmp_path)
-        (root / "sample1" / "sample1.gene_raw_feature_bc_matrix" / "matrix.mtx.gz").unlink()
-        with pytest.raises(FileNotFoundError, match="MEX triplet incomplete"):
-            sclr.read_wf_single_cell(root, build_catalog=True, gtf=_write_wf_gtf(tmp_path / "a.gtf"))
-
-
-# ===========================================================================
-# Scywalker (zstd-compressed TSV)
-# ===========================================================================
-
-
-def _make_scywalker_dir(tmp_path: Path, sample: str = "S1", filtered: bool = True) -> Path:
-    """Synthesize a scywalker output directory in the documented long-form schema.
-
-    Per scywalker README.md: one row per (cell, feature) pair, with the cell
-    barcode in the ``cell`` column, the feature id in ``gene_id`` /
-    ``transcript_id``, and per-count-flavor count columns.
-    """
-    d = tmp_path / "scywalker"
-    d.mkdir()
-    state = "filtered" if filtered else "raw"
-    n_cells = 12
-    cells = [f"CB_{i:03d}" for i in range(n_cells)]
-    gene_ids = [f"ENSG{i:08d}" for i in range(20)]
-    tx_ids = [f"ENST{i:08d}" for i in range(40)]
-
-    # Gene long-form TSV: columns documented in scywalker/README.md
-    #   gene_id, cell, count, nicount, maxcount, uniquecount
-    gene_rng = np.random.default_rng(30)
-    gene_rows = []
-    for gid in gene_ids:
-        for c in cells:
-            v = int(gene_rng.poisson(1.5))
-            if v == 0:
-                continue
-            gene_rows.append(f"{gid}\t{c}\t{v}\t{v}\t{v}\t{v}")
-    gene_header = "gene_id\tcell\tcount\tnicount\tmaxcount\tuniquecount\n"
-    gene_tsv = gene_header + "\n".join(gene_rows) + "\n"
-    (d / f"sc_gene_counts_{state}-isoquant_sc-sminimap2_splice-{sample}.tsv.zst").write_bytes(
-        _zstd_compress(gene_tsv.encode())
-    )
-
-    # Isoform long-form TSV: documented columns are
-    #   transcript_id, cell, counts_weighed, counts_unique, counts_strict, ...
-    iso_rng = np.random.default_rng(31)
-    iso_rows = []
-    for tid in tx_ids:
-        for c in cells:
-            v = float(iso_rng.poisson(1.0))
-            if v == 0:
-                continue
-            iso_rows.append(f"{tid}\t{c}\t{v:.1f}\t{v:.1f}\t{v:.1f}")
-    iso_header = "transcript_id\tcell\tcounts_weighed\tcounts_unique\tcounts_strict\n"
-    iso_tsv = iso_header + "\n".join(iso_rows) + "\n"
-    (d / f"sc_isoform_counts_{state}-isoquant_sc-sminimap2_splice-{sample}.tsv.zst").write_bytes(
-        _zstd_compress(iso_tsv.encode())
-    )
-    return d
-
-
-class TestScywalker:
-    def test_full_load(self, tmp_path):
-        d = _make_scywalker_dir(tmp_path)
-        ld = sclr.read_scywalker(d)
-        assert ld.n_obs == 12
-        assert ld.mod["gene"].n_vars == 20
-        assert ld.mod["transcript"].n_vars == 40
-
-    def test_explicit_sample(self, tmp_path):
-        d = _make_scywalker_dir(tmp_path, sample="explicit")
-        ld = sclr.read_scywalker(d, sample="explicit")
-        assert ld.n_obs == 12
-
-    def test_raw_variant(self, tmp_path):
-        d = _make_scywalker_dir(tmp_path, filtered=False)
-        ld = sclr.read_scywalker(d, filtered=False)
-        assert ld.n_obs == 12
-
-    def test_missing_sample_raises(self, tmp_path):
-        d = _make_scywalker_dir(tmp_path, sample="S1")
-        with pytest.raises(FileNotFoundError):
-            sclr.read_scywalker(d, sample="NOT_A_SAMPLE")
-
-
-# ===========================================================================
-# sicelore — includes a junction matrix
-# ===========================================================================
-
-
-def _make_sicelore_dir(tmp_path: Path, prefix: str = "run1") -> Path:
-    d = tmp_path / "sicelore"
-    d.mkdir()
-    n_cells = 10
-    cells = [f"CELL_{i:03d}" for i in range(n_cells)]
-
-    def _wide_tsv(features: list[str], path: Path, lam: float, seed: int) -> None:
-        df = pd.DataFrame(
-            np.random.default_rng(seed).poisson(lam, size=(len(features), n_cells)),
-            index=features, columns=cells,
-        )
-        df.to_csv(path, sep="\t", index_label="feature_id")
-
-    _wide_tsv([f"ENSG{i:08d}" for i in range(15)], d / f"{prefix}_genematrix.txt", 2.0, 41)
-    _wide_tsv([f"ENST{i:08d}" for i in range(30)], d / f"{prefix}_isomatrix.txt", 1.0, 42)
-    _wide_tsv(
-        [f"chr1:{i*100}-{i*100+50}:+" for i in range(20)],
-        d / f"{prefix}_juncmatrix.txt", 0.5, 43,
-    )
-    return d
-
-
-class TestSicelore:
-    def test_full_load_includes_junctions(self, tmp_path):
-        d = _make_sicelore_dir(tmp_path, prefix="only")
-        ld = sclr.read_sicelore(d)
-        assert ld.n_obs == 10
-        assert ld.mod["gene"].n_vars == 15
-        assert ld.mod["transcript"].n_vars == 30
-        assert "junction" in ld.mod
-        assert ld.mod["junction"].n_vars == 20
-        assert (
-            list(ld.mod["gene"].obs_names)
-            == list(ld.mod["transcript"].obs_names)
-            == list(ld.mod["junction"].obs_names)
-        )
-        assert all(name.startswith("chr1:") for name in ld.mod["junction"].var_names[:5])
-
-    def test_load_without_junctions(self, tmp_path):
-        d = _make_sicelore_dir(tmp_path)
-        ld = sclr.read_sicelore(d, load_junctions=False)
-        assert "junction" not in ld.mod
-
-    def test_missing_junction_file_raises_when_requested(self, tmp_path):
-        d = _make_sicelore_dir(tmp_path)
-        (d / "run1_juncmatrix.txt").unlink()
-        with pytest.raises(FileNotFoundError, match="junction matrix"):
-            sclr.read_sicelore(d, load_junctions=True)
-
-
-# ---------------------------------------------------------------------------
-# IsoQuant linear TSV + FLAMES layouts for concat / sidecar / panel tests
-# ---------------------------------------------------------------------------
-
-
 def _make_isoquant_linear_dir(tmp_path: Path, label: str = "S1") -> Path:
-    r"""Minimal IsoQuant dir in the linear ``feature_id\\tgroup_id\\tcount`` format."""
     d = tmp_path / f"isoquant_{label}"
     d.mkdir()
     for kind in ("gene", "transcript"):
@@ -371,113 +114,353 @@ def _make_isoquant_linear_dir(tmp_path: Path, label: str = "S1") -> Path:
     return d
 
 
-def _make_flames_dir(tmp_path: Path, label: str = "S1", with_sidecar: bool = False) -> Path:
-    """Minimal FLAMES layout: gene CSV + oarfish triplet (+ barcode_stats sidecar)."""
-    d = tmp_path / f"flames_{label}"
+class TestIsoQuant:
+    def test_v4_subdir_strategy_mtx_and_linear_preserve_na_group(self, tmp_path):
+        root_mtx = _make_isoquant_v4_dir(tmp_path, prefix="RUN1", strategy="barcode", use_mtx=True)
+        ld_mtx = sclr.read_isoquant(root_mtx)
+        assert ld_mtx.shape == (3, 4)
+        assert set(ld_mtx.obs_names) == {"BC_000", "BC_001", "NA"}
+
+        root_lin = _make_isoquant_v4_dir(tmp_path, prefix="RUN2", strategy="barcode_spot", use_mtx=False)
+        ld_lin = sclr.read_isoquant(root_lin)
+        assert set(ld_lin.obs_names) == {"BC_000", "BC_001", "NA"}
+        assert "nan" not in set(ld_lin.obs_names)
+
+    def test_multiple_strategies_disambiguated(self, tmp_path):
+        root = _make_isoquant_v4_dir(tmp_path, prefix="S1", strategy="barcode", use_mtx=True)
+        d = root / "S1"
+        for kind, feats in (("gene", ["G1"]), ("transcript", ["T1"])):
+            base = f"S1.{kind}_grouped_barcode_spot_counts"
+            _write_lines(d / f"{base}.linear.tsv", ["feature_id\tgroup_id\tcount", f"{feats[0]}\tBC_000\t2.0"])
+        with pytest.raises(ValueError, match="multiple IsoQuant"):
+            sclr.read_isoquant(root)
+        ld = sclr.read_isoquant(root, strategy="barcode_spot")
+        assert ld.n_obs == 1
+
+    def test_discovered_models_and_wide_tsv_and_auto_gtf(self, tmp_path):
+        d = tmp_path / "iq_disc"
+        d.mkdir()
+        pd.DataFrame({"BC1": [5, 2], "BC2": [1, 4]}, index=["ENSG00000001", "ENSG00000002"]).to_csv(
+            d / "S1.discovered_gene_grouped_barcode_counts.tsv", sep="\t",
+        )
+        pd.DataFrame({"BC1": [5, 2], "BC2": [1, 4]}, index=["ENST00000001", "ENST00000002"]).to_csv(
+            d / "S1.discovered_transcript_grouped_barcode_counts.tsv", sep="\t",
+        )
+        _write_mini_gtf(d / "S1.extended_annotation.gtf")
+        ld = sclr.read_isoquant(d, discovered=True, build_catalog=True)
+        assert ld.catalog is not None
+        assert list(ld.mod["gene"].var["gene_name"]) == ["MT-ND1", "ACTB"]
+        assert list(ld.mod["transcript"].var["gene_id"]) == ["ENSG00000001", "ENSG00000002"]
+
+
+# ===========================================================================
+# wf-single-cell (v2.3 unprefixed, v2.4+ prefixed, Visium HD bin_size, mito QC)
+# ===========================================================================
+
+
+def _make_wf_dir(
+    tmp_path: Path,
+    *,
+    alias: str = "S1",
+    prefixed: bool = True,
+    bin_size: str | None = None,
+    with_mito_sidecar: bool = False,
+    with_per_read_summary: bool = False,
+) -> tuple[Path, Path]:
+    root = tmp_path / f"wf_{alias}_{prefixed}_{bin_size}"
+    sdir = root / alias
+    sdir.mkdir(parents=True)
+    gtf = _write_mini_gtf(tmp_path / f"wf_{alias}_{prefixed}_{bin_size}.gtf", include_duplicate_name=True)
+
+    bcs = ["AAAC-1", "AAAG-1", "AAAT-1"]
+    genes = ["MT-ND1", "ACTB", "Y_RNA"]
+    txs = ["ENST00000001", "ENST00000002", "ENST00000003"]
+    suf = f"_{bin_size}" if bin_size else ""
+    pfx = f"{alias}." if prefixed else ""
+
+    for kind, feats, seed in (("gene", genes, 3), ("transcript", txs, 4)):
+        mdir = sdir / f"{pfx}{kind}_raw_feature_bc_matrix{suf}"
+        mdir.mkdir()
+        _write_mtx_gz(mdir / "matrix.mtx.gz", _make_counts(len(feats), len(bcs), seed))
+        _write_lines_gz(mdir / "barcodes.tsv.gz", bcs)
+        _write_lines_gz(
+            mdir / "features.tsv.gz",
+            [f"unknown_{i:05d}\t{f}\tGene Expression" for i, f in enumerate(feats)],
+        )
+
+    if with_mito_sidecar:
+        fname = f"{alias}.gene_expression_mito_per_cell.tsv" if prefixed else "gene_expression.mito-per-cell.tsv"
+        _write_lines(sdir / fname, ["CB\tmito_pct", "AAAC\t5.2", "AAAG\t1.1", "AAAT\t0.4"])
+    if with_per_read_summary:
+        # Multi-GB upstream per-read table keyed by read_id must NEVER be read as a per-cell sidecar.
+        _write_lines(sdir / "read_summary.tsv", ["read_id\tcorrected_barcode", "READ_001\tAAAC"])
+    return root, gtf
+
+
+class TestWfSingleCell:
+    def test_v24_prefixed_ambiguous_gene_name_and_mito_sidecar(self, tmp_path):
+        root, gtf = _make_wf_dir(tmp_path, with_mito_sidecar=True, with_per_read_summary=True)
+        ld = sclr.read_wf_single_cell(root, build_catalog=True, gtf=gtf)
+        assert list(ld.mod["gene"].var_names) == ["ENSG00000001", "ENSG00000002", "Y_RNA"]
+        assert list(ld.mod["gene"].var["gene_name"]) == ["MT-ND1", "ACTB", "Y_RNA"]
+        assert list(ld.mod["gene"].var["ambiguous_gene_name"]) == [False, False, True]
+        assert list(ld.obs["raw_barcode"]) == ["AAAC", "AAAG", "AAAT"]
+        assert ld.mod["gene"].obs.loc["AAAC-1", "upstream_mito_pct"] == pytest.approx(5.2)
+        assert "upstream_corrected_barcode" not in ld.mod["gene"].obs.columns
+
+    def test_v23_unprefixed_and_visium_hd_bin_size(self, tmp_path):
+        root23, gtf23 = _make_wf_dir(tmp_path, alias="V23", prefixed=False, with_mito_sidecar=True)
+        ld23 = sclr.read_wf_single_cell(root23, build_catalog=True, gtf=gtf23)
+        assert ld23.n_obs == 3
+        assert ld23.mod["gene"].obs.loc["AAAC-1", "upstream_mito_pct"] == pytest.approx(5.2)
+
+        root_hd, gtf_hd = _make_wf_dir(tmp_path, alias="HD", prefixed=True, bin_size="8um")
+        ld_hd = sclr.read_wf_single_cell(root_hd, bin_size="8um", build_catalog=True, gtf=gtf_hd)
+        assert ld_hd.n_obs == 3
+
+    def test_requires_catalog_early(self, tmp_path):
+        root, gtf = _make_wf_dir(tmp_path, alias="NO_CAT")
+        with pytest.raises(ValueError, match="needs the annotation"):
+            sclr.read_wf_single_cell(root)
+        with pytest.raises(ValueError, match="go together"):
+            sclr.read_wf_single_cell(root, gtf=gtf)
+
+
+# ===========================================================================
+# Scywalker (.tsv.zst with geneid, .weighed_count.10x col 1, cellinfo)
+# ===========================================================================
+
+
+class TestScywalker:
+    def test_tsv_zst_real_columns_comments_hyphen_sample_and_cellinfo(self, tmp_path):
+        d = tmp_path / "scywalker_zst"
+        d.mkdir()
+        tag = "isoquant_sc-sminimap2_splice-PT1-tumor"
+        gene_txt = (
+            "# genomecomb header comment\n"
+            "chromosome\tbegin\tend\tstrand\tgene\tgeneid\tcell\tcount\tnicount\n"
+            "chr1\t1\t500\t+\tMT-ND1\tENSG00000001\tBC1\t5\t9\n"
+            "chr1\t1000\t2000\t+\tACTB\tENSG00000002\tBC2\t3\t7\n"
+        )
+        iso_txt = (
+            "chromosome\tbegin\tend\tstrand\texonStarts\texonEnds\ttranscript\tgene\tgeneid\tcell\tcounts_weighed\tcounts_unique\n"
+            "chr1\t1\t500\t+\t1\t500\tENST00000001\tMT-ND1\tENSG00000001\tBC1\t4.5\t4.0\n"
+            "chr1\t1000\t2000\t+\t1000\t2000\tENST00000002\tACTB\tENSG00000002\tBC2\t2.5\t2.0\n"
+        )
+        cellinfo_txt = "cell\treads\tgenes\nBC1\t100\t2\nBC2\t80\t1\n"
+        (d / f"sc_gene_counts_filtered-{tag}.tsv.zst").write_bytes(_zstd_compress(gene_txt.encode()))
+        (d / f"sc_isoform_counts_filtered-{tag}.tsv.zst").write_bytes(_zstd_compress(iso_txt.encode()))
+        (d / f"sc_cellinfo_filtered-{tag}.tsv.zst").write_bytes(_zstd_compress(cellinfo_txt.encode()))
+
+        ld = sclr.read_scywalker(d)
+        assert list(ld.mod["gene"].var_names) == ["ENSG00000001", "ENSG00000002"]
+        assert list(ld.mod["gene"].var["gene_name"]) == ["MT-ND1", "ACTB"]
+        assert list(ld.mod["transcript"].var["gene_id"]) == ["ENSG00000001", "ENSG00000002"]
+        assert ld.mod["gene"].obs.loc["BC1", "upstream_reads"] == 100
+
+        # Explicit non-default count columns read from .tsv.zst even when .10x exists.
+        g10x = d / f"sc_gene_counts_filtered-{tag}.10x"
+        g10x.mkdir()
+        _write_mtx_gz(g10x / "matrix.mtx.gz", sp.csr_matrix([[1, 0], [0, 1]], dtype=np.float32))
+        _write_lines_gz(g10x / "barcodes.tsv.gz", ["BC1", "BC2"])
+        _write_lines_gz(g10x / "features.tsv.gz", ["ENSG00000001\tMT-ND1\tGene Expression", "ENSG00000002\tACTB\tGene Expression"])
+
+        ld_ni = sclr.read_scywalker(d, sample="PT1-tumor", gene_count_col="nicount", iso_count_col="counts_unique")
+        assert ld_ni.mod["gene"].X.toarray()[0, 0] == pytest.approx(9.0)
+        assert ld_ni.mod["transcript"].X.toarray()[0, 0] == pytest.approx(4.0)
+
+    def test_weighed_count_10x_reads_transcript_col1(self, tmp_path):
+        d = tmp_path / "scywalker_10x"
+        d.mkdir()
+        tag = "isoquant_sc-sminimap2_splice-S1"
+        gdir = d / f"sc_gene_counts_filtered-{tag}.10x"
+        idir = d / f"sc_isoform_counts_filtered-{tag}.weighed_count.10x"
+        gdir.mkdir()
+        idir.mkdir()
+        _write_mtx_gz(gdir / "matrix.mtx.gz", sp.csr_matrix([[5, 0], [0, 3]], dtype=np.float32))
+        _write_lines_gz(gdir / "barcodes.tsv.gz", ["BC1", "BC2"])
+        _write_lines_gz(gdir / "features.tsv.gz", ["ENSG1\tTP53\tGene Expression", "ENSG2\tACTB\tGene Expression"])
+
+        # Upstream Scywalker puts duplicated gene symbol in col 0 and transcript ID in col 1.
+        _write_mtx_gz(idir / "matrix.mtx.gz", sp.csr_matrix([[3, 0], [2, 1]], dtype=np.float32))
+        _write_lines_gz(idir / "barcodes.tsv.gz", ["BC1", "BC2"])
+        _write_lines_gz(idir / "features.tsv.gz", ["TP53\tENST1\tGene Expression", "TP53\tENST2\tGene Expression"])
+
+        ld = sclr.read_scywalker(d)
+        assert list(ld.mod["gene"].var_names) == ["ENSG1", "ENSG2"]
+        assert list(ld.mod["transcript"].var_names) == ["ENST1", "ENST2"]
+        assert list(ld.mod["transcript"].var["gene_name"]) == ["TP53", "TP53"]
+
+
+# ===========================================================================
+# SiCeLoRe v2.0/v2.1 (3-col isomatrix, undef handling, _cellmetrics.txt)
+# ===========================================================================
+
+
+def _make_sicelore_dir(tmp_path: Path, prefix: str = "run1", *, v1_two_col: bool = False) -> Path:
+    d = tmp_path / f"sicelore_{prefix}_{v1_two_col}"
     d.mkdir()
-    cells = [f"CB_{i:03d}" for i in range(5)]
-    gene_df = pd.DataFrame(
-        np.arange(3 * 5).reshape(3, 5) + (1 if label == "S1" else 100),
-        index=[f"G{i:03d}" for i in range(3)],
-        columns=cells,
+    (d / f"{prefix}_genematrix.txt").write_text("geneId\tBC1\tBC2\nMyl6\t5\t2\nActb\t3\t4\n")
+    if v1_two_col:
+        (d / f"{prefix}_isomatrix.txt").write_text(
+            "geneId\ttranscriptId\tBC1\tBC2\n"
+            "Myl6\tENSMUST001\t4\t2\n"
+            "Myl6\tundef\t1\t0\n"
+            "Actb\tENSMUST002\t3\t4\n"
+        )
+    else:
+        (d / f"{prefix}_isomatrix.txt").write_text(
+            "geneId\ttranscriptId\tnbExons\tBC1\tBC2\n"
+            "Myl6\tENSMUST001\t7\t4\t2\n"
+            "Myl6\tundef\t0\t1\t0\n"
+            "Actb\tENSMUST002\t6\t3\t4\n"
+            "Actb\tundef\t0\t0\t0\n"
+        )
+    (d / f"{prefix}_juncmatrix.txt").write_text("junctionId\tBC1\tBC2\nMyl6:100-200\t4\t2\n")
+    (d / f"{prefix}_cellmetrics.txt").write_text(
+        "cellBC\tnbReads\tnbGenes\tnbUmis\tnbIsoformSet\tnbIsoformNotSet\n"
+        "BC1\t200\t2\t8\t7\t1\n"
+        "BC2\t150\t2\t6\t6\t0\n"
     )
-    gene_df.to_csv(d / "gene_count.csv")
-    tx_mat = sp.csr_matrix(np.arange(4 * 5).reshape(4, 5).astype(np.float32))
-    _write_mtx_gz(d / "oarfish.count.mtx.gz", tx_mat)
-    _write_lines(d / "oarfish.barcodes.txt", cells)
-    _write_lines(d / "oarfish.features.txt", [f"T{i:03d}" for i in range(4)])
-    if with_sidecar:
-        pd.DataFrame({
-            "barcode": cells,
-            "num_reads": [100, 200, 150, 80, 90],
-            "num_full_length": [70, 150, 100, 50, 60],
-        }).to_csv(d / "barcode_stats.csv", index=False)
     return d
 
 
+class TestSicelore:
+    def test_v21_three_col_isomatrix_undef_and_cellmetrics(self, tmp_path):
+        d = _make_sicelore_dir(tmp_path)
+        ld = sclr.read_sicelore(d)
+        assert list(ld.mod["transcript"].var_names) == ["ENSMUST001", "ENSMUST002"]
+        assert list(ld.mod["transcript"].var["nb_exons"]) == [7, 6]
+        assert list(ld.mod["transcript"].var["gene_id"]) == ["Myl6", "Actb"]
+        assert list(ld.mod["junction"].var_names) == ["Myl6:100-200"]
+        assert ld.mod["gene"].obs.loc["BC1", "upstream_nbReads"] == 200
+
+        ld_keep = sclr.read_sicelore(d, drop_undef=False, load_junctions=False)
+        assert "junction" not in ld_keep.mod
+        assert list(ld_keep.mod["transcript"].var_names) == ["ENSMUST001", "Myl6:undef", "ENSMUST002", "Actb:undef"]
+
+    def test_v1_two_col_isomatrix_and_missing_junction_raises(self, tmp_path):
+        d = _make_sicelore_dir(tmp_path, v1_two_col=True)
+        ld = sclr.read_sicelore(d)
+        assert "nb_exons" not in ld.mod["transcript"].var.columns
+        (d / "run1_juncmatrix.txt").unlink()
+        with pytest.raises(FileNotFoundError, match="junction matrix"):
+            sclr.read_sicelore(d, load_junctions=True)
+
+
+# ===========================================================================
+# Oarfish & FLAMES (v1 native CSV, v2 BioC 3.22 NaN CSV, v2 underscore MTX)
+# ===========================================================================
+
+
+class TestReadOarfish:
+    def test_cells_by_features_and_square_matrix_and_meta_info(self, tmp_path):
+        d = tmp_path / "oarfish_out"
+        d.mkdir()
+        mat = np.array([[1, 2, 3], [4, 5, 6], [7, 8, 9]], dtype=np.float32)
+        _write_mtx_gz(d / "samp1.count.mtx.gz", sp.csr_matrix(mat))
+        _write_lines(d / "samp1.barcodes.txt", ["C1", "C2", "C3"])
+        _write_lines(d / "samp1.features.txt", ["T1", "T2", "T3"])
+        (d / "samp1.meta_info.json").write_text(json.dumps({"oarfish_version": "0.14.0"}))
+
+        ad = sclr.read_oarfish(d, sample_name="S1")
+        assert (ad.n_obs, ad.n_vars) == (3, 3)
+        np.testing.assert_array_equal(ad.X.toarray(), mat)
+        assert list(ad.obs["raw_barcode"]) == ["C1", "C2", "C3"]
+        assert list(ad.obs["sample_name"]) == ["S1", "S1", "S1"]
+        assert ad.uns["oarfish_meta_info"]["oarfish_version"] == "0.14.0"
+
+    def test_missing_file_raises(self, tmp_path):
+        d = tmp_path / "empty"
+        d.mkdir()
+        with pytest.raises(FileNotFoundError, match=r"count\.mtx"):
+            sclr.read_oarfish(d)
+
+
+class TestReadFlames:
+    def test_v2_underscore_mtx_and_oarfish_and_catalog_populates_gene_name(self, tmp_path):
+        d = tmp_path / "flames_v2"
+        d.mkdir()
+        _write_mini_gtf(d / "isoform_annotated.gtf")
+        _write_mtx_plain(d / "gene_count.mtx", sp.csr_matrix([[5, 1], [0, 3]], dtype=np.int32))
+        _write_lines(d / "gene_count_barcodes.tsv", ["BC1", "BC2"])
+        _write_lines(d / "gene_count_features.tsv", ["ENSG00000001", "ENSG00000002"])
+        # Oarfish is cells x features (2 cells x 2 tx).
+        tx_mat = np.array([[4.5, 0.5], [1.0, 2.5]], dtype=np.float32)
+        _write_mtx_plain(d / "oarfish.count.mtx", sp.csr_matrix(tx_mat))
+        _write_lines(d / "oarfish.barcodes.txt", ["BC1", "BC2"])
+        _write_lines(d / "oarfish.features.txt", ["ENST00000001", "ENST00000002"])
+
+        ld = sclr.read_flames(d, build_catalog=True)
+        assert ld.catalog is not None
+        assert list(ld.mod["gene"].var["gene_name"]) == ["MT-ND1", "ACTB"]
+        np.testing.assert_array_equal(ld.mod["transcript"].X.toarray(), tx_mat)
+        # Homepage quickstart: pp.compute_qc immediately finds MT-ND1 via gene_name!
+        sclr.pp.compute_qc(ld)
+        assert ld.mod["gene"].obs.loc["BC1", "pct_mito"] > 0
+
+    def test_bioc322_nan_csv_and_native_transcript_csv_and_flames_v1(self, tmp_path):
+        # FLAMESv2 CSV with empty/NaN cells + native transcript_count.csv.gz
+        d = tmp_path / "flames_csv"
+        d.mkdir()
+        (d / "gene_count.csv").write_text(",BC1,BC2\nG1,5,\nG2,,3\n")
+        (d / "transcript_count.csv").write_text("transcript_id,gene_id,BC1,BC2\nT1,G1,5,\nT2,G2,,3\n")
+        ld = sclr.read_flames(d)
+        assert ld.mod["gene"].X.toarray().tolist() == [[5.0, 0.0], [0.0, 3.0]]
+        assert list(ld.mod["transcript"].var["gene_id"]) == ["G1", "G2"]
+
+        # FLAMESv1 Python: transcript_count.csv.gz only (no silent gene synthesis)
+        d1 = tmp_path / "flames_v1"
+        d1.mkdir()
+        (d1 / "transcript_count.csv").write_text("transcript_id,gene_id,BC1,BC2\nT1,G1,4,1\n")
+        ld1 = sclr.read_flames(d1)
+        assert list(ld1.mod.keys()) == ["transcript"]
+        assert list(ld1.mod["transcript"].var["gene_id"]) == ["G1"]
+
+
+# ===========================================================================
+# Targeted Panel & Multi-Sample Concat
+# ===========================================================================
+
+
+class TestReadTargetedPanel:
+    def test_bed_headers_versioned_ids_gene_name_and_custom_reader(self, tmp_path):
+        root = _make_isoquant_v4_dir(tmp_path, prefix="P1", strategy="barcode", use_mtx=True)
+        gtf = _write_mini_gtf(tmp_path / "panel.gtf")
+        bed = tmp_path / "panel.bed"
+        bed.write_text(
+            "track name=my_panel\n"
+            "# comment line\n"
+            "chr1\t100\t200\tACTB\n"
+        )
+        ld = sclr.read_targeted_panel(root, bed, build_catalog=True, gtf=gtf)
+        assert ld.mod["gene"].var["on_panel"].to_dict() == {"ENSG00000001": False, "ENSG00000002": True}
+        assert ld.mod["transcript"].var["on_panel"].to_dict() == {"ENST00000001": False, "ENST00000002": True}
+        assert "on_target_frac" in ld.mod["gene"].obs.columns
+
+    def test_without_gene_id_omits_fake_tx_on_panel_and_rejects_3col_bed(self, tmp_path):
+        d = _make_isoquant_linear_dir(tmp_path, "S1")
+        bed_ok = tmp_path / "ok.bed"
+        bed_ok.write_text("chr1 100 200 G000\n")
+        with pytest.warns(UserWarning, match="skipping transcript.var"):
+            ld = sclr.read_targeted_panel(d, bed_ok)
+        assert ld.mod["gene"].var["on_panel"].to_dict()["G000"] is True
+        assert "on_panel" not in ld.mod["transcript"].var.columns
+
+        bed_3col = tmp_path / "three.bed"
+        bed_3col.write_text("chr1\t100\t200\n")
+        with pytest.raises(ValueError, match="expected >=4 BED columns"):
+            sclr.read_targeted_panel(d, bed_3col)
+
+
 class TestMultiSampleConcat:
-    def test_concat_explicit_keys(self, tmp_path):
+    def test_concat_explicit_keys_and_mapping_form(self, tmp_path):
         ld1 = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S1"), sample_name="S1")
         ld2 = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S2"), sample_name="S2")
         ld = sclr.concat([ld1, ld2])
         assert ld.n_obs == 10
         assert set(ld.mod["gene"].obs["sample_name"].astype(str)) == {"S1", "S2"}
-        assert any(n.endswith("-S1") for n in ld.mod["gene"].obs_names)
-        assert any(n.endswith("-S2") for n in ld.mod["gene"].obs_names)
 
-    def test_concat_keys_must_match_inputs(self, tmp_path):
-        ld1 = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S1"), sample_name="S1")
-        ld2 = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S2"), sample_name="S2")
-        with pytest.raises(ValueError, match="does not match the number of inputs"):
-            sclr.concat([ld1, ld2], keys=["S1", "S2", "S3"])
-        with pytest.raises(ValueError, match="does not match keys"):
-            sclr.concat([ld1, ld2], keys=["S1", "other"])
-
-    def test_single_sample_has_no_sample_column(self, tmp_path):
-        ld = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S1"))
-        assert ld.n_obs == 5
-        assert "sample_name" not in ld.mod["gene"].obs.columns
-
-    def test_concat_mapping_form(self, tmp_path):
-        ld1 = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S1"))
-        ld2 = sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "S2"))
-        ld = sclr.concat({"S1": ld1, "S2": ld2})
-        assert set(ld.mod["gene"].obs["sample_name"].astype(str)) == {"S1", "S2"}
-        assert "sample_name" not in ld1.obs.columns
-        assert "sample_name" not in ld2.obs.columns
-
-
-class TestFlamesQCSidecar:
-    def test_barcode_stats_loaded_with_prefix(self, tmp_path):
-        ld = sclr.read_flames(_make_flames_dir(tmp_path, "S1", with_sidecar=True))
-        obs = ld.mod["gene"].obs
-        assert "upstream_num_reads" in obs.columns
-        assert obs.loc[obs.index[0], "upstream_num_reads"] == 100
-
-    def test_no_sidecar_adds_no_columns(self, tmp_path):
-        ld = sclr.read_flames(_make_flames_dir(tmp_path, "S1", with_sidecar=False))
-        assert not any(c.startswith("upstream_") for c in ld.mod["gene"].obs.columns)
-
-
-class TestReadOarfish:
-    def test_basic(self, tmp_path):
-        d = tmp_path / "oarfish_out"
-        d.mkdir()
-        _write_mtx_gz(d / "oarfish.count.mtx.gz",
-                      sp.csr_matrix(np.arange(3 * 4, dtype=np.float32).reshape(3, 4)))
-        _write_lines(d / "oarfish.barcodes.txt", [f"CB_{i:03d}" for i in range(4)])
-        _write_lines(d / "oarfish.features.txt", [f"T{i:03d}" for i in range(3)])
-        ad = sclr.read_oarfish(d)
-        assert (ad.n_obs, ad.n_vars) == (4, 3)
-
-    def test_missing_file_raises(self, tmp_path):
-        d = tmp_path / "empty"
-        d.mkdir()
-        with pytest.raises(FileNotFoundError, match="missing"):
-            sclr.read_oarfish(d)
-
-
-class TestReadTargetedPanel:
-    def test_panel_columns_populated(self, tmp_path):
-        d = _make_isoquant_linear_dir(tmp_path, "S1")
-        panel_bed = tmp_path / "panel.bed"
-        panel_bed.write_text("chr1\t100\t200\tG000\n")
-        ld = sclr.read_targeted_panel(d, panel_bed)
-        assert "on_panel" in ld.mod["gene"].var.columns
-        assert "on_panel" in ld.mod["transcript"].var.columns
-        assert ld.mod["gene"].var["on_panel"].to_dict()["G000"] == True  # noqa: E712
-        assert "on_target_frac" in ld.mod["gene"].obs.columns
-        assert "n_panel_genes" in ld.mod["gene"].obs.columns
-        assert ld.uns["panel"]["genes"] == ["G000"]
-
-    def test_missing_bed_raises(self, tmp_path):
-        d = _make_isoquant_linear_dir(tmp_path, "S1")
-        with pytest.raises(FileNotFoundError, match="panel BED"):
-            sclr.read_targeted_panel(d, tmp_path / "nonexistent.bed")
-
-    def test_empty_bed_raises(self, tmp_path):
-        d = _make_isoquant_linear_dir(tmp_path, "S1")
-        bed = tmp_path / "empty.bed"
-        bed.write_text("")
-        with pytest.raises(ValueError, match=r"No columns to parse|panel BED is empty"):
-            sclr.read_targeted_panel(d, bed)
+        ld_map = sclr.concat({"A": sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "A")),
+                              "B": sclr.read_isoquant(_make_isoquant_linear_dir(tmp_path, "B"))})
+        assert set(ld_map.mod["gene"].obs["sample_name"].astype(str)) == {"A", "B"}

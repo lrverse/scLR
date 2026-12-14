@@ -1,33 +1,22 @@
-"""Tests for the spatial + long-read joint readers.
-
-Each reader is exercised with a stub LR reader and a small on-disk
-coords / Space Ranger layout. ``read_visium_lr`` calls
-``scanpy.read_visium`` internally, so the files it expects are written
-to ``tmp_path``.
-"""
+"""Tests for ``attach_spatial``, ``read_visium_lr``, and ``read_slide_tags``."""
 
 from __future__ import annotations
 
+import gzip
 import json
+import warnings
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pandas as pd
 import pytest
+import scipy.io
 import scipy.sparse as sp
 from anndata import AnnData
+from PIL import Image
 
-from sclr import LongData
-from sclr.core.spatial_io import (
-    read_slide_seq_lr,
-    read_slide_tags,
-    read_stereo_lr,
-    read_visium_lr,
-)
-
-# ---------------------------------------------------------------------------
-# Common: tiny LR reader factory
-# ---------------------------------------------------------------------------
+from sclr import LongData, attach_spatial, read_slide_tags, read_visium_lr
 
 
 def _make_lr_ldata(cells: list[str]) -> LongData:
@@ -35,349 +24,239 @@ def _make_lr_ldata(cells: list[str]) -> LongData:
     gene = AnnData(
         X=sp.csr_matrix(np.arange(len(cells) * 3, dtype=np.float32).reshape(len(cells), 3)),
         obs=obs,
-        var=pd.DataFrame(index=["GENE1", "GENE2", "GENE3"]),
+        var=pd.DataFrame(index=["ENSG00000000", "ENSG00000001", "ENSG00000002"]),
     )
     tx = AnnData(
-        X=sp.csr_matrix(np.ones((len(cells), 4), dtype=np.float32) * 2),
+        X=sp.csr_matrix(np.ones((len(cells), 3), dtype=np.float32) * 2),
         obs=obs,
-        var=pd.DataFrame({"gene_id": ["GENE1", "GENE1", "GENE2", "GENE3"]},
-                         index=["Tx_1a", "Tx_1b", "Tx_2", "Tx_3"]),
+        var=pd.DataFrame(
+            {"gene_id": ["ENSG00000000", "ENSG00000001", "ENSG00000002"]},
+            index=["Tx_0", "Tx_1", "Tx_2"],
+        ),
     )
-    return LongData({"gene": gene, "transcript": tx})
+    ld = LongData({"gene": gene, "transcript": tx})
+    ld.obs["raw_barcode"] = list(ld.obs_names)
+    return ld
 
 
-def _stub_lr_reader(cells):
-    def _read(path, **kwargs):
+def _stub_lr_reader(cells: list[str]):
+    def _read(_path, **_kwargs):
         return _make_lr_ldata(cells)
     return _read
 
 
-# ---------------------------------------------------------------------------
-# read_slide_seq_lr
-# ---------------------------------------------------------------------------
-
-
-class TestSlideSeqLr:
-    def test_csv_coords(self, tmp_path):
-        cells = ["BC_001-1", "BC_002-1", "BC_003-1"]
-        coords_path = tmp_path / "beads.csv"
+class TestAttachSpatial:
+    def test_slideseq_bead_locations_and_imagerow_col_axis_order(self, tmp_path):
+        cells = ["BC1", "BC2", "BC3"]
+        bead_csv = tmp_path / "BeadLocationsForR.csv"
         pd.DataFrame({
-            "barcode": cells,
-            "x": [10.0, 20.0, 30.0],
-            "y": [11.0, 21.0, 31.0],
-        }).to_csv(coords_path, index=False)
-        ld = read_slide_seq_lr(
-            coords_path, "ignored_path",
-            lr_reader=_stub_lr_reader(cells),
-        )
-        # Spatial coords on every modality.
-        for mod_name in ("gene", "transcript"):
-            assert "spatial" in ld.mod[mod_name].obsm
-            coords = ld.mod[mod_name].obsm["spatial"]
-            assert coords.shape == (3, 2)
+            "barcodes": cells,
+            "xcoord": [10.0, 20.0, 30.0],
+            "ycoord": [11.0, 21.0, 31.0],
+        }).to_csv(bead_csv, index=False)
 
-    def test_require_all_spots_raises(self, tmp_path):
-        cells = ["BC_001-1", "BC_002-1", "BC_003-1"]
-        coords_path = tmp_path / "beads_short.csv"
-        pd.DataFrame({
-            "barcode": cells[:2], "x": [10.0, 20.0], "y": [1.0, 2.0],
-        }).to_csv(coords_path, index=False)
-        with pytest.raises(ValueError, match="have no coords"):
-            read_slide_seq_lr(
-                coords_path, "ignored",
-                lr_reader=_stub_lr_reader(cells),
-                require_all_spots=True,
+        ld = attach_spatial(_make_lr_ldata(cells), bead_csv)
+        assert ld.obsm["spatial"].dtype == np.float64
+        for mod in ("gene", "transcript"):
+            np.testing.assert_array_equal(
+                ld.mod[mod].obsm["spatial"],
+                [[10.0, 11.0], [20.0, 21.0], [30.0, 31.0]],
             )
 
-    def test_intersect_drops_missing(self, tmp_path):
-        cells = ["BC_001-1", "BC_002-1", "BC_003-1"]
-        coords_path = tmp_path / "beads_partial.csv"
-        pd.DataFrame({
-            "barcode": cells[:2], "x": [10.0, 20.0], "y": [1.0, 2.0],
-        }).to_csv(coords_path, index=False)
-        ld = read_slide_seq_lr(
-            coords_path, "ignored",
-            lr_reader=_stub_lr_reader(cells),
-            require_all_spots=False,
+        # imagecol = horizontal X (col 0), imagerow = vertical Y (col 1)
+        img_df = pd.DataFrame({"barcode": ["BC1"], "imagerow": [100.0], "imagecol": [200.0]})
+        ld_img = attach_spatial(_make_lr_ldata(["BC1"]), img_df)
+        np.testing.assert_array_equal(ld_img.obsm["spatial"], [[200.0, 100.0]])
+
+    def test_h5ad_coords_and_barcode_transform(self, tmp_path):
+        cells_lr = ["AAACCT", "AAACGA"]
+        ad = AnnData(
+            X=sp.csr_matrix(np.ones((2, 1), dtype=np.float32)),
+            obs=pd.DataFrame(index=["AAACCT-1", "AAACGA-1"]),
+            var=pd.DataFrame(index=["G1"]),
         )
-        # Only 2 cells retained (BC_003 was dropped).
-        assert ld.n_obs == 2
+        ad.obsm["spatial"] = np.array([[5, 6], [7, 8]], dtype=np.int64)
+        h5ad = tmp_path / "stereo_cellbin.h5ad"
+        ad.write_h5ad(h5ad)
 
-    def test_custom_column_names(self, tmp_path):
-        cells = ["BC_001-1", "BC_002-1", "BC_003-1"]
-        coords_path = tmp_path / "beads_oddnames.csv"
-        pd.DataFrame({
-            "cell_id": cells,
-            "X": [10.0, 20.0, 30.0],
-            "Y": [11.0, 21.0, 31.0],
-        }).to_csv(coords_path, index=False)
-        ld = read_slide_seq_lr(
-            coords_path, "ignored",
-            lr_reader=_stub_lr_reader(cells),
-            barcode_col="cell_id", x_col="X", y_col="Y",
+        ld = attach_spatial(
+            _make_lr_ldata(cells_lr),
+            h5ad,
+            require_all=True,
+            barcode_transform=lambda bc: bc.removesuffix("-1"),
         )
-        assert ld.n_obs == 3
+        assert ld.obsm["spatial"].dtype == np.float64
+        np.testing.assert_array_equal(ld.obsm["spatial"], [[5.0, 6.0], [7.0, 8.0]])
 
-    def test_dataframe_coords_accepted(self):
-        cells = ["BC_001-1", "BC_002-1", "BC_003-1"]
-        coords_df = pd.DataFrame({
-            "barcode": cells,
-            "x": [10.0, 20.0, 30.0],
-            "y": [11.0, 21.0, 31.0],
-        })
-        ld = read_slide_seq_lr(
-            coords_df, "ignored",
-            lr_reader=_stub_lr_reader(cells),
-        )
-        assert ld.n_obs == 3
+    def test_partial_nan_in_y_or_inf_rejected(self):
+        cells = ["BC1", "BC2"]
+        bad_y = pd.DataFrame({"barcode": cells, "x": [1.0, 2.0], "y": [10.0, np.nan]})
+        with pytest.raises(ValueError, match="no finite coords row"):
+            attach_spatial(_make_lr_ldata(cells), bad_y, require_all=True)
+        ld_sub = attach_spatial(_make_lr_ldata(cells), bad_y, require_all=False)
+        assert list(ld_sub.obs_names) == ["BC1"]
 
-    def test_lr_reader_returning_non_longdata_raises(self, tmp_path):
-        coords_path = tmp_path / "beads.csv"
-        pd.DataFrame({"barcode": ["A"], "x": [1.0], "y": [1.0]}).to_csv(
-            coords_path, index=False)
-
-        def bad_reader(path, **kw):
-            return "not a longdata"
-        with pytest.raises(ValueError, match="lr_reader must return"):
-            read_slide_seq_lr(coords_path, "x", lr_reader=bad_reader)
+        bad_inf = pd.DataFrame({"barcode": cells, "x": [np.inf, 2.0], "y": [10.0, 20.0]})
+        with pytest.raises(ValueError, match="no finite coords row"):
+            attach_spatial(_make_lr_ldata(cells), bad_inf, require_all=True)
 
 
-# ---------------------------------------------------------------------------
-# read_stereo_lr
-# ---------------------------------------------------------------------------
-
-
-class TestStereoLr:
-    def test_tsv_coords(self, tmp_path):
-        cells = ["bin_1", "bin_2", "bin_3"]
-        coords_path = tmp_path / "stereo.tsv"
-        pd.DataFrame({
-            "barcode": cells, "x": [1.0, 2.0, 3.0], "y": [10.0, 20.0, 30.0],
-        }).to_csv(coords_path, index=False, sep="\t")
-        ld = read_stereo_lr(
-            coords_path, "ignored",
-            lr_reader=_stub_lr_reader(cells),
-        )
-        assert ld.n_obs == 3
-        assert "spatial" in ld.mod["gene"].obsm
-
-
-# ---------------------------------------------------------------------------
-# read_slide_tags
-# ---------------------------------------------------------------------------
-
-
-class TestSlideTags:
-    def test_snrna_only_returns_anndata(self, tmp_path):
-        cells = ["nuc_1", "nuc_2", "nuc_3"]
-        snrna = AnnData(
-            X=sp.csr_matrix(np.ones((3, 5), dtype=np.float32)),
-            obs=pd.DataFrame(index=cells),
-            var=pd.DataFrame(index=[f"GENE_{i}" for i in range(5)]),
-        )
-        snrna_path = tmp_path / "snrna.h5ad"
-        snrna.write_h5ad(snrna_path)
-        coords_path = tmp_path / "coords.csv"
-        pd.DataFrame({
-            "barcode": cells, "x": [1.0, 2.0, 3.0], "y": [4.0, 5.0, 6.0],
-        }).to_csv(coords_path, index=False)
-
-        out = read_slide_tags(snrna_path, coords_path)
-        assert isinstance(out, AnnData)
-        assert "spatial" in out.obsm
-        assert (out.var["platform"] == "10x-snRNA").all()
-
-    def test_with_lr_returns_longdata(self, tmp_path):
-        cells = ["nuc_1", "nuc_2", "nuc_3"]
-        snrna = AnnData(
-            X=sp.csr_matrix(np.ones((3, 5), dtype=np.float32)),
-            obs=pd.DataFrame(index=cells),
-            var=pd.DataFrame(index=[f"GENE_{i}" for i in range(5)]),
-        )
-        snrna_path = tmp_path / "snrna.h5ad"
-        snrna.write_h5ad(snrna_path)
-        coords_path = tmp_path / "coords.csv"
-        pd.DataFrame({
-            "barcode": cells, "x": [1.0, 2.0, 3.0], "y": [4.0, 5.0, 6.0],
-        }).to_csv(coords_path, index=False)
-
-        ld = read_slide_tags(
-            snrna_path, coords_path,
-            lr_path="ignored",
-            lr_reader=_stub_lr_reader(cells),
-        )
-        assert isinstance(ld, LongData)
-        assert ("gene_sr" in ld.mod)
-        assert "spatial" in ld.mod["gene"].obsm
-
-    def test_lr_cells_need_a_located_nucleus(self, tmp_path):
-        # nuc_3 has an snRNA row but no coordinate, nuc_4 a coordinate but no snRNA row.
-        snrna = AnnData(
-            X=sp.csr_matrix(np.arange(15, dtype=np.float32).reshape(3, 5)),
-            obs=pd.DataFrame(index=["nuc_1", "nuc_2", "nuc_3"]),
-            var=pd.DataFrame(index=[f"GENE_{i}" for i in range(5)]),
-        )
-        snrna.write_h5ad(tmp_path / "snrna.h5ad")
-        coords = pd.DataFrame({"barcode": ["nuc_1", "nuc_2", "nuc_4"], "x": [1.0, 2.0, 4.0], "y": [4.0, 5.0, 7.0]})
-        ld = read_slide_tags(
-            tmp_path / "snrna.h5ad", coords, lr_path="ignored",
-            lr_reader=_stub_lr_reader(["nuc_4", "nuc_2", "nuc_3", "nuc_1"]),
-        )
-        assert list(ld.obs_names) == ["nuc_2", "nuc_1"]
-        np.testing.assert_array_equal(ld.mod["gene_sr"].X.toarray(), snrna.X.toarray()[[1, 0]])
-        for mod in ("gene", "transcript", "gene_sr"):
-            np.testing.assert_array_equal(ld.mod[mod].obsm["spatial"], [[2.0, 5.0], [1.0, 4.0]])
-
-        snrna[:2].write_h5ad(tmp_path / "located.h5ad")
-        with pytest.raises(ValueError, match=r"1 cells have no located snRNA nucleus \(e\.g\. \['nuc_4'\]\)"):
-            read_slide_tags(
-                tmp_path / "located.h5ad", coords, lr_path="ignored",
-                lr_reader=_stub_lr_reader(["nuc_1", "nuc_2", "nuc_4"]), require_all_spots=True,
-            )
-
-    def test_lr_path_without_reader_raises(self, tmp_path):
-        snrna = AnnData(
-            X=sp.csr_matrix(np.ones((1, 1), dtype=np.float32)),
-            obs=pd.DataFrame(index=["X"]),
-            var=pd.DataFrame(index=["G"]),
-        )
-        snrna_path = tmp_path / "snrna.h5ad"
-        snrna.write_h5ad(snrna_path)
-        coords_path = tmp_path / "coords.csv"
-        pd.DataFrame({"barcode": ["X"], "x": [1.0], "y": [1.0]}).to_csv(
-            coords_path, index=False)
-        # lr_path supplied but lr_reader missing → still
-        # works as SR-only path because we only check both when one is given.
-        # Reverse: lr_reader without lr_path must raise.
-        with pytest.raises(ValueError, match="lr_path"):
-            read_slide_tags(snrna_path, coords_path,
-                            lr_reader=_stub_lr_reader(["X"]))
-
-
-# ---------------------------------------------------------------------------
-# read_visium_lr (using scanpy.read_visium directly)
-# ---------------------------------------------------------------------------
-
-
-def _write_minimal_visium(outs_dir: Path, cells: list[str]) -> None:
-    """Create a minimal Space Ranger outs/ tree readable by scanpy.read_visium.
-
-    We need:
-      - <outs>/filtered_feature_bc_matrix.h5  (the count matrix)
-      - <outs>/spatial/tissue_positions.csv   (per-spot coords)
-      - <outs>/spatial/scalefactors_json.json (image scale factors)
-      - <outs>/spatial/tissue_hires_image.png AND tissue_lowres_image.png
-
-    For our test we write a hand-rolled HDF5 in the 10x cellranger
-    matrix format.
-    """
-    import h5py
-    from PIL import Image  # type: ignore
-    outs_dir.mkdir(parents=True, exist_ok=True)
+def _write_visium_outs(
+    outs_dir: Path,
+    cells: list[str],
+    *,
+    use_h5: bool = True,
+    v1_positions: bool = False,
+    with_images: bool = True,
+    library_attr: str | None = "LIB1",
+) -> None:
     spatial_dir = outs_dir / "spatial"
-    spatial_dir.mkdir(exist_ok=True)
-
-    # filtered_feature_bc_matrix.h5
-    n_cells = len(cells)
-    n_genes = 5
+    spatial_dir.mkdir(parents=True, exist_ok=True)
+    n_cells, n_genes = len(cells), 4
+    gene_ids = [f"ENSG{i:08d}" for i in range(n_genes)]
     gene_names = [f"GENE_{i}" for i in range(n_genes)]
-    feature_ids = [f"ENSG{i:08d}" for i in range(n_genes)]
-    # 10x H5 format: shape is [n_features, n_barcodes] (genes, cells)
-    # BUT the underlying CSR data/indices/indptr represent the matrix
-    # in cells × genes orientation (scanpy swaps shape on read).
-    counts_cells_x_genes = sp.csr_matrix(
-        np.random.default_rng(0).integers(0, 5, (n_cells, n_genes)).astype(np.int32)
-    )
-    h5_path = outs_dir / "filtered_feature_bc_matrix.h5"
-    with h5py.File(h5_path, "w") as h:
-        m = h.create_group("matrix")
-        m.create_dataset("barcodes", data=np.array(cells, dtype="S"))
-        m.create_dataset("data", data=counts_cells_x_genes.data)
-        m.create_dataset("indices", data=counts_cells_x_genes.indices.astype(np.int32))
-        m.create_dataset("indptr", data=counts_cells_x_genes.indptr.astype(np.int32))
-        m.create_dataset("shape", data=np.array([n_genes, n_cells], dtype=np.int32))
-        feats = m.create_group("features")
-        feats.create_dataset("id", data=np.array(feature_ids, dtype="S"))
-        feats.create_dataset("name", data=np.array(gene_names, dtype="S"))
-        feats.create_dataset(
-            "feature_type", data=np.array(["Gene Expression"] * n_genes, dtype="S")
-        )
-        feats.create_dataset(
-            "genome", data=np.array(["mm10"] * n_genes, dtype="S")
-        )
+    mat = np.random.default_rng(0).integers(0, 5, (n_cells, n_genes)).astype(np.int32)
 
-    # spatial/tissue_positions.csv — Space Ranger v2 header
-    # in_tissue, array_row, array_col, pxl_row_in_fullres, pxl_col_in_fullres
+    if use_h5:
+        csr = sp.csr_matrix(mat)
+        with h5py.File(outs_dir / "filtered_feature_bc_matrix.h5", "w") as h:
+            if library_attr is not None:
+                h.attrs["library_ids"] = np.array([library_attr.encode()])
+                h.attrs["software_version"] = b"spaceranger-2.1.0"
+            m = h.create_group("matrix")
+            m.create_dataset("barcodes", data=np.array(cells, dtype="S"))
+            m.create_dataset("data", data=csr.data)
+            m.create_dataset("indices", data=csr.indices.astype(np.int32))
+            m.create_dataset("indptr", data=csr.indptr.astype(np.int32))
+            m.create_dataset("shape", data=np.array([n_genes, n_cells], dtype=np.int32))
+            fg = m.create_group("features")
+            fg.create_dataset("id", data=np.array(gene_ids, dtype="S"))
+            fg.create_dataset("name", data=np.array(gene_names, dtype="S"))
+            fg.create_dataset("feature_type", data=np.array(["Gene Expression"] * n_genes, dtype="S"))
+    else:
+        mex = outs_dir / "filtered_feature_bc_matrix"
+        mex.mkdir()
+        with gzip.open(mex / "barcodes.tsv.gz", "wt") as fh:
+            fh.write("\n".join(cells) + "\n")
+        with gzip.open(mex / "features.tsv.gz", "wt") as fh:
+            for gid, gn in zip(gene_ids, gene_names, strict=True):
+                fh.write(f"{gid}\t{gn}\tGene Expression\n")
+        tmp_mtx = mex / "matrix.mtx"
+        scipy.io.mmwrite(str(tmp_mtx), sp.coo_matrix(mat.T))
+        with open(tmp_mtx, "rb") as src, gzip.open(mex / "matrix.mtx.gz", "wb") as dst:
+            dst.write(src.read())
+        tmp_mtx.unlink()
+
     pos = pd.DataFrame({
         "barcode": cells,
         "in_tissue": [1] * n_cells,
         "array_row": list(range(n_cells)),
         "array_col": list(range(n_cells)),
-        "pxl_row_in_fullres": [100.0 * (i + 1) for i in range(n_cells)],
-        "pxl_col_in_fullres": [200.0 * (i + 1) for i in range(n_cells)],
+        "pxl_row_in_fullres": [100 * (i + 1) for i in range(n_cells)],
+        "pxl_col_in_fullres": [200 * (i + 1) for i in range(n_cells)],
     })
-    pos.to_csv(spatial_dir / "tissue_positions.csv", index=False)
+    if v1_positions:
+        pos.to_csv(spatial_dir / "tissue_positions_list.csv", index=False, header=False)
+    else:
+        pos.to_csv(spatial_dir / "tissue_positions.csv", index=False)
 
-    # scalefactors_json.json
-    sf = {
-        "tissue_hires_scalef": 0.1,
-        "tissue_lowres_scalef": 0.05,
-        "fiducial_diameter_fullres": 100.0,
-        "spot_diameter_fullres": 50.0,
-    }
-    (spatial_dir / "scalefactors_json.json").write_text(json.dumps(sf))
-
-    # Minimal 4×4 RGB tissue images.
-    img = Image.new("RGB", (4, 4), color=(200, 100, 50))
-    img.save(spatial_dir / "tissue_hires_image.png")
-    img.save(spatial_dir / "tissue_lowres_image.png")
+    (spatial_dir / "scalefactors_json.json").write_text(
+        json.dumps({"tissue_hires_scalef": 0.1, "tissue_lowres_scalef": 0.05})
+    )
+    if with_images:
+        img = Image.new("RGB", (4, 4), color=(200, 100, 50))
+        img.save(spatial_dir / "tissue_hires_image.png")
+        img.save(spatial_dir / "tissue_lowres_image.png")
 
 
 class TestVisiumLr:
-    def test_full_round_trip(self, tmp_path):
-        # 3 visium spots that match an LR LongData.
+    def test_h5_and_mex_zero_warnings_and_unified_gene_sr_schema(self, tmp_path):
         cells = ["AAACCT-1", "AAACGA-1", "AAACTG-1"]
-        outs = tmp_path / "outs"
-        _write_minimal_visium(outs, cells)
-        ld = read_visium_lr(
-            outs, "ignored",
-            lr_reader=_stub_lr_reader(cells),
-            library_id="testlib",
-        )
-        assert isinstance(ld, LongData)
-        # mod["gene_sr"] attached from Visium.
-        assert ("gene_sr" in ld.mod)
-        # Spatial coords mirrored to every modality.
-        for mod in ("gene", "transcript", "gene_sr"):
-            assert "spatial" in ld.mod[mod].obsm
-            assert ld.mod[mod].obsm["spatial"].shape == (3, 2)
-        # uns["spatial"] carries scalefactors / images.
-        assert "spatial" in ld.uns
-        assert "testlib" in ld.uns["spatial"]
+        outs_h5 = tmp_path / "outs_h5"
+        outs_mex = tmp_path / "outs_mex"
+        _write_visium_outs(outs_h5, cells, use_h5=True, v1_positions=False, with_images=True)
+        _write_visium_outs(outs_mex, cells, use_h5=False, v1_positions=True, with_images=False)
 
-    def test_lr_cells_off_the_spots(self, tmp_path):
-        import scanpy as sc
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            ld_h5 = read_visium_lr(outs_h5, "ignored", lr_reader=_stub_lr_reader(cells))
+            ld_mex = read_visium_lr(outs_mex, "ignored", lr_reader=_stub_lr_reader(cells))
+        assert not [w for w in rec if issubclass(w.category, FutureWarning)]
 
+        assert "LIB1" in ld_h5.uns["spatial"]
+        assert "hires" in ld_h5.uns["spatial"]["LIB1"]["images"]
+        assert "outs_mex" in ld_mex.uns["spatial"]
+        assert ld_mex.uns["spatial"]["outs_mex"]["images"] == {}
+
+        expected_xy = np.array([[200.0, 100.0], [400.0, 200.0], [600.0, 300.0]])
+        for ld in (ld_h5, ld_mex):
+            assert list(ld.mod["gene_sr"].var_names) == [f"ENSG{i:08d}" for i in range(4)]
+            assert list(ld.mod["gene_sr"].var["gene_name"]) == [f"GENE_{i}" for i in range(4)]
+            assert "biotype" not in ld.mod["gene_sr"].var.columns
+            assert ld.obsm["spatial"].dtype == np.float64
+            for mod in ("gene", "transcript", "gene_sr"):
+                assert ld.mod[mod].obsm["spatial"].dtype == np.float64
+                np.testing.assert_array_equal(ld.mod[mod].obsm["spatial"], expected_xy)
+        np.testing.assert_array_equal(ld_h5.mod["gene_sr"].X.toarray(), ld_mex.mod["gene_sr"].X.toarray())
+
+    def test_barcode_transform_and_off_spot_cells(self, tmp_path):
         spots = ["AAACCT-1", "AAACGA-1", "AAACTG-1"]
         outs = tmp_path / "outs"
-        _write_minimal_visium(outs, spots)
-        lr_reader = _stub_lr_reader(["AAACTG-1", "OFFTIS-1", "AAACCT-1", "AAACGA-1"])
-        ld = read_visium_lr(outs, "ignored", lr_reader=lr_reader, library_id="testlib")
-        assert list(ld.obs_names) == ["AAACTG-1", "AAACCT-1", "AAACGA-1"]
-        visium = sc.read_visium(outs, library_id="testlib")[ld.obs_names]
-        np.testing.assert_array_equal(ld.mod["gene_sr"].X.toarray(), visium.X.toarray())
-        for mod in ("gene", "transcript", "gene_sr"):
-            np.testing.assert_array_equal(ld.mod[mod].obsm["spatial"], visium.obsm["spatial"])
-        with pytest.raises(ValueError, match=r"1 cells have no coords row \(e\.g\. \['OFFTIS-1'\]\)"):
-            read_visium_lr(outs, "ignored", lr_reader=lr_reader, library_id="testlib", require_all_spots=True)
+        _write_visium_outs(outs, spots, use_h5=True, with_images=False, library_attr=None)
 
-    def test_rejects_non_longdata_lr(self, tmp_path):
-        cells = ["AAACCT-1", "AAACGA-1", "AAACTG-1"]
-        outs = tmp_path / "outs"
-        _write_minimal_visium(outs, cells)
+        lr_bare = _stub_lr_reader(["AAACTG", "OFFTIS", "AAACCT", "AAACGA"])
+        ld = read_visium_lr(
+            outs, "ignored", lr_reader=lr_bare, barcode_transform=lambda bc: bc.removesuffix("-1"),
+        )
+        assert list(ld.obs_names) == ["AAACTG", "AAACCT", "AAACGA"]
+        with pytest.raises(ValueError, match="1 cells have no finite coords row"):
+            read_visium_lr(
+                outs, "ignored", lr_reader=lr_bare,
+                barcode_transform=lambda bc: bc.removesuffix("-1"),
+                require_all_spots=True,
+            )
 
-        def bad_reader(path, **kw):
-            return None
-        with pytest.raises(ValueError, match="lr_reader must return"):
-            read_visium_lr(outs, "ignored", lr_reader=bad_reader,
-                           library_id="testlib")
+
+class TestSlideTags:
+    def _write_snrna(self, tmp_path: Path, cells: list[str]) -> Path:
+        ad = AnnData(
+            X=sp.csr_matrix(np.ones((len(cells), 2), dtype=np.float32)),
+            obs=pd.DataFrame(index=cells),
+            var=pd.DataFrame(index=["ENSG1", "ENSG2"]),
+        )
+        p = tmp_path / "snrna.h5ad"
+        ad.write_h5ad(p)
+        return p
+
+    def test_snrna_only_and_with_lr_and_scp_columns(self, tmp_path):
+        cells = ["N1", "N2", "N3"]
+        snrna_p = self._write_snrna(tmp_path, cells)
+        coords_p = tmp_path / "spatial.csv"
+        pd.DataFrame({"NAME": cells[:2], "X": [1.0, 2.0], "Y": [10.0, 20.0]}).to_csv(coords_p, index=False)
+
+        sn = read_slide_tags(snrna_p, coords_p, platform="Slide-tags-snRNA")
+        assert isinstance(sn, AnnData)
+        assert sn.n_obs == 2
+        assert sn.obsm["spatial"].dtype == np.float64
+        assert (sn.var["platform"] == "Slide-tags-snRNA").all()
+
+        ld = read_slide_tags(snrna_p, coords_p, lr_path="x", lr_reader=_stub_lr_reader(cells))
+        assert isinstance(ld, LongData)
+        assert ld.n_obs == 2
+        assert "gene_sr" in ld.mod
+
+    def test_zero_overlap_y_nan_and_unpaired_lr_args_raise(self, tmp_path):
+        snrna_p = self._write_snrna(tmp_path, ["N1", "N2"])
+        disjoint = pd.DataFrame({"barcode": ["OTHER"], "x": [1.0], "y": [2.0]})
+        with pytest.raises(ValueError, match="no overlap"):
+            read_slide_tags(snrna_p, disjoint)
+
+        bad_y = pd.DataFrame({"barcode": ["N1", "N2"], "x": [1.0, 2.0], "y": [10.0, np.nan]})
+        with pytest.raises(ValueError, match="no finite coords"):
+            read_slide_tags(snrna_p, bad_y, require_all_spots=True)
+
+        good = pd.DataFrame({"barcode": ["N1"], "x": [1.0], "y": [2.0]})
+        with pytest.raises(ValueError, match="must be passed together"):
+            read_slide_tags(snrna_p, good, lr_path="only_path")
+        with pytest.raises(ValueError, match="must be passed together"):
+            read_slide_tags(snrna_p, good, lr_reader=_stub_lr_reader(["N1"]))
