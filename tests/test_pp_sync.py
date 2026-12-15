@@ -37,5 +37,5 @@ class TestSync:
         new_names = list(ldata.mod["transcript"].obs_names)
         new_names[0] = "rogue_cell"
         ldata.mod["transcript"].obs_names = new_names
-        with pytest.raises(ValueError, match="not in 'gene'"):
+        with pytest.raises(ValueError, match="obs_names disagree with"):
             pp.sync(ldata)

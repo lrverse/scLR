@@ -26,7 +26,6 @@ from sclr._resolvers import (
 from sclr._stats._models import rho_only
 from sclr._stats._testing import bh_fdr, label_permutation_delta, run_chunks
 from sclr._stats._usage import gene_passes_coordination_filter
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["differential_variability"]
 
@@ -271,7 +270,7 @@ def differential_variability(  # noqa: PLR0913
         per = _empty_dv_frame()
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
         gene_ad = ldata.require("gene")
     write_uns_payload(
         gene_ad, key_added,

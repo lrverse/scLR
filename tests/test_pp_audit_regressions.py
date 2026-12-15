@@ -398,6 +398,54 @@ class TestContainerLifecycleAudit:
             pp.aggregate_tx_to_gene(ld)
         assert "log1p" not in ld.mod["gene"].uns
 
+    def test_compute_psi_drops_optional_event_transcript_tuples_for_h5lr(self, tmp_path):
+        import lrdata
+
+        ld = make_ldata(6, {"G1": 2}, seed=3)
+        genes = pd.DataFrame(
+            {"chrom": ["chr1"], "start": [100], "end": [600], "strand": ["+"], "biotype": [""], "name": ["G1"]},
+            index=pd.Index(["G1"], name="gene_id"),
+        )
+        txs = pd.DataFrame(
+            {"gene_id": ["G1", "G1"], "chrom": ["chr1", "chr1"], "start": [100, 100], "end": [600, 600],
+             "strand": ["+", "+"], "biotype": ["", ""], "length": [303, 202], "name": ["", ""], "support_level": ["", ""]},
+            index=pd.Index(["tx1", "tx2"], name="tx_id"),
+        )
+        exons = pd.DataFrame([
+            {"tx_id": "tx1", "exon_number": 1, "chrom": "chr1", "start": 100, "end": 200, "strand": "+"},
+            {"tx_id": "tx1", "exon_number": 2, "chrom": "chr1", "start": 300, "end": 400, "strand": "+"},
+            {"tx_id": "tx1", "exon_number": 3, "chrom": "chr1", "start": 500, "end": 600, "strand": "+"},
+            {"tx_id": "tx2", "exon_number": 1, "chrom": "chr1", "start": 100, "end": 200, "strand": "+"},
+            {"tx_id": "tx2", "exon_number": 2, "chrom": "chr1", "start": 500, "end": 600, "strand": "+"},
+        ])
+        jids = ["chr1:201-299:+", "chr1:401-499:+", "chr1:201-499:+"]
+        juncs = pd.DataFrame(
+            {"chrom": ["chr1"] * 3, "start": [201, 401, 201], "end": [299, 499, 499], "strand": ["+"] * 3,
+             "gene_id": ["G1"] * 3, "gene_ids_all": [("G1",)] * 3, "donor_site": pd.array([201, 401, 201], dtype="Int64"),
+             "acceptor_site": pd.array([299, 499, 499], dtype="Int64")},
+            index=pd.Index(jids, name="junction_id"),
+        )
+        cat = TranscriptCatalog(
+            genes=genes, transcripts=txs, exons=exons, junctions=juncs,
+            tx2junctions=sp.csr_matrix([[True, True, False], [False, False, True]], dtype=bool),
+        )
+        cat.detect_events(include_transcripts=True)
+        assert "inclusion_transcripts" in cat.events.columns
+        ld.catalog = cat
+        ld.mod["junction"] = AnnData(
+            X=sp.csr_matrix(np.full((ld.n_obs, 3), 10.0, dtype=np.float32)),
+            obs=pd.DataFrame(index=ld.obs_names.copy()),
+            var=pd.DataFrame(index=jids),
+        )
+        pp.compute_psi(ld, min_total=5)
+        assert "inclusion_transcripts" not in ld.mod["event"].var.columns
+        assert "exclusion_transcripts" not in ld.mod["event"].var.columns
+        out = tmp_path / "psi_tx.h5lr"
+        lrdata.write_h5lr(out, ld)
+        back = lrdata.read_h5lr(out)
+        assert "event" in back.mod
+        assert back.mod["event"].n_vars == 1
+
     def test_harmonize_ids_catalog_nan_preserved_and_float32_collapse(self):
         cells = ["c0", "c1"]
         tx = AnnData(
@@ -409,7 +457,7 @@ class TestContainerLifecycleAudit:
             genes=pd.DataFrame({"chrom": "chr1", "start": 1, "end": 100, "strand": "+", "biotype": "", "name": ""}, index=pd.Index(["ENSG01.1"], name="gene_id")),
             transcripts=pd.DataFrame({"gene_id": ["ENSG01.1", "ENSG01.1"], "chrom": "chr1", "start": 1, "end": 100, "strand": "+", "length": 100, "biotype": ""}, index=pd.Index(["ENST01.1", "ENST02.1"], name="tx_id")),
             exons=pd.DataFrame({"tx_id": ["ENST01.1", "ENST02.1"], "exon_number": 1, "chrom": "chr1", "start": 1, "end": 100}),
-            junctions=pd.DataFrame({"chrom": ["chr1"], "start": [20], "end": [80], "strand": ["+"], "gene_id": [np.nan], "gene_ids_all": [np.nan]}, index=pd.Index(["chr1:20-80:+"], name="junction_id")),
+            junctions=pd.DataFrame({"chrom": ["chr1"], "start": [20], "end": [80], "strand": ["+"], "gene_id": [np.nan], "gene_ids_all": [()]}, index=pd.Index(["chr1:20-80:+"], name="junction_id")),
             tx2junctions=sp.csr_matrix((2, 1), dtype=bool),
         )
         ld = LongData({"transcript": tx}, catalog=cat)

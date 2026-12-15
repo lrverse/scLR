@@ -22,7 +22,6 @@ from sclr._resolvers import (
 )
 from sclr._stats._testing import apply_bh_per_pair
 from sclr._stats._usage import group_sum_matrix
-from sclr.pp._mudata_utils import safe_copy
 from sclr.tl.dtu import _chi2_vectorized_pairs, _dtu_dirichlet_multinomial
 
 __all__ = ["alt_tes_test", "alt_tss_test", "apa_test"]
@@ -150,7 +149,7 @@ def _composition_test(  # noqa: PLR0913
             df = _empty_apa_frame()
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
         mod = ldata.require(modality)
     write_uns_payload(
         mod,

@@ -45,7 +45,6 @@ from sclr._stats._testing import (
     multinomial_perm_null_cluster_aware,
 )
 from sclr._stats._usage import dominant_fraction
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["coordinated_features", "coordinated_splicing"]
 
@@ -246,7 +245,7 @@ def coordinated_splicing(  # noqa: PLR0913
         )
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
         gene_ad = ldata.require("gene")
     _write_coordination(
         gene_ad, feature_matrix, null=null, cluster_labels=cluster_labels,
@@ -378,7 +377,7 @@ def coordinated_features(  # noqa: PLR0913
         )
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
         ad = ldata.require(on)
     _write_coordination(
         ad, feature_matrix, null=null, cluster_labels=cluster_labels,

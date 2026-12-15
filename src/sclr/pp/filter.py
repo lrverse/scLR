@@ -7,7 +7,6 @@ import pandas as pd
 from lrdata import LongData
 
 from sclr._resolvers import gene_modality, require_layer
-from sclr.pp._mudata_utils import safe_update
 from sclr.pp.qc import _axis_nnz, _axis_sum
 
 
@@ -89,13 +88,11 @@ def filter_cells(
         )
         raise ValueError(msg)
 
-    kept_names = gene.obs_names[keep]
-    obs_idx = ldata.obs_names.get_indexer(kept_names)
     if copy:
         ldata = ldata.copy()
     for ad in ldata.mod.values():
         ad._inplace_subset_obs(keep)
-    safe_update(ldata, obs_idx=obs_idx if (obs_idx >= 0).all() else None, preserve_obs=True, preserve_var=False)
+    ldata.update()
     return ldata if copy else None
 
 
@@ -111,22 +108,10 @@ def _filter_features(ldata, modality, *, min_cells, min_counts, copy):
     if keep.all():
         return ldata.copy() if copy else None
 
-    var_idx = None
-    preserve_var = False
-    mod_keys = set(ldata.mod.keys())
-    has_user_var_maps = any(k not in mod_keys for k in ldata.varm) or bool(ldata.varp)
-    if has_user_var_maps and modality in ldata.varmap:
-        vmap = np.asarray(ldata.varmap[modality])
-        keep_global = np.ones(ldata.n_vars, dtype=bool)
-        in_mod = vmap > 0
-        keep_global[in_mod] = keep[vmap[in_mod] - 1]
-        var_idx = np.flatnonzero(keep_global)
-        preserve_var = True
-
     if copy:
         ldata = ldata.copy()
     ldata.mod[modality]._inplace_subset_var(keep)
-    safe_update(ldata, obs_idx=None, preserve_obs=True, var_idx=var_idx, preserve_var=preserve_var)
+    ldata.update()
     return ldata if copy else None
 
 

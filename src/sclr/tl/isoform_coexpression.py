@@ -26,7 +26,6 @@ from sclr._resolvers import (
 )
 from sclr._stats._association import pairwise_spearman_nan_aware
 from sclr._stats._usage import gene_incidence
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["isoform_coexpression"]
 
@@ -140,7 +139,7 @@ def isoform_coexpression(  # noqa: PLR0913
     )
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
         tx_ad = ldata.require(modality)
     write_uns_payload(
         tx_ad, key_added, params=params,

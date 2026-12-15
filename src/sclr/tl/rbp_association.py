@@ -26,7 +26,6 @@ from sclr._resolvers import (
 from sclr._stats._association import rbp_target_correlation
 from sclr._stats._testing import bh_fdr
 from sclr._stats._usage import dominant_fraction
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["rbp_association"]
 
@@ -150,7 +149,7 @@ def rbp_association(  # noqa: PLR0913
     res["p_adj"] = bh_fdr(res["p_value"].to_numpy(dtype=float))
     res["significant"] = res["p_adj"] < fdr_threshold
 
-    target_ld = safe_copy(ldata) if copy else ldata
+    target_ld = ldata.copy() if copy else ldata
     write_uns_payload(
         target_ld, key_added,
         params={

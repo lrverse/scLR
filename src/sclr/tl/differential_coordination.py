@@ -30,7 +30,6 @@ from sclr._stats._network import (
     score_pair_set,
 )
 from sclr._stats._testing import multinomial_perm_null_cluster_aware
-from sclr.pp._mudata_utils import safe_copy
 from sclr.tl.coordinated_splicing import (
     _candidate_genes,
     _leiden_modules,
@@ -214,7 +213,7 @@ def differential_coordination(  # noqa: PLR0913
     )
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
         gene_ad = ldata.require("gene")
     write_uns_payload(
         gene_ad, key_added, params=params,

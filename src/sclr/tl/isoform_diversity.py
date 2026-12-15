@@ -25,7 +25,6 @@ from sclr._resolvers import (
 )
 from sclr._stats._testing import bh_fdr, mannwhitneyu_two_sided
 from sclr._stats._usage import _entropy_block
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["isoform_diversity"]
 
@@ -229,7 +228,7 @@ def isoform_diversity(
     ).astype(np.float32)
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
         gene = ldata.require("gene")
     gene.layers["isoform_entropy"] = entropy_layer
     gene.obs["isoform_entropy_mean"] = entropy_mean

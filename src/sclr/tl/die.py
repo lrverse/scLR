@@ -30,7 +30,6 @@ from sclr._resolvers import (
 )
 from sclr._stats._testing import apply_bh_per_pair
 from sclr._stats._usage import group_sum_matrix
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["die"]
 
@@ -173,7 +172,7 @@ def die(  # noqa: PLR0913
         df = _empty_die_frame()
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
     write_uns_payload(
         gene_modality(ldata),
         key_added,

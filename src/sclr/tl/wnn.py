@@ -11,7 +11,6 @@ from lrdata import LongData
 from scipy.sparse.linalg import eigsh
 
 from sclr._stats._wnn import WeightedNearestNeighbors
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["wnn"]
 
@@ -191,7 +190,7 @@ def wnn(  # noqa: PLR0913
         else None
     )
 
-    target_ld = safe_copy(ldata) if copy else ldata
+    target_ld = ldata.copy() if copy else ldata
     conn_key = f"{key_added}_connectivities"
     dist_key = f"{key_added}_distances"
     target_ld.obsp[conn_key] = graph.connectivities

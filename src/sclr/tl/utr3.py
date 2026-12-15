@@ -19,7 +19,6 @@ from sclr._resolvers import (
     write_uns_payload,
 )
 from sclr._stats._testing import apply_bh_per_pair, mannwhitneyu_two_sided
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["differential_utr3_length"]
 
@@ -164,7 +163,7 @@ def differential_utr3_length(
         df = _empty_utr3_frame()
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
         gene = ldata.require("gene")
     write_uns_payload(
         gene,

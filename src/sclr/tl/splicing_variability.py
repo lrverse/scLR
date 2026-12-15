@@ -25,7 +25,6 @@ from sclr._stats._association import label_order
 from sclr._stats._models import dm_lrt_overdispersion
 from sclr._stats._testing import bh_fdr, run_chunks
 from sclr._stats._usage import gene_passes_coordination_filter
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["splicing_variability"]
 
@@ -206,7 +205,7 @@ def splicing_variability(  # noqa: PLR0913
     classification = _classify(per, tested)
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
         gene_ad = ldata.require("gene")
     write_uns_payload(
         gene_ad, key_added,

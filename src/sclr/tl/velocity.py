@@ -8,7 +8,6 @@ import numpy as np
 from lrdata import LongData
 
 from sclr._scvelo import require_scvelo
-from sclr.pp._mudata_utils import safe_copy, safe_update
 
 __all__ = ["gene_velocity", "isoform_velocity"]
 
@@ -159,7 +158,7 @@ def _velocity(
             )
             raise ValueError(msg)
 
-    target_ld = safe_copy(ldata) if copy else ldata
+    target_ld = ldata.copy() if copy else ldata
     ad = target_ld.require(modality)
     n_vars_before = ad.n_vars
     vkey = kwargs.get("vkey", "velocity")
@@ -170,5 +169,5 @@ def _velocity(
     scv.tl.velocity(ad, mode=mode, **kwargs)
     scv.tl.velocity_graph(ad, vkey=vkey)
     if ad.n_vars != n_vars_before:
-        safe_update(target_ld)
+        target_ld.update()
     return target_ld if copy else None

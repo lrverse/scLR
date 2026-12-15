@@ -10,7 +10,6 @@ import pandas as pd
 from lrdata import LongData
 
 from sclr._resolvers import read_uns_payload, write_uns_payload
-from sclr.pp._mudata_utils import safe_copy
 from sclr.tl.allelic import _STR, _resolve_container_groups, _typed_frame
 
 __all__ = ["call_igh_clones"]
@@ -340,7 +339,7 @@ def call_igh_clones(
     )
 
     valid_conc = cell_calls["concordant"].dropna()
-    target_ld = safe_copy(ldata) if copy else ldata
+    target_ld = ldata.copy() if copy else ldata
     write_uns_payload(
         target_ld,
         key_added,

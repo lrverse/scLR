@@ -50,7 +50,6 @@ from sclr._stats._testing import (
     stratified_permutation_p,
 )
 from sclr._stats._usage import group_sum_matrix
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["dtu"]
 
@@ -327,7 +326,7 @@ def dtu(  # noqa: PLR0913
         df = _empty_dtu_frame(cols)
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
     write_uns_payload(
         gene_modality(ldata),
         key_added,

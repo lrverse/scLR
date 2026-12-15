@@ -87,10 +87,11 @@ def gene_features(catalog, tx_ids: Iterable[str]) -> pd.DataFrame:
     if catalog.cds is not None:
         cds = catalog.cds[catalog.cds["tx_id"].isin(tx_ids)]
         parts.append(cds.assign(feature="CDS"))
-        utrs = [catalog.get_utr(t) for t in pd.unique(cds["tx_id"])]
-        if utrs:
-            utr = pd.concat(utrs, ignore_index=True)
-            parts.append(utr.assign(feature=utr["side"].map(_UTR_FEATURE)))
+        coding_txs = pd.unique(cds["tx_id"])
+        if len(coding_txs):
+            utr = catalog.utrs_of(coding_txs)
+            if not utr.empty:
+                parts.append(utr.assign(feature=utr["side"].map(_UTR_FEATURE)))
     df = pd.concat(parts, ignore_index=True)
     out = pd.DataFrame({
         "tx_id": df["tx_id"].astype(str),

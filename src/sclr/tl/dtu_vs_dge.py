@@ -21,7 +21,6 @@ import pandas as pd
 from lrdata import LongData
 
 from sclr._resolvers import read_uns_payload, write_uns_payload
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["classify_dtu_vs_dge"]
 
@@ -132,7 +131,7 @@ def classify_dtu_vs_dge(  # noqa: PLR0913
     counts = res["label"].value_counts()
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
     write_uns_payload(
         ldata.require(dtu_modality),
         key_added,

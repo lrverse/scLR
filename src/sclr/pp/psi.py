@@ -13,7 +13,6 @@ from anndata import AnnData
 from lrdata import EVENT_TYPES, LongData
 
 from sclr._resolvers import distinct_events, resolve_counts_matrix
-from sclr.pp._mudata_utils import safe_update
 
 
 def _sparse_col_min(mat: sp.csr_matrix, n_rows: int) -> np.ndarray:
@@ -153,9 +152,17 @@ def compute_psi(
                     psi[i_rows[ok], inclusion.indices[ok]] = inclusion.data[ok]
             psi[m_rows, m_cols] = (psi[m_rows, m_cols].astype(np.float64) / m_tot).astype(np.float32)
 
-    # The list-valued junction columns stay on catalog.events; a list column
-    # would make the modality unwritable.
-    var = events.drop(columns=["inclusion_junctions", "exclusion_junctions"]).copy()
+    # Sequence-valued columns stay on catalog.events; tuple columns cannot be
+    # serialized on AnnData.var.
+    var = events.drop(
+        columns=[
+            "inclusion_junctions",
+            "exclusion_junctions",
+            "inclusion_transcripts",
+            "exclusion_transcripts",
+        ],
+        errors="ignore",
+    ).copy()
     var["coverage_min"] = _sparse_col_min(total_csr, n_obs)
     var["n_inclusion_junctions_present"] = n_incl
     var["n_exclusion_junctions_present"] = n_excl
@@ -173,8 +180,7 @@ def compute_psi(
         ldata = ldata.copy()
     if "event" in ldata.mod:
         warnings.warn("replacing the existing event modality", UserWarning, stacklevel=2)
-    dict.__setitem__(ldata.mod, "event", ev)
-    safe_update(ldata, preserve_obs=True, preserve_var=False)
+    ldata.mod["event"] = ev
     return ldata if copy else None
 
 

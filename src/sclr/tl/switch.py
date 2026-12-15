@@ -35,7 +35,6 @@ from sclr._resolvers import (
 )
 from sclr._stats._testing import apply_bh_per_pair
 from sclr._stats._usage import gene_incidence, nan_undetected_composition
-from sclr.pp._mudata_utils import safe_copy
 from sclr.tl.dtu import _most_shifted
 
 __all__ = ["switch"]
@@ -198,7 +197,7 @@ def switch(
         df = _empty_switch_frame()
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
     write_uns_payload(
         gene_modality(ldata),
         key_added,

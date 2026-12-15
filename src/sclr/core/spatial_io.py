@@ -147,12 +147,7 @@ def _transform_index(index: pd.Index, transform: Callable[[str], str], *, source
 
 def _transform_ldata_barcodes(ldata: LongData, transform: Callable[[str], str]) -> None:
     """Rename ``obs_names`` across every modality in place while keeping ``obs['raw_barcode']``."""
-    raw_bc = ldata.obs["raw_barcode"].to_numpy().copy() if "raw_barcode" in ldata.obs.columns else None
-    for name, mod in ldata.mod.items():
-        mod.obs_names = _transform_index(mod.obs_names, transform, source=f"mod[{name!r}]")
-    ldata.update()
-    if raw_bc is not None:
-        ldata.obs["raw_barcode"] = raw_bc
+    ldata.obs_names = _transform_index(ldata.obs_names, transform, source="LongData")
 
 
 def _attach_spatial_frame(

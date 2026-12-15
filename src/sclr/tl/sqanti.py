@@ -49,8 +49,9 @@ def classify_sqanti(
         Slack in bp for the FSM termini subcategories (SQANTI3: 50).
     fasta
         Indexed genome FASTA. Enables the ``RTS_stage`` (direct repeat
-        across a junction) and ``intra_priming_flag`` (A-rich 20 nt
-        downstream of the 3' end) scans.
+        across a junction), ``intra_priming_flag`` (A-rich 20 nt
+        downstream of the 3' end), and ``all_canonical_junctions``
+        (``GT-AG`` / ``GC-AG`` / ``AT-AC`` intron dinucleotide) scans.
     write
         Attach the result columns to ``catalog.transcripts``.
 
@@ -58,10 +59,10 @@ def classify_sqanti(
     -------
     DataFrame indexed by ``tx_id``: ``sqanti_category`` (Categorical),
     ``sqanti_subcategory``, ``reference_tx_id`` (best-matching reference
-    transcript; the parent gene set for Fusion), ``RTS_stage`` and
-    ``intra_priming_flag`` (nullable boolean, ``<NA>`` without ``fasta``
-    or, for ``RTS_stage``, on mono-exon transcripts) and
-    ``all_canonical_junctions`` (from ``catalog.junctions["canonical"]``).
+    transcript; the parent gene set for Fusion), and nullable booleans
+    ``RTS_stage``, ``intra_priming_flag``, and ``all_canonical_junctions``
+    (all ``<NA>`` without ``fasta``; ``RTS_stage`` is ``<NA>`` on mono-exon
+    transcripts).
     """
     if tss_tolerance < 0 or polya_tolerance < 0:
         msg = (
@@ -95,33 +96,12 @@ def classify_sqanti(
     if fasta is None:
         rts = [pd.NA] * len(tx_ids)
         priming = [pd.NA] * len(tx_ids)
+        all_canonical = [pd.NA] * len(tx_ids)
     else:
-        rts, priming = _scan_fasta_artifacts(fasta, tx_ids, query_idx)
+        rts, priming, all_canonical = _scan_fasta_artifacts(fasta, tx_ids, query_idx)
     df["RTS_stage"] = pd.array(rts, dtype="boolean")
     df["intra_priming_flag"] = pd.array(priming, dtype="boolean")
-
-    junctions = catalog.junctions
-    if junctions is not None and len(junctions) > 0:
-        can_mask = junctions["canonical"].fillna(value=False).to_numpy(dtype=bool)
-        can_df = junctions.loc[can_mask]
-        canonical = set(
-            zip(
-                can_df["chrom"].astype(str),
-                can_df["strand"].astype(str),
-                can_df["start"].to_numpy(dtype=np.int64).tolist(),
-                can_df["end"].to_numpy(dtype=np.int64).tolist(),
-                strict=False,
-            )
-        )
-    else:
-        canonical = set()
-    df["all_canonical_junctions"] = [
-        all(
-            (query_idx[t]["chrom"], query_idx[t]["strand"], d, a) in canonical
-            for d, a in query_idx[t]["chain"]
-        )
-        for t in tx_ids
-    ]
+    df["all_canonical_junctions"] = pd.array(all_canonical, dtype="boolean")
 
     if write:
         catalog.annotate_transcripts(df)
@@ -927,10 +907,25 @@ def _tts_has_intra_priming(chrom_seq: str, strand: str, tts_1b: int) -> bool:
     return seq.count("A") >= a_run
 
 
+_CANONICAL_SPLICE_SITES: frozenset[str] = frozenset({"GTAG", "GCAG", "ATAC"})
+
+
+def _junction_is_canonical(chrom_seq: str, strand: str, donor: int, acceptor: int) -> bool:
+    """Test whether 1-based inclusive intron ``[donor, acceptor]`` has canonical dinucleotides."""
+    if donor < 1 or acceptor > len(chrom_seq) or acceptor - donor + 1 < 4:
+        return False
+    left = chrom_seq[donor - 1 : donor + 1]
+    right = chrom_seq[acceptor - 2 : acceptor]
+    motif = left + right if strand == "+" else reverse_complement(right) + reverse_complement(left)
+    return motif in _CANONICAL_SPLICE_SITES
+
+
 def _scan_fasta_artifacts(
-    fasta: str | Path, tx_ids: list[str], query_idx: dict[str, dict],
-) -> tuple[list[bool | object], list[bool | object]]:
-    """Batch RTS and intra-priming scans by chromosome with junction/TTS deduplication."""
+    fasta: str | Path,
+    tx_ids: list[str],
+    query_idx: dict[str, dict],
+) -> tuple[list[bool | object], list[bool | object], list[bool | object]]:
+    """Batch RTS, intra-priming, and canonical-dinucleotide scans by chromosome."""
     by_chrom_juncs: dict[str, set[tuple[str, int, int]]] = defaultdict(set)
     by_chrom_tts: dict[str, set[tuple[str, int]]] = defaultdict(set)
     needed_chroms: set[str] = set()
@@ -948,6 +943,7 @@ def _scan_fasta_artifacts(
             by_chrom_juncs[chrom].add((strand, d, a))
 
     junc_rts: dict[tuple[str, str, int, int], bool] = {}
+    junc_can: dict[tuple[str, str, int, int], bool] = {}
     tts_priming: dict[tuple[str, str, int], bool] = {}
 
     with open_fasta(fasta) as fa:
@@ -956,11 +952,13 @@ def _scan_fasta_artifacts(
             chrom_seq = fa.fetch(chrom).upper()
             for strand, d, a in by_chrom_juncs.get(chrom, ()):
                 junc_rts[(chrom, strand, d, a)] = _junction_has_rts(chrom_seq, strand, d, a)
+                junc_can[(chrom, strand, d, a)] = _junction_is_canonical(chrom_seq, strand, d, a)
             for strand, tts in by_chrom_tts.get(chrom, ()):
                 tts_priming[(chrom, strand, tts)] = _tts_has_intra_priming(chrom_seq, strand, tts)
 
     rts: list[bool | object] = []
     priming: list[bool | object] = []
+    all_can: list[bool | object] = []
     for t in tx_ids:
         info = query_idx[t]
         chrom = info["chrom"]
@@ -968,12 +966,15 @@ def _scan_fasta_artifacts(
         if strand not in ("+", "-"):
             rts.append(pd.NA)
             priming.append(pd.NA)
+            all_can.append(pd.NA)
             continue
         chain = info["chain"]
         if not chain:
             rts.append(pd.NA)
+            all_can.append(True)
         else:
             rts.append(any(junc_rts[(chrom, strand, d, a)] for d, a in chain))
+            all_can.append(all(junc_can[(chrom, strand, d, a)] for d, a in chain))
         tts = info["tx_end"] if strand == "+" else info["tx_start"]
         priming.append(tts_priming[(chrom, strand, tts)])
-    return rts, priming
+    return rts, priming, all_can

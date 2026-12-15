@@ -11,7 +11,6 @@ from sklearn import cluster as sk_cluster
 from sklearn.decomposition import PCA
 
 from sclr._resolvers import dense_matrix, require_layer
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["cluster_by_splicing"]
 
@@ -130,7 +129,7 @@ def cluster_by_splicing(  # noqa: PLR0913 -- retain existing API while exposing 
         model = sk_cluster.KMeans(n_clusters=int(k), n_init=10, random_state=random_state)
     labels = model.fit_predict(X_pca)
 
-    target_ld = safe_copy(ldata) if copy else ldata
+    target_ld = ldata.copy() if copy else ldata
     ad = target_ld.require(on)
     ad.obsm["X_splicing_pca"] = X_pca
     ad.obs[key_added] = pd.Categorical.from_codes(

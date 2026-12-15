@@ -201,7 +201,6 @@ def _build_igh_models(
     """Derive human/mouse IGH constant-region models directly from ``TranscriptCatalog``."""
     genes = catalog.genes
     tx = catalog.transcripts
-    exons = catalog.exons
     names = genes["name"].astype(str) if "name" in genes.columns else genes.index.astype(str)
 
     # Prefer primary contigs over alt haplotypes when selecting canonical IGH genes.
@@ -232,7 +231,7 @@ def _build_igh_models(
 
     selected_gids = {gid for _, gid in selected}
     tx_sub_all = tx[tx["gene_id"].astype(str).isin(selected_gids)]
-    ex_sub_all = exons[exons["tx_id"].isin(tx_sub_all.index)]
+    ex_sub_all = catalog.exons_of(tx_sub_all.index)
     exons_by_tx: dict[str, list[tuple[int, int]]] = defaultdict(list)
     for tid, s, e in zip(ex_sub_all["tx_id"].astype(str), ex_sub_all["start"], ex_sub_all["end"], strict=True):
         exons_by_tx[tid].append((int(s), int(e)))
@@ -584,7 +583,10 @@ def profile_igh_from_bam(  # noqa: PLR0913
     """Profile long-read IgH constant subclasses, secreted/membrane 3' ends, and optional CDR3 clones.
 
     Derives human or mouse IGH constant-region exon models directly from
-    ``ldata.catalog``, computes **100% exact un-subsampled** constant subclass
+    ``ldata.catalog`` (preferring ``~catalog.transcripts["novel"]`` as
+    reference models when an extended annotation attaches a boolean ``novel``
+    column, else using all annotated transcripts), computes **100% exact
+    un-subsampled** constant subclass
     and secreted/membrane counts per cell, and optionally scores 5' CDR3 clone
     needles via a deterministic CRC32 bottom-k sketch
     (``max_cdr3_molecules_per_cell``) using ``rapidfuzz`` (``sclr[immune]``).

@@ -308,16 +308,14 @@ def _make_cat(transcripts, exons):
             juncs.append({
                 "jid": f"{ch}:{d}-{a}:{st}",
                 "chrom": ch, "start": d, "end": a, "strand": st,
-                "motif": "GT-AG", "canonical": True, "novel": False,
                 "gene_id": tx_df.loc[tx_id, "gene_id"],
-                "gene_ids_all": [tx_df.loc[tx_id, "gene_id"]],
+                "gene_ids_all": (tx_df.loc[tx_id, "gene_id"],),
                 "donor_site": d, "acceptor_site": a,
             })
     junc_df = (
         pd.DataFrame(juncs).drop_duplicates(subset="jid").set_index("jid")
         if juncs else pd.DataFrame(
-            columns=["chrom", "start", "end", "strand", "motif", "canonical",
-                     "novel", "gene_id", "gene_ids_all",
+            columns=["chrom", "start", "end", "strand", "gene_id", "gene_ids_all",
                      "donor_site", "acceptor_site"]
         )
     )
@@ -564,12 +562,12 @@ class TestEndToEndCategorization:
         }
         assert set(SQANTI_CATEGORIES) == sqanti3_canonical
 
-    def test_write_flags_and_canonical_junctions(self, query_cat, ref_cat):
+    def test_write_flags_and_sequence_columns_na_without_fasta(self, query_cat, ref_cat):
         df = classify_sqanti(query_cat, ref_cat, write=False)
         assert "sqanti_category" not in query_cat.transcripts.columns
         assert "sqanti_category" in df.columns
-        for tx in ("Q_FSM_REFMATCH", "Q_ISM_5P", "Q_NIC_CKS", "Q_NNC", "Q_INTER"):
-            assert bool(df.loc[tx, "all_canonical_junctions"])
+        for col in ("RTS_stage", "intra_priming_flag", "all_canonical_junctions"):
+            assert df[col].isna().all()
 
         classify_sqanti(query_cat, ref_cat, write=True)
         for col in (
@@ -577,3 +575,57 @@ class TestEndToEndCategorization:
             "RTS_stage", "intra_priming_flag", "all_canonical_junctions",
         ):
             assert col in query_cat.transcripts.columns
+
+
+class TestCanonicalFromFasta:
+    def test_gtf_catalog_canonical_dinucleotides_from_fasta(self, tmp_path):
+        """Canonical splice sites are evaluated from ``fasta`` (GT-AG / GC-AG / AT-AC) and ``<NA>`` without it."""
+        from lrdata import TranscriptCatalog
+
+        gtf = tmp_path / "mini.gtf"
+        gtf.write_text(
+            'chr1\ttest\tgene\t1\t100\t.\t+\t.\tgene_id "G1";\n'
+            'chr1\ttest\ttranscript\t1\t100\t.\t+\t.\tgene_id "G1"; transcript_id "T_CAN_GTAG";\n'
+            'chr1\ttest\texon\t1\t20\t.\t+\t.\tgene_id "G1"; transcript_id "T_CAN_GTAG";\n'
+            'chr1\ttest\texon\t41\t100\t.\t+\t.\tgene_id "G1"; transcript_id "T_CAN_GTAG";\n'
+            'chr1\ttest\ttranscript\t1\t100\t.\t+\t.\tgene_id "G1"; transcript_id "T_CAN_GCAG";\n'
+            'chr1\ttest\texon\t1\t25\t.\t+\t.\tgene_id "G1"; transcript_id "T_CAN_GCAG";\n'
+            'chr1\ttest\texon\t46\t100\t.\t+\t.\tgene_id "G1"; transcript_id "T_CAN_GCAG";\n'
+            'chr1\ttest\ttranscript\t1\t100\t.\t+\t.\tgene_id "G1"; transcript_id "T_NONCAN";\n'
+            'chr1\ttest\texon\t1\t30\t.\t+\t.\tgene_id "G1"; transcript_id "T_NONCAN";\n'
+            'chr1\ttest\texon\t51\t100\t.\t+\t.\tgene_id "G1"; transcript_id "T_NONCAN";\n'
+            'chr1\ttest\ttranscript\t1\t100\t.\t+\t.\tgene_id "G1"; transcript_id "T_MONO";\n'
+            'chr1\ttest\texon\t1\t100\t.\t+\t.\tgene_id "G1"; transcript_id "T_MONO";\n'
+            'chr1\ttest\tgene\t101\t200\t.\t-\t.\tgene_id "G2";\n'
+            'chr1\ttest\ttranscript\t101\t200\t.\t-\t.\tgene_id "G2"; transcript_id "T_MINUS_CAN";\n'
+            'chr1\ttest\texon\t101\t120\t.\t-\t.\tgene_id "G2"; transcript_id "T_MINUS_CAN";\n'
+            'chr1\ttest\texon\t141\t200\t.\t-\t.\tgene_id "G2"; transcript_id "T_MINUS_CAN";\n'
+        )
+        cat = TranscriptCatalog.from_gtf(gtf)
+        assert "canonical" not in cat.junctions.columns
+
+        df_no_fa = classify_sqanti(cat, cat, write=False)
+        assert df_no_fa["all_canonical_junctions"].isna().all()
+
+        pysam = pytest.importorskip("pysam")
+        seq = list("C" * 200)
+        # T_CAN_GTAG (+) intron [21, 40]: 0-based [20:22]=GT, [38:40]=AG
+        seq[20:22] = list("GT")
+        seq[38:40] = list("AG")
+        # T_CAN_GCAG (+) intron [26, 45]: 0-based [25:27]=GC, [43:45]=AG
+        seq[25:27] = list("GC")
+        seq[43:45] = list("AG")
+        # T_NONCAN (+) intron [31, 50]: stays CC..CC (non-canonical)
+        # T_MINUS_CAN (-) intron [121, 140]: + strand CT..AC -> - strand GT..AG
+        seq[120:122] = list("CT")
+        seq[138:140] = list("AC")
+        fa_path = tmp_path / "ref.fa"
+        fa_path.write_text(">chr1\n" + "".join(seq) + "\n")
+        pysam.faidx(str(fa_path))
+
+        df_fa = classify_sqanti(cat, cat, fasta=fa_path, write=False)
+        assert bool(df_fa.loc["T_CAN_GTAG", "all_canonical_junctions"]) is True
+        assert bool(df_fa.loc["T_CAN_GCAG", "all_canonical_junctions"]) is True
+        assert bool(df_fa.loc["T_NONCAN", "all_canonical_junctions"]) is False
+        assert bool(df_fa.loc["T_MONO", "all_canonical_junctions"]) is True
+        assert bool(df_fa.loc["T_MINUS_CAN", "all_canonical_junctions"]) is True

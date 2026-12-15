@@ -28,7 +28,6 @@ from sclr._resolvers import (
 from sclr._stats._models import bb_lrt_pooled_vs_split
 from sclr._stats._testing import apply_bh_per_pair
 from sclr._stats._usage import gene_incidence
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["traj_switch"]
 
@@ -256,7 +255,7 @@ def traj_switch(  # noqa: PLR0913
         df = _empty_traj_frame()
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
     write_uns_payload(
         gene_modality(ldata),
         key_added,

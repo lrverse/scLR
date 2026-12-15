@@ -12,7 +12,6 @@ from lrdata import LongData
 from scipy.sparse.linalg import LinearOperator, svds
 
 from sclr._resolvers import dense_matrix, require_layer
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["joint_embedding"]
 
@@ -129,7 +128,7 @@ def joint_embedding(
     else:
         emb, meta = _mofa(ldata, raw_mats, int(n_components), layer, likelihoods)
 
-    target_ld = safe_copy(ldata) if copy else ldata
+    target_ld = ldata.copy() if copy else ldata
     target_ld.uns[key_added] = meta
     target_ld.obsm[key_added] = emb
     target_ld.require("gene").obsm[key_added] = emb.copy()

@@ -9,7 +9,6 @@ import scipy.sparse as sp
 from anndata import AnnData
 from lrdata import LongData, TranscriptCatalog, read_h5lr, read_zarr, write_h5lr, write_zarr
 
-import sclr
 from sclr import tl
 from sclr._fasta import reverse_complement, slice_1b
 from sclr._stats._usage import dominant_fraction
@@ -131,17 +130,16 @@ def test_sqanti_ism_extended_utr_closest_ref_and_categories(tmp_path):
             {"tx_id": "R_BIG_INT", "exon_number": 2, "start": 3900, "end": 4000},
         ],
     )
-    # Custom non-standard junction IDs and nullable boolean with NA.
+    # Custom non-standard junction IDs (canonical splice sites come from FASTA).
     custom_j = pd.DataFrame(
         [
-            {"jid": "J_G1_1", "chrom": "chr1", "start": 201, "end": 499, "strand": "+", "motif": "GT-AG", "canonical": True, "novel": False, "gene_id": "G1", "gene_ids_all": ["G1"], "donor_site": 201, "acceptor_site": 499},
-            {"jid": "J_BRIDGE", "chrom": "chr1", "start": 601, "end": 2049, "strand": "+", "motif": "GT-AG", "canonical": pd.NA, "novel": True, "gene_id": "G1", "gene_ids_all": ["G1"], "donor_site": 601, "acceptor_site": 2049},
-            {"jid": "J_G2_1", "chrom": "chr1", "start": 2101, "end": 2499, "strand": "+", "motif": "GT-AG", "canonical": True, "novel": False, "gene_id": "G2", "gene_ids_all": ["G2"], "donor_site": 2101, "acceptor_site": 2499},
-            {"jid": "J_G3_INT", "chrom": "chr2", "start": 1101, "end": 1499, "strand": "+", "motif": "GT-AG", "canonical": True, "novel": True, "gene_id": "G3", "gene_ids_all": ["G3"], "donor_site": 1101, "acceptor_site": 1499},
-            {"jid": "J_MONO_OV", "chrom": "chr1", "start": 5201, "end": 5499, "strand": "+", "motif": "GT-AG", "canonical": True, "novel": True, "gene_id": "G_MONO", "gene_ids_all": ["G_MONO"], "donor_site": 5201, "acceptor_site": 5499},
+            {"jid": "J_G1_1", "chrom": "chr1", "start": 201, "end": 499, "strand": "+", "gene_id": "G1", "gene_ids_all": ("G1",), "donor_site": 201, "acceptor_site": 499},
+            {"jid": "J_BRIDGE", "chrom": "chr1", "start": 601, "end": 2049, "strand": "+", "gene_id": "G1", "gene_ids_all": ("G1",), "donor_site": 601, "acceptor_site": 2049},
+            {"jid": "J_G2_1", "chrom": "chr1", "start": 2101, "end": 2499, "strand": "+", "gene_id": "G2", "gene_ids_all": ("G2",), "donor_site": 2101, "acceptor_site": 2499},
+            {"jid": "J_G3_INT", "chrom": "chr2", "start": 1101, "end": 1499, "strand": "+", "gene_id": "G3", "gene_ids_all": ("G3",), "donor_site": 1101, "acceptor_site": 1499},
+            {"jid": "J_MONO_OV", "chrom": "chr1", "start": 5201, "end": 5499, "strand": "+", "gene_id": "G_MONO", "gene_ids_all": ("G_MONO",), "donor_site": 5201, "acceptor_site": 5499},
         ]
     ).set_index("jid")
-    custom_j["canonical"] = custom_j["canonical"].astype("boolean")
 
     query = _mini_catalog(
         transcripts=[
@@ -174,27 +172,31 @@ def test_sqanti_ism_extended_utr_closest_ref_and_categories(tmp_path):
         ],
         junctions=custom_j,
     )
-    # Fix exon 3 start to 2100 -> intron is (601, 2099), matches J_BRIDGE!
+    # Put canonical GT-AG on intron [201, 499] (Q_ISM_EXT) while bridge [601, 2049] stays non-canonical.
     fa_path = tmp_path / "ref.fa"
     pysam = pytest.importorskip("pysam")
-    fa_path.write_text(">chr1\n" + "C" * 8000 + "\n>chr2\n" + "G" * 5000 + "\n")
+    chr1 = list("C" * 8000)
+    chr1[200:202] = list("GT")
+    chr1[497:499] = list("AG")
+    fa_path.write_text(">chr1\n" + "".join(chr1) + "\n>chr2\n" + "G" * 5000 + "\n")
     pysam.faidx(str(fa_path))
 
     df = tl.classify_sqanti(query, ref, fasta=fa_path, write=False)
     assert df.loc["Q_ISM_EXT", "sqanti_category"] == "ISM"
     assert df.loc["Q_ISM_EXT", "sqanti_subcategory"] == "5prime_fragment"
     assert df.loc["Q_ISM_EXT", "reference_tx_id"] == "R1_LONG"
-    assert bool(df.loc["Q_ISM_EXT", "all_canonical_junctions"]) is True  # matched custom jid J_G1_1!
+    assert bool(df.loc["Q_ISM_EXT", "all_canonical_junctions"]) is True
 
     assert df.loc["Q_SPLICED_FUSION", "sqanti_category"] == "Fusion"
     assert df.loc["Q_SPLICED_FUSION", "reference_tx_id"] == "G1,G2"
-    assert bool(df.loc["Q_SPLICED_FUSION", "all_canonical_junctions"]) is False  # J_BRIDGE canonical is NA
+    assert bool(df.loc["Q_SPLICED_FUSION", "all_canonical_junctions"]) is False
 
     assert (df.loc["Q_MULTI_INTRON", "sqanti_category"], df.loc["Q_MULTI_INTRON", "sqanti_subcategory"]) == ("GenicIntron", "multi-exon")
     assert (df.loc["Q_MULTI_MONO", "sqanti_category"], df.loc["Q_MULTI_MONO", "sqanti_subcategory"]) == ("Genic", "multi-exon")
     assert (df.loc["Q_OPP_INTRON_MONO", "sqanti_category"], df.loc["Q_OPP_INTRON_MONO", "sqanti_subcategory"]) == ("GenicIntron", "mono-exon")
     assert pd.isna(df.loc["Q_UNSTRANDED", "RTS_stage"])
     assert pd.isna(df.loc["Q_UNSTRANDED", "intra_priming_flag"])
+    assert pd.isna(df.loc["Q_UNSTRANDED", "all_canonical_junctions"])
 
 
 # ---------------------------------------------------------------------------
@@ -523,7 +525,7 @@ def test_velocity_fail_fast_no_mutation_and_custom_vkey():
     assert "Mu" not in ld.mod["gene"].layers
 
     # NaN in layer fails fast
-    ld_nan = sclr.pp._mudata_utils.safe_copy(ld)
+    ld_nan = ld.copy()
     bad = ld_nan.mod["gene"].layers["unspliced"].toarray()
     bad[0, 0] = np.nan
     ld_nan.mod["gene"].layers["unspliced"] = bad

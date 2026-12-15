@@ -16,7 +16,6 @@ from scipy.stats import binomtest
 
 from sclr._resolvers import read_uns_payload, require_layer, resolve_obs_groups, write_uns_payload
 from sclr._stats._usage import group_sum_matrix
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = [
     "assign_allelic_clones",
@@ -510,7 +509,7 @@ def segment_allelic_imbalance(  # noqa: PLR0913
         },
     )
 
-    target_ld = safe_copy(ldata) if copy else ldata
+    target_ld = ldata.copy() if copy else ldata
     write_uns_payload(
         target_ld.require(modality),
         key_added,
@@ -741,7 +740,7 @@ def score_allelic_regions(  # noqa: PLR0913
         },
     )
 
-    target_ld = safe_copy(ldata) if copy else ldata
+    target_ld = ldata.copy() if copy else ldata
     ad = target_ld.require(modality)
     cols = pd.Index(region_ids, name=None)
     ad.obsm["region_llr"] = pd.DataFrame(llr_mat, index=ad.obs_names, columns=cols)
@@ -866,7 +865,7 @@ def assign_allelic_clones(
         }
     )
 
-    target_ld = safe_copy(ldata) if copy else ldata
+    target_ld = ldata.copy() if copy else ldata
     write_uns_payload(
         target_ld.require(modality),
         key_added,
@@ -1003,7 +1002,7 @@ def predict_cis_splicing(  # noqa: PLR0913
     r2_loh, n_loh_genes = _uncentered_r2(res_df[res_df["allelic_state"] == "loh"])
     r2_all, n_all_genes = _uncentered_r2(res_df)
 
-    target_ld = safe_copy(ldata) if copy else ldata
+    target_ld = ldata.copy() if copy else ldata
     write_uns_payload(
         target_ld,
         key_added,

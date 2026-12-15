@@ -8,7 +8,6 @@ from anndata import AnnData
 from lrdata import LongData
 
 from sclr._resolvers import require_layer
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["markers"]
 
@@ -115,7 +114,7 @@ def markers(
     )
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
         ad = ldata.require(modality)
     ad.uns[key_added] = tmp.uns[key_added]
     return ldata if copy else None

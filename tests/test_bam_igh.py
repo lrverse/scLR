@@ -272,3 +272,34 @@ def test_profile_igh_mouse_separate_exon_and_rapidfuzz_extra(tmp_path, monkeypat
     vdj = pd.DataFrame({"clone_id": ["C1"], "needle_nt": ["ACGTACGTACGTACGT"]})
     with pytest.raises(ImportError, match=r"sclr\[immune\]"):
         sclr.bam.profile_igh_from_bam(ld, vdj_clones=vdj)
+
+
+def test_profile_igh_from_gtf_catalog(tmp_path):
+    """``profile_igh_from_bam`` works cleanly on a ``TranscriptCatalog.from_gtf`` catalog (no ``novel`` column)."""
+    gtf = tmp_path / "igh.gtf"
+    gtf.write_text(
+        'chr14\ttest\tgene\t4001\t6000\t.\t-\t.\tgene_id "G_IGHM"; gene_name "IGHM";\n'
+        'chr14\ttest\ttranscript\t4801\t6000\t.\t-\t.\tgene_id "G_IGHM"; transcript_id "T_M_sec";\n'
+        'chr14\ttest\texon\t5601\t6000\t.\t-\t.\tgene_id "G_IGHM"; transcript_id "T_M_sec";\n'
+        'chr14\ttest\texon\t4801\t5300\t.\t-\t.\tgene_id "G_IGHM"; transcript_id "T_M_sec";\n'
+        'chr14\ttest\ttranscript\t4001\t6000\t.\t-\t.\tgene_id "G_IGHM"; transcript_id "T_M_mem";\n'
+        'chr14\ttest\texon\t5601\t6000\t.\t-\t.\tgene_id "G_IGHM"; transcript_id "T_M_mem";\n'
+        'chr14\ttest\texon\t5001\t5300\t.\t-\t.\tgene_id "G_IGHM"; transcript_id "T_M_mem";\n'
+        'chr14\ttest\texon\t4201\t4500\t.\t-\t.\tgene_id "G_IGHM"; transcript_id "T_M_mem";\n'
+    )
+    cat = TranscriptCatalog.from_gtf(gtf)
+    assert "novel" not in cat.transcripts.columns
+
+    reads = [
+        # IGHM secreted: [4801, 5300] (500M at 4800) + 300N + [5601, 6000] (400M)
+        {"name": "m_sec", "ref_start_0based": 4800, "cigar": "500M300N400M", "cb": "BC1", "ub": "U1", "is_reverse": True},
+        # IGHM membrane: [4201, 4500] (300M at 4200) + 500N + [5001, 5300] (300M) + 300N + [5601, 6000] (400M)
+        {"name": "m_mem", "ref_start_0based": 4200, "cigar": "300M500N300M300N400M", "cb": "BC2", "ub": "U2", "is_reverse": True},
+    ]
+    ld = _make_ldata(tmp_path, cat, reads, ref_name="chr14")
+    cc = sclr.bam.profile_igh_from_bam(ld)
+    models = ld.uns["igh"]["tables"]["models"].set_index("isotype")
+    assert models.at["IGHM", "architecture"] == "internal_donor"
+    by_cell = cc.set_index(["cell", "isotype", "form"])["n_molecules"]
+    assert by_cell[("c1", "IGHM", "secreted")] == 1
+    assert by_cell[("c2", "IGHM", "membrane")] == 1

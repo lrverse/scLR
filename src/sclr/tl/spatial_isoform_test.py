@@ -39,7 +39,6 @@ from sclr._resolvers import (
 from sclr._stats._spatial import knn_spatial_weights, morans_I_permutation_p
 from sclr._stats._testing import bh_fdr, run_chunks
 from sclr._stats._usage import dominant_tx_per_gene, gene_incidence
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["spatial_isoform_test"]
 
@@ -239,7 +238,7 @@ def spatial_isoform_test(  # noqa: PLR0913
     result["significant"] = result["p_adj"] < fdr_threshold
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
     write_uns_payload(
         ldata.require(_RESULT_MODALITY[modality]), key_added,
         params={

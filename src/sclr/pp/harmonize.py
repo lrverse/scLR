@@ -12,8 +12,6 @@ import scipy.sparse as sp
 from anndata import AnnData
 from lrdata import LongData
 
-from sclr.pp._mudata_utils import safe_update
-
 # Anchored on an Ensembl accession so clone-based symbols such as
 # ``AC079680.2`` are never treated as versioned ids.
 _ENSEMBL_VERSION = re.compile(r"^(ENS[A-Z]*[GT]\d+)\.\d+$")
@@ -108,23 +106,9 @@ def harmonize_barcodes(
     if copy:
         ldata = ldata.copy()
 
-    # Keep global ldata.obs columns (sample_name, raw_barcode, ...) aligned through update().
-    ref_target = targets[0]
-    old_to_new = dict(zip(ldata.mod[ref_target].obs_names.tolist(), renamed[ref_target].tolist(), strict=True))
-    new_global_idx = pd.Index(
-        [old_to_new.get(bc, bc) for bc in ldata._obs.index],
-        name=ldata._obs.index.name,
-    )
-    obs_idx = None
-    if not new_global_idx.equals(ref_post):
-        cand = new_global_idx.get_indexer(ref_post)
-        if (cand >= 0).all():
-            obs_idx = cand
-
-    ldata._obs.index = new_global_idx
-    for name, index in renamed.items():
-        ldata.mod[name].obs_names = index
-    safe_update(ldata, obs_idx=obs_idx, preserve_obs=True, preserve_var=False)
+    # Use LongData.obs_names setter: updates obs.index, every modality's
+    # obs_names, and DataFrame obsm indices atomically (handles partial renames too).
+    ldata.obs_names = ref_post
     return ldata if copy else None
 
 
@@ -198,74 +182,37 @@ def harmonize_ids(
             msg = f"the catalog is rewritten in full, so catalog-keyed modalities {skipped} cannot be skipped"
             raise ValueError(msg)
 
-    # Validate catalog indices and transformed modality names before mutating anything.
-    cat_indices = _validate_catalog_indices(ldata.catalog, transform) if ldata.catalog is not None else None
+    # Validate transformed modality names and build the renamed catalog before mutating anything.
     transformed_vars = {
         name: _transform_names(ldata.mod[name].var_names, transform, where=f"mod[{name!r}].var_names")
         for name in targets
     }
+    new_catalog = None
+    if ldata.catalog is not None:
+        _transform_names(ldata.catalog.genes.index, transform, where="catalog.genes.index")
+        _transform_names(ldata.catalog.transcripts.index, transform, where="catalog.transcripts.index")
+        new_catalog = ldata.catalog.rename_ids(gene_map=transform, tx_map=transform)
 
     if copy:
-        ldata = ldata.copy()
-    if ldata.catalog is not None and cat_indices is not None:
-        _apply_catalog_ids(ldata.catalog, transform, *cat_indices)
+        ldata = ldata.copy(copy_catalog=(new_catalog is None))
+    if new_catalog is not None:
+        ldata.catalog = new_catalog
 
-    # Phase 1: sum features that collapse onto one id, keeping their old
-    # names so the container sees a pure filter. Phase 2: rename. MuData
-    # cannot reconcile a filter and a rename in one update.
-    collapsed = False
+    # Phase 1: sum features that collapse onto one id via AlignedModDict assignment.
+    # Phase 2: rewrite var_names and var foreign keys, then refresh global var indices.
     for name in targets:
         ad = ldata.mod[name]
         new_names = transformed_vars[name]
         if len(set(new_names)) != len(new_names):
-            dict.__setitem__(ldata.mod, name, _collapse_modality(ad, new_names))
-            collapsed = True
-    if collapsed:
-        safe_update(ldata, preserve_obs=True, preserve_var=False)
+            ldata.mod[name] = _collapse_modality(ad, new_names)
     for name in targets:
         ad = ldata.mod[name]
         ad.var_names = pd.Index(_transform_names(ad.var_names, transform, where=f"mod[{name!r}].var_names"))
         for col in _VAR_ID_COLUMNS:
             if col in ad.var.columns:
                 ad.var[col] = _transform_column(ad.var[col], transform)
-    safe_update(ldata, preserve_obs=True, preserve_var=False)
+    ldata.update()
     return ldata if copy else None
-
-
-def _validate_catalog_indices(catalog, transform: Callable[[str], str]) -> tuple[pd.Index, pd.Index]:
-    def checked(df: pd.DataFrame, what: str) -> pd.Index:
-        new = pd.Index(_transform_names(df.index, transform, where=f"catalog.{what}.index"), name=df.index.name)
-        if new.has_duplicates:
-            msg = (
-                f"the transform collapses distinct catalog {what} onto "
-                f"{list(new[new.duplicated()].unique()[:3])!r}; deduplicate the annotation first"
-            )
-            raise ValueError(msg)
-        return new
-
-    return checked(catalog.genes, "genes"), checked(catalog.transcripts, "transcripts")
-
-
-def _apply_catalog_ids(
-    catalog, transform: Callable[[str], str], gene_index: pd.Index, tx_index: pd.Index,
-) -> None:
-    catalog.genes.index = gene_index
-    catalog.transcripts.index = tx_index
-    catalog.transcripts["gene_id"] = _transform_column(catalog.transcripts["gene_id"], transform)
-    catalog.exons["tx_id"] = _transform_column(catalog.exons["tx_id"], transform)
-    for table in (catalog.cds, catalog.utr):
-        if table is not None:
-            table["tx_id"] = _transform_column(table["tx_id"], transform)
-    if "gene_id" in catalog.junctions.columns:
-        catalog.junctions["gene_id"] = _transform_column(catalog.junctions["gene_id"], transform)
-    if "gene_ids_all" in catalog.junctions.columns:
-        catalog.junctions["gene_ids_all"] = catalog.junctions["gene_ids_all"].map(
-            lambda ids: [transform(g) if isinstance(g, str) else g for g in ids]
-            if isinstance(ids, (list, tuple, np.ndarray))
-            else ids
-        )
-    if catalog.events is not None and "gene_id" in catalog.events.columns:
-        catalog.events["gene_id"] = _transform_column(catalog.events["gene_id"], transform)
 
 
 def _sum_columns(mat, reducer: sp.csr_matrix):
@@ -321,9 +268,11 @@ def _collapse_modality(adata: AnnData, new_names: list[str]) -> AnnData:
 def qualify_modality_ids(
     ldata: LongData, modality: str, *, prefix: str, copy: bool = False,
 ) -> LongData | None:
-    """Prefix one modality's ``var_names`` to keep them globally unique for :func:`sclr.concat`.
+    """Prefix one modality's ``var_names`` to make ``var_names`` globally unique across modalities.
 
-    This is for two modalities sharing a namespace (``gene`` / ``gene_sr``).
+    Optional helper for two modalities sharing a namespace (``gene`` /
+    ``gene_sr``), e.g. before merging global ``var`` / ``varm`` / ``varp``
+    with :func:`sclr.concat`.
 
     A catalog-keyed modality cannot be prefixed while a catalog is
     attached; use :func:`harmonize_ids` to re-namespace both together.
@@ -339,7 +288,7 @@ def qualify_modality_ids(
         ldata = ldata.copy()
         ad = ldata.mod[modality]
     ad.var_names = prefix + ad.var_names
-    safe_update(ldata, preserve_obs=True, preserve_var=False)
+    ldata.update()
     return ldata if copy else None
 
 
@@ -408,5 +357,5 @@ def harmonize_junction_ids(
     if copy:
         ldata = ldata.copy()
     ldata.mod["junction"].var_names = new_names
-    safe_update(ldata, preserve_obs=True, preserve_var=False)
+    ldata.update()
     return ldata if copy else None

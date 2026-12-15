@@ -11,7 +11,6 @@ from scipy.stats import mannwhitneyu
 
 from sclr import LongData, pp, tl
 from sclr._stats._testing import cauchy_combine_p, mannwhitneyu_two_sided
-from sclr.pp._mudata_utils import safe_copy
 from sclr.tl.dtu import _chi2_from_totals, _dtu_dirichlet_multinomial
 
 
@@ -52,10 +51,10 @@ class TestSafeCopyMuData:
         ld.obsm["int_probe"] = np.arange(20, dtype=np.int64).reshape(-1, 1)
         ld.obsp["sp_probe"] = sp.eye(20, format="csr", dtype=np.float32)
 
-        cp = safe_copy(ld)
+        cp = ld.copy()
         assert cp.obsm["int_probe"].dtype == np.int64
         assert sp.issparse(cp.obsp["sp_probe"])
-        # tl.dtu(copy=True) uses safe_copy and must survive int64 obsm + sparse obsp.
+        # tl.dtu(copy=True) uses ldata.copy() and must survive int64 obsm + sparse obsp.
         ld2 = tl.dtu(ld, groupby="grp", method="chi2", copy=True)
         assert ld2 is not None
         assert "dtu" in ld2.mod["gene"].uns
@@ -221,7 +220,7 @@ class TestTrajSwitchAndSwitchRegressions:
             tl.switch(ld_aligned, along="state", ref_state="BOGUS")
 
         # Dense layer parity vs sparse two-pass.
-        ld_dense = safe_copy(ld_aligned)
+        ld_dense = ld_aligned.copy()
         ld_dense.mod["transcript"].layers["proportion"] = ld_dense.mod["transcript"].layers["proportion"].toarray()
         tl.switch(ld_dense, along="state", min_delta_pi=0.0, key_added="sw_dense")
         pd.testing.assert_frame_equal(r1, ld_dense.mod["gene"].uns["sw_dense"]["tables"]["results"])

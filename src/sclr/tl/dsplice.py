@@ -36,7 +36,6 @@ from sclr._resolvers import (
 from sclr._stats._models import bb_lrt_pooled_vs_split
 from sclr._stats._testing import apply_bh_per_pair
 from sclr._stats._usage import group_sum_matrix
-from sclr.pp._mudata_utils import safe_copy
 
 __all__ = ["dsplice"]
 
@@ -245,7 +244,7 @@ def dsplice(
         df = _empty_dsplice_frame()
 
     if copy:
-        ldata = safe_copy(ldata)
+        ldata = ldata.copy()
     write_uns_payload(
         ldata.require("event"),
         key_added,

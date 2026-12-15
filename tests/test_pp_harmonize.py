@@ -39,6 +39,22 @@ class TestStripSuffix:
         assert ldata.mod["gene"].obs_names[25] == names[25]
 
 
+    def test_partial_barcode_strip_preserves_obs_obsm_obsp(self, ldata):
+        # Only some barcodes end with '-1'; LongData.obs_names setter must handle partial renames cleanly.
+        names = [f"{n}-1" if i % 2 == 0 else n for i, n in enumerate(ldata.obs_names)]
+        ldata.obs_names = pd.Index(names)
+        ldata.obs["tag"] = list(range(ldata.n_obs))
+        ldata.obsm["int_tag"] = np.arange(ldata.n_obs, dtype=np.int64)[:, None]
+        ldata.obsp["graph"] = sp.eye(ldata.n_obs, format="csr", dtype=np.float32)
+
+        pp.harmonize_barcodes(ldata, strip_suffix="-1")
+        assert not any(n.endswith("-1") for n in ldata.obs_names)
+        assert all(ad.obs_names.equals(ldata.obs_names) for ad in ldata.mod.values())
+        assert ldata.obs["tag"].tolist() == list(range(ldata.n_obs))
+        assert ldata.obsm["int_tag"].dtype == np.int64
+        assert sp.issparse(ldata.obsp["graph"])
+
+
 class TestAddSuffix:
     def test_basic_add(self, ldata):
         original = list(ldata.mod["gene"].obs_names)
@@ -291,11 +307,15 @@ class TestQualifyModalityIds:
             return LongData({"gene": g, "gene_sr": gsr})
 
         a, b = mk("a"), mk("b")
-        with pytest.raises(ValueError, match="across modalities"):
-            lrdata.concat([a, b], join="outer")
+        # Default lrdata.concat allows shared feature ids across distinct modalities.
+        merged_default = lrdata.concat([a, b], join="outer")
+        assert merged_default.n_obs == 6
+        # Merging global var requires globally unique var_names; qualify_modality_ids resolves it.
+        with pytest.raises(ValueError, match="unique"):
+            lrdata.concat([a, b], join="outer", merge="first")
         pp.qualify_modality_ids(a, "gene_sr", prefix="sr:")
         pp.qualify_modality_ids(b, "gene_sr", prefix="sr:")
-        merged = lrdata.concat([a, b], join="outer")
+        merged = lrdata.concat([a, b], join="outer", merge="first")
         assert merged.n_obs == 6
 
     def test_unknown_modality_raises(self, ldata):
@@ -350,7 +370,15 @@ class TestHarmonizeGeneIdsAll:
             junctions=junctions,
             tx2junctions=sp.csr_matrix((1, 1), dtype=bool),
         )
+        cat.events = pd.DataFrame(
+            {"event_type": ["SE"], "gene_id": ["ENSG01.1"], "chrom": ["chr1"],
+             "alt_start": [40], "alt_end": [60], "strand": ["+"],
+             "inclusion_junctions": [("chr1:40-60:+",)], "exclusion_junctions": [()]},
+            index=pd.Index(["ENSG01.1;SE:chr1:39-40:60-61:+"], name="event_id"),
+        )
         ld = LongData({"gene": gene}, catalog=cat)
         pp.harmonize_ids(ld)
-        assert ld.catalog.junctions["gene_ids_all"].iloc[0] == ["ENSG01", "ENSG02"]
+        assert ld.catalog.junctions["gene_ids_all"].iloc[0] == ("ENSG01", "ENSG02")
         assert ld.catalog.junctions["gene_id"].iloc[0] == "ENSG01"
+        assert ld.catalog.events.index.tolist() == ["ENSG01;SE:chr1:39-40:60-61:+"]
+        assert ld.catalog.events["gene_id"].iloc[0] == "ENSG01"
