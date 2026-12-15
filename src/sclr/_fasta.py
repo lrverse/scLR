@@ -1,17 +1,35 @@
-"""FASTA contig pre-flight shared by the ``fasta=`` tools."""
+"""FASTA helpers shared by the ``fasta=`` tools."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from pathlib import Path
 
-__all__ = ["require_contigs", "reverse_complement"]
+__all__ = ["open_fasta", "require_contigs", "reverse_complement", "slice_1b"]
 
-_COMPLEMENT = str.maketrans("ACGTNacgtn", "TGCANtgcan")
+_COMPLEMENT = str.maketrans(
+    "ACGTURYSWKMBDHVNacgturyswkmbdhvn",
+    "TGCAAYRSWMKVHDBNtgcaayrswmkvhdbn",
+)
 
 
 def reverse_complement(seq: str) -> str:
-    """Reverse complement of a nucleotide string (case preserved)."""
+    """Reverse complement of a nucleotide string (case and IUPAC codes preserved)."""
     return seq.translate(_COMPLEMENT)[::-1]
+
+
+def open_fasta(fasta: str | Path):
+    """Open an indexed FASTA via ``pysam.FastaFile`` (raising clearly if pysam is absent)."""
+    from sclr.bam import require_pysam
+
+    return require_pysam().FastaFile(str(fasta))
+
+
+def slice_1b(chrom_seq: str, start_1b: int, end_1b: int) -> str | None:
+    """Return the 1-based inclusive slice ``[start_1b, end_1b]`` or ``None`` if out of bounds."""
+    if start_1b < 1 or end_1b < start_1b or end_1b > len(chrom_seq):
+        return None
+    return chrom_seq[start_1b - 1 : end_1b]
 
 
 def require_contigs(fa, needed: Iterable[str], path) -> None:

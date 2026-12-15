@@ -1,9 +1,14 @@
 """Analysis tools for :class:`~lrdata.LongData`.
 
-Each tool takes a ``LongData``, accepts ``copy=`` and writes its result
-to ``ldata.mod[X].uns[key_added]`` as ``{"params", "tables", "summary"}``;
-``classify_sqanti``, ``predict_productivity`` and ``score_motifs`` take
-the :class:`~lrdata.TranscriptCatalog` instead and annotate it.
+Statistical tools accept a ``LongData`` (with ``copy=``) and write a
+``{"params", "tables", "summary"}`` payload to ``ldata.mod[X].uns[key_added]``
+or, for container-level analyses (``rbp_association``, ``predict_cis_splicing``,
+``call_igh_clones``), to ``ldata.uns[key_added]``. Embedding, graph, clustering
+and velocity tools (``joint_embedding``, ``wnn``, ``cluster_by_splicing``,
+``gene_velocity``, ``isoform_velocity``) write directly to ``obsm`` / ``obsp`` /
+``obs`` / ``layers`` and tool-specific ``uns`` blocks. Catalog tools
+(``classify_sqanti``, ``predict_productivity``, ``score_motifs``) operate on a
+:class:`~lrdata.TranscriptCatalog` and annotate it.
 """
 
 from sclr.tl.allelic import (

@@ -3,13 +3,15 @@
 ``method="maxent"`` scores the 9-nt donor and 23-nt acceptor windows
 with MaxEntScan (Yeo & Burge 2004; :mod:`sclr._stats._maxent`).
 ``method="spliceai"`` runs the SpliceAI ensemble (Jaganathan et al.
-2019) on a 10 kb window around each site; it needs the ``[spliceai]``
-extra and its model weights are licensed CC BY-NC 4.0.
+2019) on a 10 kb window around each exonic splice-site boundary; it
+needs the ``[spliceai]`` extra and its model weights are licensed
+CC BY-NC 4.0.
 """
 
 from __future__ import annotations
 
 import warnings
+from collections import defaultdict
 from functools import cache
 from pathlib import Path
 from typing import Literal
@@ -17,7 +19,7 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
-from sclr._fasta import reverse_complement
+from sclr._fasta import open_fasta, reverse_complement, slice_1b
 from sclr._stats._maxent import score3_batch, score5_batch
 
 __all__ = ["score_motifs"]
@@ -50,7 +52,7 @@ def score_motifs(
     write
         Write the score columns onto ``catalog.junctions``.
     spliceai_batch_size
-        Windows per Keras ``predict`` call.
+        Windows per Keras ``predict_on_batch`` call (must be >= 1).
     spliceai_n_jobs_models
         How many of the five SpliceAI ensemble members to average (1-5).
 
@@ -61,48 +63,34 @@ def score_motifs(
     (probabilities). NaN marks sites that could not be scored; one
     ``UserWarning`` summarises the causes (chromosome absent from the
     FASTA, window off the chromosome edge, strand neither ``+`` nor
-    ``-``, non-ACGT bases).
+    ``-``, and for ``maxent``, non-ACGT bases; SpliceAI encodes non-ACGT
+    bases as all-zero one-hot vectors matching upstream SpliceAI).
     """
     if method == "maxent":
         return _score_maxent(catalog, fasta, write=write)
     if method == "spliceai":
+        if not (1 <= int(spliceai_n_jobs_models) <= 5):
+            msg = f"spliceai_n_jobs_models must be in 1..5, got {spliceai_n_jobs_models}"
+            raise ValueError(msg)
+        if int(spliceai_batch_size) < 1:
+            msg = f"spliceai_batch_size must be >= 1, got {spliceai_batch_size}"
+            raise ValueError(msg)
         return _score_spliceai(
             catalog, fasta, write=write,
-            batch_size=spliceai_batch_size,
-            n_models=spliceai_n_jobs_models,
+            batch_size=int(spliceai_batch_size),
+            n_models=int(spliceai_n_jobs_models),
         )
     msg = f"method={method!r}; expected 'maxent' or 'spliceai'"
     raise ValueError(msg)
 
 
 # ---------------------------------------------------------------------------
-# Sequence extraction
+# Sequence extraction & warning helpers
 # ---------------------------------------------------------------------------
 
 # Sentinels for a window that could not be retrieved: right length, score NaN.
 _NO_SEQ_5P = "N" * 9
 _NO_SEQ_3P = "N" * 23
-
-
-def _open_fasta(fasta: str | Path):
-    from sclr.bam import require_pysam
-
-    return require_pysam().FastaFile(str(fasta))
-
-
-def _fetch_window(
-    fa, chrom: str, start_1b: int, end_1b: int, chrom_set: set,
-) -> str | None:
-    """Fetch the genomic sequence of ``[start_1b, end_1b]`` (1-based inclusive).
-
-    ``None`` when the chromosome is absent or the window leaves the chromosome.
-    """
-    if chrom not in chrom_set or start_1b < 1:
-        return None
-    seq = fa.fetch(chrom, start_1b - 1, end_1b)
-    if len(seq) != end_1b - start_1b + 1:
-        return None
-    return seq
 
 
 def _warn_unscored(method: str, **counts: int) -> None:
@@ -122,56 +110,68 @@ def _warn_unscored(method: str, **counts: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# MaxEntScan
+# MaxEntScan (chromosome-batched slicing)
 # ---------------------------------------------------------------------------
 
 
 def _score_maxent(catalog, fasta, *, write: bool) -> pd.DataFrame:
     jc = catalog.junctions
+    n = len(jc)
     chroms = jc["chrom"].astype(str).to_numpy()
-    starts = jc["start"].astype(int).to_numpy()
-    ends = jc["end"].astype(int).to_numpy()
+    starts = jc["start"].to_numpy(dtype=np.int64, copy=False)
+    ends = jc["end"].to_numpy(dtype=np.int64, copy=False)
     strands = jc["strand"].astype(str).to_numpy()
 
-    seqs_5p: list[str] = []
-    seqs_3p: list[str] = []
-    retrieved_5p: list[bool] = []
-    retrieved_3p: list[bool] = []
+    seqs_5p = [_NO_SEQ_5P] * n
+    seqs_3p = [_NO_SEQ_3P] * n
+    retrieved_5p = np.zeros(n, dtype=bool)
+    retrieved_3p = np.zeros(n, dtype=bool)
     n_chrom_missing = n_edge_truncated = n_bad_strand = 0
 
-    with _open_fasta(fasta) as fa:
-        chrom_set = set(fa.references)
-        for chrom, intron_s, intron_e, s in zip(chroms, starts, ends, strands, strict=False):
-            # Donor window: 3 exonic + 6 intronic nt; acceptor: 20 intronic
-            # + 3 exonic, both in mRNA orientation.
-            if s == "+":
-                s5 = _fetch_window(fa, chrom, intron_s - 3, intron_s + 5, chrom_set)
-                s3 = _fetch_window(fa, chrom, intron_e - 19, intron_e + 3, chrom_set)
-            elif s == "-":
-                raw5 = _fetch_window(fa, chrom, intron_e - 5, intron_e + 3, chrom_set)
-                raw3 = _fetch_window(fa, chrom, intron_s - 3, intron_s + 19, chrom_set)
-                s5 = None if raw5 is None else reverse_complement(raw5)
-                s3 = None if raw3 is None else reverse_complement(raw3)
-            else:
-                n_bad_strand += 1
-                s5 = s3 = None
+    rows_by_chrom: dict[str, list[int]] = defaultdict(list)
+    for i in range(n):
+        if strands[i] in ("+", "-"):
+            rows_by_chrom[chroms[i]].append(i)
+        else:
+            n_bad_strand += 1
 
-            n_unfetched = (s5 is None) + (s3 is None)
-            if n_unfetched and s in ("+", "-"):
-                if chrom in chrom_set:
-                    n_edge_truncated += n_unfetched
+    with open_fasta(fasta) as fa:
+        chrom_set = set(fa.references)
+        for chrom, idxs in rows_by_chrom.items():
+            if chrom not in chrom_set:
+                n_chrom_missing += 2 * len(idxs)
+                continue
+            chrom_seq = fa.fetch(chrom)
+            for i in idxs:
+                intron_s = int(starts[i])
+                intron_e = int(ends[i])
+                # Donor window: 3 exonic + 6 intronic nt; acceptor: 20 intronic
+                # + 3 exonic, both in mRNA orientation.
+                if strands[i] == "+":
+                    s5 = slice_1b(chrom_seq, intron_s - 3, intron_s + 5)
+                    s3 = slice_1b(chrom_seq, intron_e - 19, intron_e + 3)
                 else:
-                    n_chrom_missing += n_unfetched
-            seqs_5p.append(_NO_SEQ_5P if s5 is None else s5)
-            seqs_3p.append(_NO_SEQ_3P if s3 is None else s3)
-            retrieved_5p.append(s5 is not None)
-            retrieved_3p.append(s3 is not None)
+                    raw5 = slice_1b(chrom_seq, intron_e - 5, intron_e + 3)
+                    raw3 = slice_1b(chrom_seq, intron_s - 3, intron_s + 19)
+                    s5 = None if raw5 is None else reverse_complement(raw5)
+                    s3 = None if raw3 is None else reverse_complement(raw3)
+
+                if s5 is None:
+                    n_edge_truncated += 1
+                else:
+                    seqs_5p[i] = s5
+                    retrieved_5p[i] = True
+                if s3 is None:
+                    n_edge_truncated += 1
+                else:
+                    seqs_3p[i] = s3
+                    retrieved_3p[i] = True
 
     scores_5p = score5_batch(seqs_5p)
     scores_3p = score3_batch(seqs_3p)
     n_ambiguous = int(
-        (np.isnan(scores_5p) & np.asarray(retrieved_5p, dtype=bool)).sum()
-        + (np.isnan(scores_3p) & np.asarray(retrieved_3p, dtype=bool)).sum()
+        (np.isnan(scores_5p) & retrieved_5p).sum()
+        + (np.isnan(scores_3p) & retrieved_3p).sum()
     )
     _warn_unscored(
         "maxent", chrom_missing=n_chrom_missing, edge_truncated=n_edge_truncated,
@@ -186,7 +186,7 @@ def _score_maxent(catalog, fasta, *, write: bool) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# SpliceAI
+# SpliceAI (chromosome-batched & deduplicated across shared splice sites)
 # ---------------------------------------------------------------------------
 
 
@@ -197,11 +197,12 @@ def _warn_spliceai_license() -> None:
         "licensed CC BY-NC 4.0 (non-commercial); see "
         "https://github.com/Illumina/SpliceAI.",
         UserWarning,
-        stacklevel=4,
+        stacklevel=3,
     )
 
 
-def _import_spliceai_models(n_models: int):
+@cache
+def _load_spliceai_model(index: int):
     try:
         from importlib.resources import files
 
@@ -213,10 +214,11 @@ def _import_spliceai_models(n_models: int):
             "tensorflow packages: pip install sclr[spliceai]"
         )
         raise ImportError(msg) from exc
-    return [
-        load_model(str(model_dir.joinpath(f"spliceai{i}.h5")))
-        for i in range(1, n_models + 1)
-    ]
+    return load_model(str(model_dir.joinpath(f"spliceai{index}.h5")))
+
+
+def _import_spliceai_models(n_models: int) -> list:
+    return [_load_spliceai_model(i) for i in range(1, n_models + 1)]
 
 
 _ONE_HOT_TABLE = np.asarray(
@@ -234,8 +236,8 @@ def _one_hot_encode(seq: str) -> np.ndarray:
 
 
 _SPLICEAI_WINDOW_HALF = 5000
-_SPLICEAI_DONOR_CHANNEL = 2
 _SPLICEAI_ACCEPTOR_CHANNEL = 1
+_SPLICEAI_DONOR_CHANNEL = 2
 
 
 def _score_spliceai(
@@ -243,81 +245,90 @@ def _score_spliceai(
 ) -> pd.DataFrame:
     """Score every junction's donor and acceptor with the SpliceAI ensemble.
 
-    One-hot windows are consumed ``batch_size`` at a time, so memory is
-    bounded by two ``batch_size x 10001 x 4`` buffers.
+    SpliceAI predicts donor and acceptor probabilities at the **exonic**
+    boundary bases (``intron_start - 1`` and ``intron_end + 1`` on ``+``
+    strand; ``intron_end + 1`` and ``intron_start - 1`` on ``-`` strand).
+    Unique ``(chrom, strand, site_pos)`` windows are deduplicated before
+    inference and consumed ``batch_size`` at a time so memory is bounded
+    by one ``batch_size x 10001 x 4`` buffer.
     """
     _warn_spliceai_license()
     models = _import_spliceai_models(n_models)
 
     jc = catalog.junctions
+    n = len(jc)
     chroms = jc["chrom"].astype(str).to_numpy()
-    starts = jc["start"].astype(int).to_numpy()
-    ends = jc["end"].astype(int).to_numpy()
+    starts = jc["start"].to_numpy(dtype=np.int64, copy=False)
+    ends = jc["end"].to_numpy(dtype=np.int64, copy=False)
     strands = jc["strand"].astype(str).to_numpy()
 
-    n = len(jc)
     donor_scores = np.full(n, np.nan, dtype=np.float64)
     acceptor_scores = np.full(n, np.nan, dtype=np.float64)
     n_chrom_missing = n_edge_truncated = n_bad_strand = 0
 
-    def flush(rows: list[int], tensors: list[np.ndarray],
-              channel: int, out: np.ndarray) -> None:
-        if not rows:
+    # Map unique (chrom, strand, site_pos_1b) -> (donor_row_idxs, acceptor_row_idxs).
+    sites_by_chrom: dict[str, dict[tuple[str, int], tuple[list[int], list[int]]]] = defaultdict(dict)
+    for i in range(n):
+        s = strands[i]
+        if s == "+":
+            donor_pos_1b, acceptor_pos_1b = int(starts[i]) - 1, int(ends[i]) + 1
+        elif s == "-":
+            donor_pos_1b, acceptor_pos_1b = int(ends[i]) + 1, int(starts[i]) - 1
+        else:
+            n_bad_strand += 1
+            continue
+        chrom_map = sites_by_chrom[chroms[i]]
+        d_entry = chrom_map.get((s, donor_pos_1b))
+        if d_entry is None:
+            d_entry = ([], [])
+            chrom_map[(s, donor_pos_1b)] = d_entry
+        d_entry[0].append(i)
+        a_entry = chrom_map.get((s, acceptor_pos_1b))
+        if a_entry is None:
+            a_entry = ([], [])
+            chrom_map[(s, acceptor_pos_1b)] = a_entry
+        a_entry[1].append(i)
+
+    batch_targets: list[tuple[list[int], list[int]]] = []
+    batch_tensors: list[np.ndarray] = []
+
+    def flush() -> None:
+        if not batch_targets:
             return
-        out[rows] = _spliceai_ensemble_mean(
-            models, np.stack(tensors, axis=0), channel=channel,
-        )
-        rows.clear()
-        tensors.clear()
+        preds = _spliceai_ensemble_mean(models, np.stack(batch_tensors, axis=0))
+        for k, (d_rows, a_rows) in enumerate(batch_targets):
+            if d_rows:
+                donor_scores[d_rows] = preds[k, _SPLICEAI_DONOR_CHANNEL]
+            if a_rows:
+                acceptor_scores[a_rows] = preds[k, _SPLICEAI_ACCEPTOR_CHANNEL]
+        batch_targets.clear()
+        batch_tensors.clear()
 
-    donor_rows: list[int] = []
-    donor_x: list[np.ndarray] = []
-    acceptor_rows: list[int] = []
-    acceptor_x: list[np.ndarray] = []
-
-    with _open_fasta(fasta) as fa:
+    with open_fasta(fasta) as fa:
         chrom_set = set(fa.references)
-        for i in range(n):
-            chrom = chroms[i]
-            s = strands[i]
-            if s == "+":
-                donor_pos_1b, acceptor_pos_1b = starts[i], ends[i]
-            elif s == "-":
-                donor_pos_1b, acceptor_pos_1b = ends[i], starts[i]
-            else:
-                n_bad_strand += 1
+        for chrom, site_map in sites_by_chrom.items():
+            if chrom not in chrom_set:
+                n_chrom_missing += sum(len(d) + len(a) for d, a in site_map.values())
                 continue
-
-            for site_pos, rows, tensors in (
-                (donor_pos_1b, donor_rows, donor_x),
-                (acceptor_pos_1b, acceptor_rows, acceptor_x),
-            ):
-                seq = _fetch_window(
-                    fa, chrom,
+            chrom_seq = fa.fetch(chrom)
+            for (s, site_pos), (d_rows, a_rows) in site_map.items():
+                seq = slice_1b(
+                    chrom_seq,
                     site_pos - _SPLICEAI_WINDOW_HALF,
                     site_pos + _SPLICEAI_WINDOW_HALF,
-                    chrom_set,
                 )
                 if seq is None:
-                    if chrom in chrom_set:
-                        n_edge_truncated += 1
-                    else:
-                        n_chrom_missing += 1
+                    n_edge_truncated += len(d_rows) + len(a_rows)
                     continue
                 x = _one_hot_encode(seq)
                 if s == "-":
                     x = x[::-1, ::-1]
-                rows.append(i)
-                tensors.append(x)
+                batch_targets.append((d_rows, a_rows))
+                batch_tensors.append(x)
+                if len(batch_targets) >= batch_size:
+                    flush()
 
-            if len(donor_rows) >= batch_size:
-                flush(donor_rows, donor_x, _SPLICEAI_DONOR_CHANNEL, donor_scores)
-            if len(acceptor_rows) >= batch_size:
-                flush(acceptor_rows, acceptor_x,
-                      _SPLICEAI_ACCEPTOR_CHANNEL, acceptor_scores)
-
-    flush(donor_rows, donor_x, _SPLICEAI_DONOR_CHANNEL, donor_scores)
-    flush(acceptor_rows, acceptor_x, _SPLICEAI_ACCEPTOR_CHANNEL, acceptor_scores)
+    flush()
     _warn_unscored(
         "spliceai", chrom_missing=n_chrom_missing,
         edge_truncated=n_edge_truncated, bad_strand=n_bad_strand,
@@ -333,14 +344,13 @@ def _score_spliceai(
     return out
 
 
-def _spliceai_ensemble_mean(
-    models: list, x: np.ndarray, *, channel: int,
-) -> np.ndarray:
-    """Average the ``channel`` probability at the centre position over the ensemble.
+def _spliceai_ensemble_mean(models: list, x: np.ndarray) -> np.ndarray:
+    """Average center-position probabilities ``(batch, 3)`` over the SpliceAI ensemble.
 
     ``x`` is ``(batch, 10001, 4)``.
     """
-    total = np.zeros(x.shape[0], dtype=np.float64)
+    total = np.zeros((x.shape[0], 3), dtype=np.float64)
     for model in models:
-        total += model.predict(x, verbose=0)[:, 0, channel]
+        pred = np.asarray(model.predict_on_batch(x), dtype=np.float64)
+        total += pred[:, 0, :]
     return total / len(models)

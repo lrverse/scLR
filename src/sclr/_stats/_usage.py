@@ -303,7 +303,7 @@ def dominant_fraction(
     if X is None:
         X = require_layer(tx_ad, counts_layer, modality="transcript")
     dom = dominant_tx_per_gene(tx_ad, counts_layer=counts_layer, gene_groups=gene_groups, X=X)
-    genes = list(dom.index) if genes is None else [g for g in genes if g in dom.index]
+    genes = list(dom.index) if genes is None else [g for g in dict.fromkeys(genes) if g in dom.index]
     return dom, _fractions(X, tx_ad.obs_names, gene_groups, dom, min_total_count, genes)
 
 

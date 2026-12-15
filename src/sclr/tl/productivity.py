@@ -8,18 +8,19 @@ productive; any earlier stop is a premature termination codon.
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from collections import defaultdict
 from pathlib import Path
 from typing import Literal, get_args
 
 import numpy as np
 import pandas as pd
 
-from sclr._fasta import require_contigs, reverse_complement
+from sclr._fasta import open_fasta, require_contigs, reverse_complement, slice_1b
 from sclr.tl.sqanti import _interval_groups
 
 Productivity = Literal["PRO", "PTC", "NST", "NGO"]
 _VALID_LABELS: tuple[Productivity, ...] = get_args(Productivity)
+_STOP_CODONS: frozenset[str] = frozenset({"TAA", "TAG", "TGA"})
 
 
 def predict_productivity(
@@ -43,8 +44,10 @@ def predict_productivity(
         A stop more than this many nt upstream of the last exon junction
         is PTC (NMD target). FLAIR uses 55.
     fasta
-        Indexed genome FASTA. When given, a transcript whose CDS does not
-        start with ATG on the spliced mRNA is NST.
+        Indexed genome FASTA. When given, checks the 3 spliced mRNA bases
+        immediately downstream of the CDS (FLAIR non-stop rule): if fewer
+        than 3 bases remain or the triplet is not ``TAA`` / ``TAG`` /
+        ``TGA``, the transcript is labelled ``NST`` (non-stop).
     write
         Write ``catalog.transcripts["productivity"]`` (Categorical) and
         ``["nmd"]`` (``productivity == "PTC"``).
@@ -53,30 +56,77 @@ def predict_productivity(
     -------
     Categorical Series indexed by ``tx_id``.
     """
+    if ptc_window_nt < 0:
+        msg = f"ptc_window_nt must be >= 0, got {ptc_window_nt}"
+        raise ValueError(msg)
+
     exons = _interval_groups(catalog.exons)
     cds = _interval_groups(catalog.cds)
     tx = catalog.transcripts
-    tx_ids = tx.index.astype(str)
+    tx_ids = tx.index.astype(str).tolist()
     strands = tx["strand"].astype(str).to_numpy()
-    chroms = tx["chrom"].astype(str).to_numpy() if fasta is not None else [""] * len(tx)
+    chroms = tx["chrom"].astype(str).to_numpy() if fasta is not None else None
 
-    if fasta is None:
-        handle = nullcontext()
-    else:
-        from sclr.bam import require_pysam
+    labels = ["NGO"] * len(tx_ids)
+    stop_checks_by_chrom: dict[str, list[tuple[int, str, np.ndarray, np.ndarray, int, int]]] = defaultdict(list)
 
-        handle = require_pysam().FastaFile(str(fasta))
-    with handle as fa:
-        if fa is not None:
-            require_contigs(fa, set(chroms), fasta)
-        labels = [
-            _classify_one(
-                tx_id=tx_id, strand=strand, chrom=chrom,
-                exons=exons[tx_id], cds=cds.get(tx_id),
-                fa=fa, ptc_window_nt=ptc_window_nt,
+    for idx, tx_id in enumerate(tx_ids):
+        tx_cds = cds.get(tx_id)
+        if tx_cds is None:
+            continue
+        tx_exons = exons.get(tx_id)
+        if tx_exons is None:
+            msg = f"transcript {tx_id!r} has CDS rows but no rows in catalog.exons."
+            raise ValueError(msg)
+        strand = str(strands[idx])
+        if strand not in ("+", "-"):
+            msg = f"transcript {tx_id!r}: coding transcript requires strand '+' or '-', got {strand!r}."
+            raise ValueError(msg)
+
+        exon_starts, exon_ends = tx_exons
+        cds_starts, cds_ends = tx_cds
+        cds_last = int(cds_ends.max()) if strand == "+" else int(cds_starts.min())
+        hit = np.flatnonzero((exon_starts <= cds_last) & (cds_last <= exon_ends))
+        if hit.size == 0:
+            msg = (
+                f"transcript {tx_id!r}: 3'-most CDS base {cds_last} is not "
+                "inside any of its exons"
             )
-            for tx_id, strand, chrom in zip(tx_ids, strands, chroms, strict=False)
-        ]
+            raise ValueError(msg)
+        ei = int(hit[0]) if strand == "+" else int(hit[-1])
+
+        if len(exon_starts) == 1:
+            labels[idx] = "PRO"
+        else:
+            lengths = exon_ends - exon_starts + 1
+            if strand == "+":
+                last_coding = int(lengths[:ei].sum() + cds_last - exon_starts[ei])
+                exon_sizes = lengths.tolist()
+            else:
+                last_coding = int(lengths[ei + 1 :].sum() + exon_ends[ei] - cds_last)
+                exon_sizes = lengths[::-1].tolist()
+            labels[idx] = _flair_ptc_rule(
+                orf_end_pos=last_coding + 4,
+                exon_sizes=exon_sizes,
+                ptc_window_nt=ptc_window_nt,
+            )
+
+        if chroms is not None:
+            stop_checks_by_chrom[str(chroms[idx])].append(
+                (idx, strand, exon_starts, exon_ends, ei, cds_last)
+            )
+
+    if fasta is not None:
+        with open_fasta(fasta) as fa:
+            require_contigs(fa, set(chroms), fasta)
+            for chrom, items in stop_checks_by_chrom.items():
+                chrom_seq = fa.fetch(chrom).upper()
+                for idx, strand, exon_starts, exon_ends, ei, cds_last in items:
+                    stop_codon = _extract_stop_codon(
+                        chrom_seq, strand, exon_starts, exon_ends, ei, cds_last,
+                    )
+                    if stop_codon not in _STOP_CODONS:
+                        labels[idx] = "NST"
 
     series = pd.Series(
         pd.Categorical(labels, categories=list(_VALID_LABELS)),
@@ -90,64 +140,49 @@ def predict_productivity(
     return series
 
 
-def _classify_one(
-    *,
-    tx_id: str,
+def _extract_stop_codon(
+    chrom_seq: str,
     strand: str,
-    chrom: str,
-    exons: tuple[np.ndarray, np.ndarray],
-    cds: tuple[np.ndarray, np.ndarray] | None,
-    fa,
-    ptc_window_nt: int,
+    exon_starts: np.ndarray,
+    exon_ends: np.ndarray,
+    ei: int,
+    cds_last: int,
 ) -> str:
-    if cds is None:
-        return "NGO"
-    exon_starts, exon_ends = exons
-    cds_starts, cds_ends = cds
-    cds_first, cds_last = (
-        (cds_starts.min(), cds_ends.max()) if strand == "+"
-        else (cds_ends.max(), cds_starts.min())
-    )
-
-    if len(exon_starts) == 1:
-        label = "PRO"
+    """Extract the 3 spliced mRNA bases immediately downstream of ``cds_last``."""
+    need = 3
+    chunks: list[str] = []
+    if strand == "+":
+        s = cds_last + 1
+        n_ex = len(exon_starts)
+        for j in range(ei, n_ex):
+            e = int(exon_ends[j])
+            if s <= e:
+                take = min(need, e - s + 1)
+                seg = slice_1b(chrom_seq, s, s + take - 1)
+                if seg is None:
+                    return ""
+                chunks.append(seg)
+                need -= take
+                if need == 0:
+                    break
+            if j + 1 < n_ex:
+                s = int(exon_starts[j + 1])
     else:
-        orf_end = _orf_end_mrna_position(
-            strand=strand, exon_starts=exon_starts, exon_ends=exon_ends,
-            cds_starts=cds_starts, cds_ends=cds_ends,
-        )
-        if orf_end is None:
-            msg = (
-                f"transcript {tx_id!r}: 3'-most CDS base {cds_last} is not "
-                "inside any of its exons"
-            )
-            raise ValueError(msg)
-        label = _flair_ptc_rule(
-            orf_end_pos=orf_end,
-            exon_sizes=_mrna_exon_sizes(strand, exon_starts, exon_ends),
-            ptc_window_nt=ptc_window_nt,
-        )
-
-    if fa is None:
-        return label
-    cds_start_mrna = _genomic_to_mrna(strand, exon_starts, exon_ends, cds_first)
-    if cds_start_mrna is None:
-        msg = (
-            f"transcript {tx_id!r}: 5'-most CDS base {cds_first} is not "
-            "inside any of its exons"
-        )
-        raise ValueError(msg)
-    parts = [
-        fa.fetch(chrom, int(s) - 1, int(e))
-        for s, e in zip(exon_starts, exon_ends, strict=False)
-    ]
-    mrna = (
-        "".join(parts) if strand == "+"
-        else "".join(reverse_complement(p) for p in reversed(parts))
-    )
-    if mrna[cds_start_mrna:cds_start_mrna + 3].upper() != "ATG":
-        return "NST"
-    return label
+        e = cds_last - 1
+        for j in range(ei, -1, -1):
+            s = int(exon_starts[j])
+            if e >= s:
+                take = min(need, e - s + 1)
+                seg = slice_1b(chrom_seq, e - take + 1, e)
+                if seg is None:
+                    return ""
+                chunks.append(reverse_complement(seg))
+                need -= take
+                if need == 0:
+                    break
+            if j - 1 >= 0:
+                e = int(exon_ends[j - 1])
+    return "".join(chunks)
 
 
 def _flair_ptc_rule(
@@ -186,11 +221,6 @@ def _orf_end_mrna_position(
     cds_last = cds_ends.max() if strand == "+" else cds_starts.min()
     last_coding = _genomic_to_mrna(strand, exon_starts, exon_ends, cds_last)
     return None if last_coding is None else last_coding + 4
-
-
-def _mrna_exon_sizes(strand: str, starts: np.ndarray, ends: np.ndarray) -> list[int]:
-    sizes = np.asarray(ends, dtype=np.int64) - np.asarray(starts, dtype=np.int64) + 1
-    return (sizes if strand == "+" else sizes[::-1]).tolist()
 
 
 def _genomic_to_mrna(
