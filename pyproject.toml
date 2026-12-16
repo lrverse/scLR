@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "sclr"
+name = "sclr-python"
 dynamic = ["version"]
 description = "scverse-native Python framework for isoform and single-molecule analysis of long-read single-cell and spatial transcriptomics"
 readme = "README.md"
@@ -34,7 +34,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
 dependencies = [
-    "lrdata>=0.1.0",
+    "lrdata-python>=0.1.0",
     "anndata>=0.10",
     "h5py>=3.8",
     "numpy>=1.24",
@@ -69,7 +69,7 @@ doc = [
     "mkdocs-jupyter>=0.24",
 ]
 dev = [
-    "sclr[test,bam,scywalker,immune,coordination,mofa,velocity,spliceai,doc]",
+    "sclr-python[test,bam,scywalker,immune,coordination,mofa,velocity,spliceai,doc]",
     "ruff>=0.5",
 ]
 
@@ -93,9 +93,6 @@ exclude = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/sclr"]
 
-[tool.hatch.build.targets.wheel.force-include]
-"src/sclr/resources/rbp" = "sclr/resources/rbp"
-"src/sclr/resources/maxent" = "sclr/resources/maxent"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,4 +1,4 @@
-[![PyPI](https://img.shields.io/pypi/v/sclr.svg)](https://pypi.org/project/sclr/)
+[![PyPI](https://img.shields.io/pypi/v/sclr-python.svg)](https://pypi.org/project/sclr-python/)
 [![Tests](https://github.com/lrverse/scLR/actions/workflows/tests.yml/badge.svg)](https://github.com/lrverse/scLR/actions/workflows/tests.yml)
 [![Docs](https://readthedocs.org/projects/sclr/badge/?version=latest)](https://sclr.readthedocs.io/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/lrverse/scLR/blob/main/LICENSE)
@@ -30,13 +30,13 @@ LongData -> scLR
 Requires Python ≥ 3.11. Install from PyPI:
 
 ```bash
-pip install sclr
+pip install sclr-python
 ```
 
 With BAM-backed analysis support (`pysam`):
 
 ```bash
-pip install "sclr[bam]"
+pip install "sclr-python[bam]"
 ```
 
 Available optional extras (defined in `pyproject.toml`) are `bam`,

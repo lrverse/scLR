@@ -71,7 +71,7 @@ def _require_rapidfuzz():
     try:
         from rapidfuzz import fuzz
     except ImportError as err:
-        msg = "profile_igh_from_bam(..., vdj_clones=...) requires rapidfuzz; install with `pip install sclr[immune]`"
+        msg = "profile_igh_from_bam(..., vdj_clones=...) requires rapidfuzz; install with `pip install sclr-python[immune]`"
         raise ImportError(msg) from err
     return fuzz
 
@@ -589,7 +589,7 @@ def profile_igh_from_bam(  # noqa: PLR0913
     un-subsampled** constant subclass
     and secreted/membrane counts per cell, and optionally scores 5' CDR3 clone
     needles via a deterministic CRC32 bottom-k sketch
-    (``max_cdr3_molecules_per_cell``) using ``rapidfuzz`` (``sclr[immune]``).
+    (``max_cdr3_molecules_per_cell``) using ``rapidfuzz`` (``sclr-python[immune]``).
 
     Parameters
     ----------

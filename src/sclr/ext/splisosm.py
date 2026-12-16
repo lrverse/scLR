@@ -101,7 +101,7 @@ def hsic_test(  # noqa: PLR0913
     except ImportError as exc:
         msg = (
             "hsic_test requires the `splisosm>=1.2` package "
-            "(pip install 'sclr[spatial]'); tl.spatial_isoform_test(method='moran') needs no extra"
+            "(pip install 'sclr-python[spatial]'); tl.spatial_isoform_test(method='moran') needs no extra"
         )
         raise ImportError(msg) from exc
 

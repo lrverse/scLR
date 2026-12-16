@@ -269,9 +269,9 @@ def test_profile_igh_mouse_separate_exon_and_rapidfuzz_extra(tmp_path, monkeypat
     assert by_cell[("c1", "Ighd", "membrane")] == 1
     assert by_cell[("c2", "Ighg2c", "membrane")] == 1
 
-    # Passing vdj_clones without rapidfuzz raises ImportError naming sclr[immune]
+    # Passing vdj_clones without rapidfuzz raises ImportError naming sclr-python[immune]
     vdj = pd.DataFrame({"clone_id": ["C1"], "needle_nt": ["ACGTACGTACGTACGT"]})
-    with pytest.raises(ImportError, match=r"sclr\[immune\]"):
+    with pytest.raises(ImportError, match=r"sclr-python\[immune\]"):
         sclr.bam.profile_igh_from_bam(ld, vdj_clones=vdj)
 
 

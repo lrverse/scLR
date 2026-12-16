@@ -11,7 +11,7 @@ Two backends share :func:`spatial_isoform_test`:
   cluster-constrained permutations (``cluster_constrain``) to control
   for cell-type composition.
 - ``method="hsic-ir"`` / ``"hsic-gc"`` / ``"hsic-ic"`` — multivariate
-  kernel spatial association via ``splisosm`` (``sclr[spatial]``),
+  kernel spatial association via ``splisosm`` (``sclr-python[spatial]``),
   testing isoform ratio, gene count, or combined spatial variability on
   raw transcript counts.
 """

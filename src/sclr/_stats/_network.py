@@ -132,7 +132,7 @@ def detect_leiden_modules(
     except ImportError as exc:
         msg = (
             "Leiden module detection needs the [coordination] extra: "
-            f"pip install sclr[coordination] (missing: {exc.name or 'igraph/leidenalg'})."
+            f"pip install sclr-python[coordination] (missing: {exc.name or 'igraph/leidenalg'})."
         )
         raise ImportError(msg) from exc
     if int(random_state) < 0:

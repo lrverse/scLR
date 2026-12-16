@@ -88,7 +88,7 @@ def export_ucsc(  # noqa: PLR0913
         ``ldata.obs`` column naming the BAM each cell came from.
     formats
         Non-empty subset of ``("bedgraph", "bigwig", "bed")``. ``"bigwig"``
-        requires ``pyBigWig`` (``pip install 'sclr[ucsc]'``).
+        requires ``pyBigWig`` (``pip install 'sclr-python[ucsc]'``).
     normalize
         ``"cpm"`` scales each group's bin molecule counts by
         ``1e6 / n_molecules_in_group`` (invariant to ``bin_size`` and read length);
@@ -135,7 +135,7 @@ def export_ucsc(  # noqa: PLR0913
         try:
             import pyBigWig  # noqa: F401
         except ImportError as exc:
-            msg = "format 'bigwig' needs pyBigWig (pip install 'sclr[ucsc]' or pip install pyBigWig)"
+            msg = "format 'bigwig' needs pyBigWig (pip install 'sclr-python[ucsc]' or pip install pyBigWig)"
             raise ImportError(msg) from exc
 
     user_chromsizes = _validate_chromsizes(chromsizes) if chromsizes is not None else None

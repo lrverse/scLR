@@ -78,21 +78,21 @@ by the features or contrasts they describe — `gene_id`, `event_id`,
 Requires Python ≥ 3.11. Install from PyPI:
 
 ```bash
-pip install sclr
+pip install sclr-python
 ```
 
 Optional extras:
 
 ```bash
-pip install "sclr[bam]"          # BAM-derived modalities (pysam)
-pip install "sclr[scywalker]"    # Scywalker zstd reader (zstandard)
-pip install "sclr[immune]"       # IgH CDR3 needle matching (rapidfuzz)
-pip install "sclr[coordination]" # Leiden module detection (igraph, leidenalg)
-pip install "sclr[spatial]"      # HSIC spatial tests (splisosm)
-pip install "sclr[ucsc]"         # BigWig / UCSC track export (pyBigWig)
-pip install "sclr[mofa]"         # joint_embedding(method="mofa")
-pip install "sclr[velocity]"     # RNA velocity (scvelo)
-pip install "sclr[spliceai]"     # score_motifs(method="spliceai")
+pip install "sclr-python[bam]"          # BAM-derived modalities (pysam)
+pip install "sclr-python[scywalker]"    # Scywalker zstd reader (zstandard)
+pip install "sclr-python[immune]"       # IgH CDR3 needle matching (rapidfuzz)
+pip install "sclr-python[coordination]" # Leiden module detection (igraph, leidenalg)
+pip install "sclr-python[spatial]"      # HSIC spatial tests (splisosm)
+pip install "sclr-python[ucsc]"         # BigWig / UCSC track export (pyBigWig)
+pip install "sclr-python[mofa]"         # joint_embedding(method="mofa")
+pip install "sclr-python[velocity]"     # RNA velocity (scvelo)
+pip install "sclr-python[spliceai]"     # score_motifs(method="spliceai")
 ```
 
 Or install the latest development version from GitHub:

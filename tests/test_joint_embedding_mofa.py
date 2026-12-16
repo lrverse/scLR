@@ -212,5 +212,5 @@ class TestCrossMethodGuards:
     def test_mofa_without_mofapy2_raises_pointing_at_extras(self, monkeypatch):
         ld, _ = _synthetic_ldata(n_cells=40, r_true=2, seed=3, add_count=False)
         monkeypatch.setitem(sys.modules, "mofapy2.run.entry_point", None)
-        with pytest.raises(ImportError, match=r"sclr\[mofa\]"):
+        with pytest.raises(ImportError, match=r"sclr-python\[mofa\]"):
             tl.joint_embedding(ld, modalities=("gene", "gene_sr"), method="mofa")

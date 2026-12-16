@@ -10,6 +10,6 @@ def require_scvelo() -> ModuleType:
     try:
         import scvelo as scv
     except ImportError as e:
-        msg = "scvelo is required: pip install 'sclr[velocity]'"
+        msg = "scvelo is required: pip install 'sclr-python[velocity]'"
         raise ImportError(msg) from e
     return scv

@@ -211,7 +211,7 @@ def _load_spliceai_model(index: int):
     except ImportError as exc:
         msg = (
             "score_motifs(method='spliceai') needs the spliceai, keras and "
-            "tensorflow packages: pip install sclr[spliceai]"
+            "tensorflow packages: pip install sclr-python[spliceai]"
         )
         raise ImportError(msg) from exc
     return load_model(str(model_dir.joinpath(f"spliceai{index}.h5")))

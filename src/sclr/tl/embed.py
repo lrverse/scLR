@@ -274,7 +274,7 @@ def _mofa(
     try:
         from mofapy2.run.entry_point import entry_point
     except ImportError as e:
-        msg = "method='mofa' needs mofapy2: pip install sclr[mofa]"
+        msg = "method='mofa' needs mofapy2: pip install sclr-python[mofa]"
         raise ImportError(msg) from e
 
     modalities = list(raw_mats)

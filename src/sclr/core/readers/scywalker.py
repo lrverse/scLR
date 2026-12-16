@@ -28,7 +28,7 @@ def _import_zstandard():
     except ImportError as err:
         msg = (
             "Reading Scywalker .tsv.zst files requires 'zstandard'; "
-            "install with `pip install sclr[scywalker]`"
+            "install with `pip install sclr-python[scywalker]`"
         )
         raise ImportError(msg) from err
     return zstandard
