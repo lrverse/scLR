@@ -268,9 +268,9 @@ class TestTestingRegressions:
         assert np.isfinite(out).all()
 
     def test_bh_fdr_rejects_out_of_range_and_apply_bh_handles_dup_index(self):
-        with pytest.raises(ValueError, match="between 0 and 1"):
+        with pytest.raises(ValueError, match=r"between 0\.? and 1"):
             bh_fdr(np.array([0.1, 1.5]))
-        with pytest.raises(ValueError, match="between 0 and 1"):
+        with pytest.raises(ValueError, match=r"between 0\.? and 1"):
             bh_fdr(np.array([-0.01, 0.2]))
         df = pd.DataFrame(
             {

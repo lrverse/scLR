@@ -102,7 +102,7 @@ class TestFullLengthAndContracts:
             rtol=1e-5,
         )
 
-        ldata_full.mod["gene"].obs.drop(columns=["full_length_ratio"], inplace=True)
+        del ldata_full.mod["gene"].obs["full_length_ratio"]
         ldata_full.mod["transcript"].layers["full_length_ratio"] = np.zeros_like(layer)
         pp.compute_qc(ldata_full, full_length_layer=None)
         assert "full_length_ratio" not in ldata_full.mod["gene"].obs.columns

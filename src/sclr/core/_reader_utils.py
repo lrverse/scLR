@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import gzip
+import inspect
 import warnings
 from pathlib import Path
 from typing import Literal
@@ -14,6 +15,10 @@ import scipy.io
 import scipy.sparse as sp
 from anndata import AnnData
 from lrdata import LongData, TranscriptCatalog
+
+_MMREAD_KW: dict[str, bool] = (
+    {"spmatrix": True} if "spmatrix" in inspect.signature(scipy.io.mmread).parameters else {}
+)
 
 
 def _gz(*names: str) -> tuple[str, ...]:
@@ -116,7 +121,7 @@ def _read_mtx_triplet(
     _check_unique_names(obs_index, axis="obs", source=str(barcodes))
     _check_unique_names(var_index, axis="var", source=str(features))
 
-    raw = scipy.io.mmread(str(mtx))
+    raw = scipy.io.mmread(str(mtx), **_MMREAD_KW)
     if orientation == "features_by_cells":
         expected = (len(feats), len(cells))
     elif orientation == "cells_by_features":

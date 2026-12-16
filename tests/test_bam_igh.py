@@ -156,6 +156,7 @@ def _make_ldata(tmp_path, catalog, reads, *, ref_name="chr14", obs_df=None) -> L
 
 
 def test_profile_igh_human_models_cdr3_bottom_k_and_io(tmp_path):
+    pytest.importorskip("rapidfuzz")
     needle_c1 = "ACGTACGTCTAGCTGACTAGCTGATCGA"  # 28 bp CDR3 needle
     needle_d2 = "TTTTGGGGCCCCAAAATTTTGGGGCCCC"  # Donor 2 clone needle
     # On minus strand, 5' of transcript is the RIGHT end of the read -> revcomp(seq)[:window] starts with needle!

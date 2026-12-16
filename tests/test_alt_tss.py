@@ -90,8 +90,11 @@ def ld_with_tss(cat_2genes):
         [1, 10, 2, 5], [0, 12, 2, 4], [1, 11, 1, 6], [0, 10, 2, 5],
     ], dtype=np.float32)
     tss_ad = AnnData(X=sp.csr_matrix(X), obs=obs, var=var)
+    import contextlib
+
     import mudata
-    with mudata.set_options(pull_on_update=False):
+    cm = mudata.set_options(pull_on_update=False) if hasattr(mudata, "set_options") else contextlib.nullcontext()
+    with cm:
         ld.mod["tss"] = tss_ad
         ld.update()
     return ld
@@ -129,8 +132,11 @@ class TestAltTesTest:
             "distance_to_annotated_tss": "distance_to_annotated_tes",
         })
         tes_ad = AnnData(X=tss_ad.X.copy(), obs=tss_ad.obs.copy(), var=tes_var)
+        import contextlib
+
         import mudata
-        with mudata.set_options(pull_on_update=False):
+        cm = mudata.set_options(pull_on_update=False) if hasattr(mudata, "set_options") else contextlib.nullcontext()
+        with cm:
             ld_with_tss.mod["tes"] = tes_ad
             ld_with_tss.update()
         tl.alt_tes_test(ld_with_tss, "cluster", method="chi2")

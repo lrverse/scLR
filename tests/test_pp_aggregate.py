@@ -31,7 +31,7 @@ class TestAggregateBasic:
         old_X = ldata.mod["gene"].X.toarray().copy()
         pp.aggregate_tx_to_gene(ldata)
         assert not np.array_equal(ldata.mod["gene"].X.toarray(), old_X)
-        assert len(ldata.mod["gene"].layers) == 0
+        assert [k for k in ldata.mod["gene"].layers if k is not None] == []
 
     def test_key_added_writes_layer(self, ldata):
         old_X = ldata.mod["gene"].X.toarray().copy()

@@ -317,7 +317,7 @@ def allelic_browser(  # noqa: PLR0913
         )
 
     title = f"{gene} ({variant[0]}:{variant[1]} {variant[2]}>{variant[3]})"
-    bg = [gg.geom_vline(xintercept=v_pos1, colour="#1E2328", linetype="dashed", linewidth=0.45)]
+    bg = [gg.geom_vline(xintercept=v_pos1, colour="#1E2328", linetype=2, linewidth=0.45)]
     return plot_tracks(tracks, mapper, title=title, background=bg, base_size=base_size, save=save)
 
 

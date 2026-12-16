@@ -29,13 +29,11 @@ class TestSpearmanParity:
         n_cols = int(rng.integers(3, 7))
         # Sample with small NaN rate so the intersection still beats
         # the ``min_shared`` floor.
-        df = pd.DataFrame(
-            rng.normal(size=(n, n_cols)),
-            columns=[f"f{i}" for i in range(n_cols)],
-        )
+        arr = rng.normal(size=(n, n_cols))
         # Scatter ~10% NaN
         mask = rng.random((n, n_cols)) < 0.10
-        df.values[mask] = np.nan
+        arr[mask] = np.nan
+        df = pd.DataFrame(arr, columns=[f"f{i}" for i in range(n_cols)])
         scLR = pairwise_spearman_nan_aware(df, df.columns, min_shared=30)
         for _, row in scLR.iterrows():
             a = df[row["feature1"]].to_numpy()

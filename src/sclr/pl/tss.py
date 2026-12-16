@@ -7,6 +7,7 @@ from typing import Literal
 
 import ggplot2_py as gg
 import numpy as np
+import pandas as pd
 from ggtracks import (
     FEATURE_COLOURS,
     PUB_BASE_SIZE,
@@ -108,6 +109,9 @@ def tss_arch(
     df["y0"] = 0.0
 
     label = modality.upper()
+    if groupby is not None:
+        levels = list(dict.fromkeys(df["group"]))
+        df["group"] = pd.Categorical(df["group"], categories=levels, ordered=True)
     p = gg.ggplot(df)
     if groupby is None:
         col = FEATURE_COLOURS["signal" if modality == "tss" else "accent"]
@@ -118,7 +122,6 @@ def tss_arch(
             + gg.geom_point(gg.aes(x="pos", y="height"), colour=col, size=1.6)
         )
     else:
-        levels = list(dict.fromkeys(df["group"]))
         p = (
             p
             + gg.geom_segment(gg.aes(x="pos", xend="pos", y="y0", yend="height", colour="group"),

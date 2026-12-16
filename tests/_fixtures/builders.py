@@ -134,6 +134,8 @@ def attach_synthetic_junctions(ld: LongData) -> None:
         obs=pd.DataFrame(index=ld.mod["transcript"].obs_names.copy()),
         var=ld.catalog.junctions.copy(),
     )
-    with mudata.set_options(pull_on_update=False):
+    import contextlib
+    cm = mudata.set_options(pull_on_update=False) if hasattr(mudata, "set_options") else contextlib.nullcontext()
+    with cm:
         ld.mod["junction"] = jc_ad
         ld.update()

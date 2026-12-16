@@ -67,7 +67,7 @@ def require_layer(
         return adata.X
     if layer not in adata.layers:
         where = f"mod[{modality!r}].layers" if modality else "adata.layers"
-        have = sorted(map(str, adata.layers.keys()))
+        have = sorted(str(k) for k in adata.layers if k is not None)
         hint = f"; run {producer} first." if producer else "."
         msg = f"{where}[{layer!r}] not found (have: {have}){hint}"
         raise ValueError(msg)

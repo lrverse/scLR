@@ -59,7 +59,10 @@ class TestNormalizationAudit:
         backed = ad_mod.read_h5ad(h5, backed="r+")
         ld_b = LongData({"gene": backed, "transcript": ld.mod["transcript"].copy()})
         pp.normalize_total(ld_b, target_sum=100.0)
-        sums = np.asarray(ld_b.mod["gene"].X.to_memory().sum(axis=1)).ravel()
+        x_b = ld_b.mod["gene"].X
+        if hasattr(x_b, "to_memory"):
+            x_b = x_b.to_memory()
+        sums = np.asarray(x_b.sum(axis=1)).ravel()
         orig = np.asarray(ld.mod["gene"].X.sum(axis=1)).ravel()
         np.testing.assert_allclose(sums[orig > 0], 100.0, rtol=1e-4)
         backed.file.close()

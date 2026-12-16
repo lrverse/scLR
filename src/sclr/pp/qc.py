@@ -178,7 +178,7 @@ def compute_qc(
             UserWarning, stacklevel=2,
         )
         if "pct_mito" in obs.columns:
-            obs.drop(columns=["pct_mito"], inplace=True)
+            del obs["pct_mito"]
     else:
         total = obs["total_counts_gene"].to_numpy()
         pct = np.full(total.shape, np.nan, dtype=np.float64)

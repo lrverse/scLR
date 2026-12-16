@@ -258,7 +258,7 @@ def _collapse_modality(adata: AnnData, new_names: list[str]) -> AnnData:
         X=None if adata.X is None else _sum_columns(adata.X, reducer),
         obs=adata.obs.copy(),
         var=adata.var.iloc[np.sort(first)].copy(),
-        layers={k: _sum_columns(v, reducer) for k, v in adata.layers.items()},
+        layers={k: _sum_columns(v, reducer) for k, v in adata.layers.items() if k is not None},
         obsm=dict(adata.obsm),
         obsp=dict(adata.obsp),
         uns=dict(adata.uns),

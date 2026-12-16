@@ -63,7 +63,7 @@ def _reindex_apa_zero_rows(adata: AnnData, target_obs_names: list[str]) -> AnnDa
         X=_gather_csr_rows(adata.X, pos, n_out),
         obs=adata.obs.reindex(target_obs_names),
         var=adata.var.copy(),
-        layers={k: _gather_csr_rows(v, pos, n_out) for k, v in adata.layers.items()},
+        layers={k: _gather_csr_rows(v, pos, n_out) for k, v in adata.layers.items() if k is not None},
     )
 
 

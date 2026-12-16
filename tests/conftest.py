@@ -246,6 +246,8 @@ def coordination_ldata():
     sclr.tl.die(ld, groupby="cell_type", top_k_isoforms=3)
     sclr.tl.switch(ld, along="cell_type")
     sclr.tl.splicing_variability(ld, groupby="cell_type")
+    pytest.importorskip("igraph")
+    pytest.importorskip("leidenalg")
     sclr.tl.coordinated_splicing(
         ld, groupby="cell_type", n_perms=COORD_N_PERMS, detect_modules=True,
         random_state=0,

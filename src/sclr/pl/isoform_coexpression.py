@@ -161,7 +161,9 @@ def isoform_coexpression_heatmap(
             .pivot_table(index="a", columns="b", values="v")
             .reindex(index=members, columns=members).fillna(0.0)
         )
-        np.fill_diagonal(mat.to_numpy(), 1.0)
+        arr = mat.to_numpy(copy=True)
+        np.fill_diagonal(arr, 1.0)
+        mat = pd.DataFrame(arr, index=mat.index, columns=mat.columns)
         n = len(members)
         auto = (max(3.0, 0.3 * n),) * 2
         kw = {"cmap": "RdBu_r", "center": 0.0, "vmin": -1.0, "vmax": 1.0, "cbar_kws": {"label": "r"},

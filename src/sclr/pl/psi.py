@@ -21,8 +21,7 @@ from sclr.pl._utils import _finalize, ordered_categories
 
 _PSI_CMAP = LinearSegmentedColormap.from_list(
     "sclr_psi", ["#1F577B", "#F7F7F2", "#C85A42"], N=256,
-)
-_PSI_CMAP.set_bad("#eeeeee")
+).with_extremes(bad="#eeeeee")
 
 
 def _event_labels(var: pd.DataFrame) -> list[str]:
