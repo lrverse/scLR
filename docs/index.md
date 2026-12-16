@@ -26,13 +26,13 @@ The mental model is the scverse one, one level down:
 ## The container
 
 `LongData` and `TranscriptCatalog` live in
-[lrdata](https://github.com/jefferyUstc/lrdata) and are re-exported here
+[lrdata](https://github.com/lrverse/lrdata) and are re-exported here
 (`sclr.LongData is lrdata.LongData`) — scLR defines no second container.
 A `LongData` holds several `cells × features` modalities that all carry
 the same cells in the same order, a `TranscriptCatalog` of annotation
 tables, and a BAM provenance table.
 
-Read lrdata's [data model](https://github.com/jefferyUstc/lrdata/blob/main/docs/concepts/data-model.md)
+Read lrdata's [data model](https://github.com/lrverse/lrdata/blob/main/docs/concepts/data-model.md)
 for the container itself. What scLR adds is the vocabulary of modality
 keys and the tools that consume them.
 
@@ -75,23 +75,30 @@ by the features or contrasts they describe — `gene_id`, `event_id`,
 
 ## Installing
 
-`lrdata`, `ggtracks-python` and `sclr` are not on PyPI; install the
-three clones editable, in that order:
+Requires Python ≥ 3.11. Install from PyPI:
 
 ```bash
-pip install -e lrdata/ && pip install -e ggtracks-python/ && pip install -e scLR/
+pip install sclr
 ```
 
-Optional extras, from the `scLR/` directory:
+Optional extras:
 
 ```bash
-pip install -e ".[bam]"          # BAM-derived modalities (pysam)
-pip install -e ".[immune]"       # IgH CDR3 needle matching (rapidfuzz)
-pip install -e ".[coordination]" # Leiden module detection
-pip install -e ".[spatial]"      # HSIC spatial tests (splisosm)
-pip install -e ".[mofa]"         # joint_embedding(method="mofa")
-pip install -e ".[velocity]"     # RNA velocity (scvelo)
-pip install -e ".[spliceai]"     # score_motifs(method="spliceai")
+pip install "sclr[bam]"          # BAM-derived modalities (pysam)
+pip install "sclr[scywalker]"    # Scywalker zstd reader (zstandard)
+pip install "sclr[immune]"       # IgH CDR3 needle matching (rapidfuzz)
+pip install "sclr[coordination]" # Leiden module detection (igraph, leidenalg)
+pip install "sclr[spatial]"      # HSIC spatial tests (splisosm)
+pip install "sclr[ucsc]"         # BigWig / UCSC track export (pyBigWig)
+pip install "sclr[mofa]"         # joint_embedding(method="mofa")
+pip install "sclr[velocity]"     # RNA velocity (scvelo)
+pip install "sclr[spliceai]"     # score_motifs(method="spliceai")
+```
+
+Or install the latest development version from GitHub:
+
+```bash
+pip install git+https://github.com/lrverse/scLR
 ```
 
 Optional dependencies are imported at call time and raise an

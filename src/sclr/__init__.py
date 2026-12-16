@@ -1,6 +1,6 @@
 """scLR — long-read single-cell transcriptomics in Python.
 
-Built on `lrdata <https://github.com/jefferyUstc/lrdata>`_:
+Built on `lrdata <https://github.com/lrverse/lrdata>`_:
 ``LongData`` and ``TranscriptCatalog`` are re-exported from there
 (``sclr.LongData is lrdata.LongData``); this package provides the
 analysis layer — readers and the ``pp`` / ``tl`` / ``pl`` / ``bam`` /

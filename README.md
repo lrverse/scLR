@@ -1,6 +1,12 @@
+[![PyPI](https://img.shields.io/pypi/v/sclr.svg)](https://pypi.org/project/sclr/)
+[![Tests](https://github.com/lrverse/scLR/actions/workflows/tests.yml/badge.svg)](https://github.com/lrverse/scLR/actions/workflows/tests.yml)
+[![Docs](https://readthedocs.org/projects/sclr/badge/?version=latest)](https://sclr.readthedocs.io/)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/lrverse/scLR/blob/main/LICENSE)
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/lrverse/scLR/blob/main/pyproject.toml)
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/_static/img/sclr_logo_dark.svg">
-  <img src="docs/_static/img/sclr_logo.svg" align="right" width="280" alt="scLR logo">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/lrverse/scLR/main/docs/_static/img/sclr_logo_dark.svg">
+  <img src="https://raw.githubusercontent.com/lrverse/scLR/main/docs/_static/img/sclr_logo.svg" align="right" width="280" alt="scLR logo">
 </picture>
 
 # scLR
@@ -8,7 +14,7 @@
 A scverse-native Python framework for isoform and single-molecule analysis
 of long-read single-cell and spatial transcriptomics.
 
-Built on [**lrdata**](https://github.com/jefferyUstc/lrdata): scLR
+Built on [**lrdata**](https://github.com/lrverse/lrdata): scLR
 re-exports `LongData` and `TranscriptCatalog` from there and provides
 the analysis layer — readers, `pp` / `tl` / `pl` / `bam` / `ext`
 functions, plus the multi-sample `sclr.concat`.
@@ -21,22 +27,27 @@ LongData -> scLR
 
 ## Install
 
-`lrdata`, `ggtracks-python` and `sclr` are not on PyPI. Clone the three
-repositories and install them editable, dependencies first; everything
-else (scanpy, the ggplot2-python stack) comes from PyPI.
+Requires Python ≥ 3.11. Install from PyPI:
 
 ```bash
-git clone git@github.com:jefferyUstc/lrdata.git
-git clone git@github.com:jefferyUstc/ggtracks-python.git
-git clone git@github.com:jefferyUstc/scLR.git
-pip install -e lrdata/
-pip install -e ggtracks-python/
-pip install -e "scLR/[bam]"
+pip install sclr
 ```
 
-The extras, defined in `pyproject.toml`, are `bam`, `immune`, `coordination`,
-`spatial`, `mofa`, `velocity` and `spliceai`; a function that needs one
-raises an `ImportError` naming it.
+With BAM-backed analysis support (`pysam`):
+
+```bash
+pip install "sclr[bam]"
+```
+
+Available optional extras (defined in `pyproject.toml`) are `bam`,
+`scywalker`, `immune`, `coordination`, `spatial`, `ucsc`, `mofa`, `velocity`,
+and `spliceai`; a function that needs one raises an `ImportError` naming it.
+
+Or install the latest development version from GitHub:
+
+```bash
+pip install git+https://github.com/lrverse/scLR
+```
 
 ## Quick look
 
@@ -103,3 +114,7 @@ cells in the same order. The keys scLR reads and writes:
 Only `gene` is assumed to exist package-wide; each tool resolves what
 it needs through `LongData.require(name)`, which raises with the
 available keys rather than a bare `KeyError`.
+
+## Documentation
+
+Full API reference and usage guides are available at [sclr.readthedocs.io](https://sclr.readthedocs.io/).

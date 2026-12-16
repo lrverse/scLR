@@ -1,7 +1,7 @@
 site_name: scLR
 site_description: scverse-native analysis framework for long-read single-cell transcriptomics
-repo_url: https://github.com/jefferyUstc/scLR
-repo_name: jefferyUstc/scLR
+repo_url: https://github.com/lrverse/scLR
+repo_name: lrverse/scLR
 edit_uri: edit/main/docs/
 docs_dir: docs
 exclude_docs: |
