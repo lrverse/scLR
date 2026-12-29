@@ -71,7 +71,21 @@ ld.mod["gene"].uns["dtu"]["tables"]["results"]   # canonical access path
 
 Each payload carries `params`, `tables` and `summary`. Tables are indexed
 by the features or contrasts they describe — `gene_id`, `event_id`,
-`(gene_id, group_a, group_b)`, … — so a row identifies itself.
+`(gene_id, group_a, group_b)`, … — so a row identifies itself. The
+[results page](concepts/results-in-uns.md) lists where each tool writes.
+
+## Tutorials and concepts
+
+| Tutorial | What it runs |
+|---|---|
+| [PBMC isoform usage](tutorials/pbmc_tutorial.ipynb) | the gene/transcript analyses on a 10x 5′ human PBMC deposit: QC, the standard scverse embedding path (HVG → scale → PCA → UMAP → Leiden) and markers, DTU, isoform diversity and variability, switching, 3′ UTR, co-expression, RBP association, productivity |
+| [Stereo-seq spatial analysis](tutorials/stereo_spatial_tutorial.ipynb) | two Stereo-seq coronal sections at 500 nm: cell-type isoform usage, Moran's I spatial isoform tests, composition control, section concordance |
+| [Visium splicing](tutorials/visium_splicing_tutorial.ipynb) | the junction and event layer on two SiT Visium sections: ψ, differential splicing, splicing clusters, coordination, joint embedding and WNN, differential coordination |
+| [Building a container from raw files](tutorials/build_h5lr_tutorial.ipynb) | three 10x MEX triplets + spot table + GENCODE GTF → a `LongData`, checked count-for-count against the shipped deposit |
+| [Concatenating sections](tutorials/concat_tutorial.ipynb) | `sclr.concat` of two real sections: barcode and feature-id collisions, annotation restore, BAM provenance, cross-section concordance |
+
+Background pages: [data model](concepts/data-model.md),
+[results in uns](concepts/results-in-uns.md), [conventions](concepts/conventions.md).
 
 ## Installing
 

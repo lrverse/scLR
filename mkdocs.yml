@@ -40,6 +40,9 @@ watch:
 
 plugins:
   - search
+  - mkdocs-jupyter:
+      include_source: true
+      execute: false
   - gen-files:
       scripts:
         - docs/gen_ref_pages.py
@@ -82,4 +85,14 @@ markdown_extensions:
 
 nav:
   - Home: index.md
+  - Tutorials:
+      - PBMC isoform usage: tutorials/pbmc_tutorial.ipynb
+      - Spatial isoform analysis (Stereo-seq): tutorials/stereo_spatial_tutorial.ipynb
+      - Visium splicing: tutorials/visium_splicing_tutorial.ipynb
+      - Building a container from raw files: tutorials/build_h5lr_tutorial.ipynb
+      - Concatenating sections: tutorials/concat_tutorial.ipynb
+  - Concepts:
+      - Data model: concepts/data-model.md
+      - Results in uns: concepts/results-in-uns.md
+      - Conventions: concepts/conventions.md
   - API reference: reference/
